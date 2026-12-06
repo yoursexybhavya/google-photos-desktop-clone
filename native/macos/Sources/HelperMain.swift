@@ -2,11 +2,7 @@ import Foundation
 import Cxxhash
 
 private let unimplementedMethods: Set<String> = [
-    "scan_volume",
-    "ocr",
-    "classify",
-    "embed",
-    "text_embed"
+    "scan_volume"
 ]
 
 private let outputLock = NSLock()
@@ -140,6 +136,47 @@ private func handleLine(_ line: String) {
             sniffedMime: sniffedMime
         )
         writeJsonLine(["id": id, "result": out])
+    case "ocr":
+        guard let sourcePath = params["sourcePath"] as? String else {
+            writeJsonLine(["id": id, "error": ["code": "invalid_params", "message": "Missing sourcePath"]])
+            return
+        }
+        writeJsonLine(["id": id, "result": VisionAiEngine.recognizeText(sourcePath: sourcePath, sniffedMime: params["sniffedMime"] as? String)])
+    case "classify":
+        guard let sourcePath = params["sourcePath"] as? String else {
+            writeJsonLine(["id": id, "error": ["code": "invalid_params", "message": "Missing sourcePath"]])
+            return
+        }
+        writeJsonLine(["id": id, "result": VisionAiEngine.classifyImage(sourcePath: sourcePath, sniffedMime: params["sniffedMime"] as? String)])
+    case "embed":
+        guard let sourcePath = params["sourcePath"] as? String,
+              let modelPath = params["modelPath"] as? String else {
+            writeJsonLine(["id": id, "error": ["code": "invalid_params", "message": "Missing sourcePath or modelPath"]])
+            return
+        }
+        guard let res = VisionAiEngine.embedImage(sourcePath: sourcePath, modelPath: modelPath, sniffedMime: params["sniffedMime"] as? String) else {
+            writeJsonLine(["id": id, "error": ["code": "internal_error", "message": "MobileCLIP image embedding failed"]])
+            return
+        }
+        writeJsonLine(["id": id, "result": res])
+    case "text_embed":
+        guard let text = params["text"] as? String,
+              let modelPath = params["modelPath"] as? String,
+              let tokenizerPath = params["tokenizerPath"] as? String else {
+            writeJsonLine(["id": id, "error": ["code": "invalid_params", "message": "Missing text, modelPath, or tokenizerPath"]])
+            return
+        }
+        guard let res = VisionAiEngine.embedText(text: text, modelPath: modelPath, tokenizerPath: tokenizerPath) else {
+            writeJsonLine(["id": id, "error": ["code": "internal_error", "message": "MobileCLIP text embedding failed"]])
+            return
+        }
+        writeJsonLine(["id": id, "result": res])
+    case "pixels_differ":
+        guard let pathA = params["pathA"] as? String, let pathB = params["pathB"] as? String else {
+            writeJsonLine(["id": id, "error": ["code": "invalid_params", "message": "Missing pathA or pathB"]])
+            return
+        }
+        writeJsonLine(["id": id, "result": ["differ": VisionAiEngine.pixelsDiffer(pathA: pathA, pathB: pathB)]])
     default:
         if unimplementedMethods.contains(method) {
             writeJsonLine([

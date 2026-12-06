@@ -1,0 +1,309 @@
+import Foundation
+import Vision
+import CoreML
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
+
+enum VisionAiEngine {
+    private static var visionModel: MLModel?
+    private static var textModel: MLModel?
+    private static var cachedTokenizer: ClipTokenizer?
+    private static let lock = NSLock()
+
+    private static func loadModel(at path: String, isText: Bool) throws -> MLModel {
+        lock.lock()
+        defer { lock.unlock() }
+        if isText, let m = textModel { return m }
+        if !isText, let m = visionModel { return m }
+
+        let cfg = MLModelConfiguration()
+        cfg.computeUnits = .all
+        let m = try MLModel(contentsOf: URL(fileURLWithPath: path), configuration: cfg)
+        if isText { textModel = m } else { visionModel = m }
+        return m
+    }
+
+    private static func getTokenizer(at path: String) throws -> ClipTokenizer {
+        lock.lock()
+        defer { lock.unlock() }
+        if let t = cachedTokenizer { return t }
+        let t = try ClipTokenizer(path: path)
+        cachedTokenizer = t
+        return t
+    }
+
+    static func recognizeText(sourcePath: String, sniffedMime: String?) -> [String: Any] {
+        guard let cgImage = loadUprightCGImage(path: sourcePath, maxEdge: 1600, sniffedMime: sniffedMime) else {
+            return ["ocrText": ""]
+        }
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.usesLanguageCorrection = true
+        let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
+        try? handler.perform([req])
+
+        let lines = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        return ["ocrText": lines.joined(separator: "\n")]
+    }
+
+    static func classifyImage(sourcePath: String, sniffedMime: String?) -> [String: Any] {
+        guard let cgImage = loadUprightCGImage(path: sourcePath, maxEdge: 1024, sniffedMime: sniffedMime) else {
+            return ["labels": [] as [[String: Any]], "isDocument": false, "docType": NSNull()]
+        }
+        let req = VNClassifyImageRequest()
+        let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
+        try? handler.perform([req])
+
+        let labels: [[String: Any]] = (req.results ?? [])
+            .filter { $0.confidence >= 0.18 }
+            .prefix(12)
+            .map { ["label": $0.identifier, "confidence": Double($0.confidence)] }
+
+        let docKeys = Set(["receipt", "document", "text", "paper", "invoice", "note", "screenshot", "letter", "page"])
+        var isDocument = false
+        var docType: String?
+        for obs in req.results ?? [] where obs.confidence >= 0.25 {
+            let lower = obs.identifier.lowercased()
+            if docKeys.contains(where: { lower.contains($0) }) {
+                isDocument = true
+                if lower.contains("receipt") || lower.contains("invoice") { docType = "receipt" }
+                else if lower.contains("screenshot") { docType = "screenshot" }
+                else if docType == nil { docType = "document" }
+            }
+        }
+
+        return [
+            "labels": labels,
+            "isDocument": isDocument,
+            "docType": docType ?? NSNull()
+        ]
+    }
+
+    static func embedImage(sourcePath: String, modelPath: String, sniffedMime: String?) -> [String: Any]? {
+        guard let cgImage = loadUprightCGImage(path: sourcePath, maxEdge: 512, sniffedMime: sniffedMime),
+              let model = try? loadModel(at: modelPath, isText: false) else {
+            return nil
+        }
+
+        let sz = 256
+        var rgba = [UInt8](repeating: 0, count: sz * sz * 4)
+        guard let ctx = CGContext(
+            data: &rgba,
+            width: sz,
+            height: sz,
+            bitsPerComponent: 8,
+            bytesPerRow: sz * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ) else {
+            return nil
+        }
+        ctx.interpolationQuality = .high
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: sz, height: sz))
+
+        guard let inputArr = try? MLMultiArray(shape: [1, 3, 256, 256], dataType: .float32) else {
+            return nil
+        }
+        let ptr = inputArr.dataPointer.bindMemory(to: Float32.self, capacity: 3 * sz * sz)
+        let plane = sz * sz
+        for i in 0..<plane {
+            let base = i * 4
+            ptr[i] = Float32(rgba[base]) / 255.0
+            ptr[plane + i] = Float32(rgba[base + 1]) / 255.0
+            ptr[plane * 2 + i] = Float32(rgba[base + 2]) / 255.0
+        }
+
+        let inputName = model.modelDescription.inputDescriptionsByName.keys.first ?? "image"
+        guard let provider = try? MLDictionaryFeatureProvider(dictionary: [inputName: inputArr]),
+              let output = try? model.prediction(from: provider),
+              let vec = extractNormalizedVector(from: output) else {
+            return nil
+        }
+        return ["embedding": vec]
+    }
+
+    static func embedText(text: String, modelPath: String, tokenizerPath: String) -> [String: Any]? {
+        guard let tokenizer = try? getTokenizer(at: tokenizerPath),
+              let model = try? loadModel(at: modelPath, isText: true),
+              let inputArr = try? MLMultiArray(shape: [1, 77], dataType: .int32) else {
+            return nil
+        }
+
+        let tokenIds = tokenizer.encode(text)
+        let ptr = inputArr.dataPointer.bindMemory(to: Int32.self, capacity: 77)
+        for i in 0..<77 {
+            ptr[i] = i < tokenIds.count ? tokenIds[i] : 0
+        }
+
+        let inputName = model.modelDescription.inputDescriptionsByName.keys.first ?? "tokens"
+        guard let provider = try? MLDictionaryFeatureProvider(dictionary: [inputName: inputArr]),
+              let output = try? model.prediction(from: provider),
+              let vec = extractNormalizedVector(from: output) else {
+            return nil
+        }
+        return ["embedding": vec]
+    }
+
+    /// Ports claude-photo-sorter/scripts/dupes.py pixels_differ() 256x256 grayscale diff (>0.4% pixels differing by >40 luma).
+    static func pixelsDiffer(pathA: String, pathB: String) -> Bool {
+        guard let a = renderGray256(path: pathA), let b = renderGray256(path: pathB) else {
+            return true
+        }
+        var diffCount = 0
+        for i in 0..<(256 * 256) {
+            if abs(Int(a[i]) - Int(b[i])) > 40 {
+                diffCount += 1
+            }
+        }
+        return Double(diffCount) / Double(256 * 256) > 0.004
+    }
+
+    private static func renderGray256(path: String) -> [UInt8]? {
+        guard let img = loadUprightCGImage(path: path, maxEdge: 256, sniffedMime: nil) else { return nil }
+        var buf = [UInt8](repeating: 0, count: 256 * 256)
+        guard let ctx = CGContext(
+            data: &buf,
+            width: 256,
+            height: 256,
+            bitsPerComponent: 8,
+            bytesPerRow: 256,
+            space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else {
+            return nil
+        }
+        ctx.interpolationQuality = .low
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: 256, height: 256))
+        return buf
+    }
+
+    private static func extractNormalizedVector(from output: MLFeatureProvider) -> [Double]? {
+        let outName = output.featureNames.first(where: { output.featureValue(for: $0)?.multiArrayValue != nil })
+        guard let outName, let arr = output.featureValue(for: outName)?.multiArrayValue else { return nil }
+        var vec = [Double](repeating: 0, count: arr.count)
+        var normSq = 0.0
+        for i in 0..<arr.count {
+            let v = arr[i].doubleValue
+            vec[i] = v
+            normSq += v * v
+        }
+        let norm = sqrt(normSq)
+        guard norm > 1e-8 else { return nil }
+        for i in 0..<vec.count { vec[i] /= norm }
+        return vec
+    }
+
+    private static func loadUprightCGImage(path: String, maxEdge: Int, sniffedMime: String?) -> CGImage? {
+        let url = URL(fileURLWithPath: path)
+        var opts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        if sniffedMime == "image/jpeg" { opts[kCGImageSourceTypeIdentifierHint] = UTType.jpeg.identifier }
+        else if sniffedMime == "image/heic" { opts[kCGImageSourceTypeIdentifierHint] = UTType.heic.identifier }
+        else if sniffedMime == "image/png" { opts[kCGImageSourceTypeIdentifierHint] = UTType.png.identifier }
+
+        let src = CGImageSourceCreateWithURL(url as CFURL, opts as CFDictionary)
+            ?? CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
+        guard let src else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(src, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxEdge,
+            kCGImageSourceShouldCacheImmediately: true
+        ] as CFDictionary)
+    }
+}
+
+private final class ClipTokenizer {
+    let sotTokenId: Int32
+    let eotTokenId: Int32
+    let contextLength: Int
+    let byteEncoder: [UInt8: String]
+    let encoder: [String: Int32]
+    let bpeRanks: [String: Int]
+    let tokenRegex: NSRegularExpression
+
+    init(path: String) throws {
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+        sotTokenId = Int32((json["sotTokenId"] as? NSNumber)?.intValue ?? 49406)
+        eotTokenId = Int32((json["eotTokenId"] as? NSNumber)?.intValue ?? 49407)
+        contextLength = (json["contextLength"] as? NSNumber)?.intValue ?? 77
+
+        var bMap: [UInt8: String] = [:]
+        if let rawByteMap = json["byteEncoder"] as? [String: String] {
+            for (k, v) in rawByteMap {
+                if let byte = UInt8(k) { bMap[byte] = v }
+            }
+        }
+        byteEncoder = bMap
+
+        var encMap: [String: Int32] = [:]
+        if let rawEnc = json["encoder"] as? [String: NSNumber] {
+            for (k, v) in rawEnc { encMap[k] = v.int32Value }
+        }
+        encoder = encMap
+
+        var ranks: [String: Int] = [:]
+        if let merges = json["merges"] as? [[String]] {
+            for (idx, pair) in merges.enumerated() where pair.count == 2 {
+                ranks["\(pair[0])\u{0000}\(pair[1])"] = idx
+            }
+        }
+        bpeRanks = ranks
+        tokenRegex = try NSRegularExpression(
+            pattern: "'s|'t|'re|'ve|'m|'ll|'d|[\\p{L}]+|[\\p{N}]|[^\\s\\p{L}\\p{N}]+",
+            options: [.caseInsensitive]
+        )
+    }
+
+    func encode(_ text: String) -> [Int32] {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .lowercased()
+        var bpeTokens: [Int32] = [sotTokenId]
+        let nsRange = NSRange(clean.startIndex..<clean.endIndex, in: clean)
+
+        for match in tokenRegex.matches(in: clean, range: nsRange) {
+            guard let r = Range(match.range, in: clean) else { continue }
+            let wordBytes = Array(String(clean[r]).utf8)
+            let mapped = wordBytes.compactMap { byteEncoder[$0] }.joined()
+            for piece in bpe(mapped) {
+                if let tokId = encoder[piece] {
+                    bpeTokens.append(tokId)
+                }
+            }
+        }
+
+        if bpeTokens.count >= contextLength - 1 {
+            bpeTokens = Array(bpeTokens.prefix(contextLength - 1))
+        }
+        bpeTokens.append(eotTokenId)
+        while bpeTokens.count < contextLength {
+            bpeTokens.append(0)
+        }
+        return bpeTokens
+    }
+
+    private func bpe(_ token: String) -> [String] {
+        if token.isEmpty { return [] }
+        var word = token.map { String($0) }
+        word[word.count - 1] = word[word.count - 1] + "</w>"
+        if word.count == 1 { return word }
+
+        while word.count > 1 {
+            var bestIdx = -1
+            var bestRank = Int.max
+            for i in 0..<(word.count - 1) {
+                let key = "\(word[i])\u{0000}\(word[i + 1])"
+                if let r = bpeRanks[key], r < bestRank {
+                    bestRank = r
+                    bestIdx = i
+                }
+            }
+            if bestIdx == -1 { break }
+            let merged = word[bestIdx] + word[bestIdx + 1]
+            word.replaceSubrange(bestIdx...(bestIdx + 1), with: [merged])
+        }
+        return word
+    }
+}

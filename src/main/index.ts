@@ -12,6 +12,7 @@ import { registerTimelineIpc } from './ipc/timeline-ipc';
 import { registerAlbumsIpc } from './ipc/albums-ipc';
 import { registerPlacesIpc } from './ipc/places-ipc';
 import { registerPeopleIpc } from './ipc/people-ipc';
+import { registerSearchAndDedupeIpc } from './ipc/search-ipc';
 import {
   AppStatusSnapshot,
   DetectFacesRequest,
@@ -28,6 +29,7 @@ import {
   ThumbRequest,
   ThumbResult,
   VisionClassifyResult,
+  VisionOcrResult,
   VolumeEvent,
 } from '../shared/platform-bridge';
 
@@ -125,12 +127,25 @@ export class StdioMacPlatformBridge implements PlatformBridge {
     return this.call<DetectFacesResponse>('detect_faces', req);
   }
 
-  classify(sourcePath: string): Promise<VisionClassifyResult> {
-    return this.call<VisionClassifyResult>('classify', { sourcePath });
+  ocr(sourcePath: string, sniffedMime?: string): Promise<VisionOcrResult> {
+    return this.call<VisionOcrResult>('ocr', { sourcePath, sniffedMime });
+  }
+
+  classify(sourcePath: string, sniffedMime?: string): Promise<VisionClassifyResult> {
+    return this.call<VisionClassifyResult>('classify', { sourcePath, sniffedMime });
+  }
+
+  embedImage(sourcePath: string, modelPath: string, sniffedMime?: string): Promise<{ embedding: number[] }> {
+    return this.call<{ embedding: number[] }>('embed', { sourcePath, modelPath, sniffedMime });
   }
 
   textEmbed(req: TextEmbedRequest): Promise<TextEmbedResult> {
     return this.call<TextEmbedResult>('text_embed', req);
+  }
+
+  async pixelsDiffer(pathA: string, pathB: string): Promise<boolean> {
+    const res = await this.call<{ differ: boolean }>('pixels_differ', { pathA, pathB });
+    return res.differ;
   }
 
   async dispose(): Promise<void> {
@@ -218,6 +233,7 @@ if (app && typeof app.whenReady === 'function') {
     registerTimelineIpc(dbs.libraryDb, mediaServer);
     registerAlbumsIpc(dbs.libraryDb, mediaServer);
     registerPeopleIpc(dbs.libraryDb, bridge, mediaServer, thumbCache, dbs.appSupportDir);
+    registerSearchAndDedupeIpc(dbs.libraryDb, dbs.vectorsDb, bridge, mediaServer, thumbCache, dbs.appSupportDir);
 
     const win = createWindow(isSmokeTest || isPhase3E2e || isPhase4E2e || isPhase5E2e);
     if (isSmokeTest) {

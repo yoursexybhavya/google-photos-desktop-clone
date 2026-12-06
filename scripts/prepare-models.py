@@ -5,6 +5,7 @@
 #   "coremltools>=8.0",
 #   "onnx>=1.16",
 #   "onnx2torch>=1.5",
+#   "open_clip_torch>=2.29",
 #   "torch>=2.3",
 #   "numpy>=1.26",
 # ]
@@ -103,6 +104,104 @@ def prepare_arcface(models_dir: Path) -> dict[str, object]:
     }
 
 
+def prepare_mobileclip_s2(models_dir: Path) -> dict[str, object]:
+    import open_clip
+
+    vis_pkg = models_dir / "mobileclip_s2_vision.mlpackage"
+    vis_mlmodelc = models_dir / "mobileclip_s2_vision.mlmodelc"
+    txt_pkg = models_dir / "mobileclip_s2_text.mlpackage"
+    txt_mlmodelc = models_dir / "mobileclip_s2_text.mlmodelc"
+    tok_path = models_dir / "tokenizer.json"
+
+    if not (vis_mlmodelc.exists() and txt_mlmodelc.exists() and tok_path.exists()):
+        model, _, _ = open_clip.create_model_and_transforms("MobileCLIP-S2", pretrained="datacompdr")
+        model.eval()
+
+        class VisionWrapper(torch.nn.Module):
+            def __init__(self, m: torch.nn.Module) -> None:
+                super().__init__()
+                self.m = m
+
+            def forward(self, x: torch.Tensor) -> torch.Tensor:
+                feats = self.m.encode_image(x, normalize=True)
+                return feats
+
+        class TextWrapper(torch.nn.Module):
+            def __init__(self, m: torch.nn.Module) -> None:
+                super().__init__()
+                self.m = m
+
+            def forward(self, tokens: torch.Tensor) -> torch.Tensor:
+                feats = self.m.encode_text(tokens, normalize=True)
+                return feats
+
+        vis_wrapper = VisionWrapper(model).eval()
+        ex_img = torch.zeros((1, 3, 256, 256), dtype=torch.float32)
+        with torch.no_grad():
+            vis_out = vis_wrapper(ex_img).numpy()
+        assert vis_out.shape == (1, 512), f"Unexpected MobileCLIP-S2 vision output shape: {vis_out.shape}"
+
+        vis_ep = torch.export.export(vis_wrapper, (ex_img,)).run_decompositions({})
+        vis_ct = ct.convert(
+            vis_ep,
+            inputs=[ct.TensorType(name="image", shape=(1, 3, 256, 256), dtype=np.float32)],
+            convert_to="mlprogram",
+            compute_precision=ct.precision.FLOAT32,
+        )
+        vis_ct.save(str(vis_pkg))
+        subprocess.run(["xcrun", "coremlcompiler", "compile", str(vis_pkg), str(models_dir)], check=True)
+
+        txt_wrapper = TextWrapper(model).eval()
+        ex_tok = torch.zeros((1, 77), dtype=torch.int32)
+        ex_tok[0, 0] = 49406
+        ex_tok[0, 1] = 49407
+        with torch.no_grad():
+            txt_out = txt_wrapper(ex_tok).numpy()
+        assert txt_out.shape == (1, 512), f"Unexpected MobileCLIP-S2 text output shape: {txt_out.shape}"
+
+        txt_ep = torch.export.export(txt_wrapper, (ex_tok,)).run_decompositions({})
+        txt_ct = ct.convert(
+            txt_ep,
+            inputs=[ct.TensorType(name="tokens", shape=(1, 77), dtype=np.int32)],
+            convert_to="mlprogram",
+            compute_precision=ct.precision.FLOAT32,
+        )
+        txt_ct.save(str(txt_pkg))
+        subprocess.run(["xcrun", "coremlcompiler", "compile", str(txt_pkg), str(models_dir)], check=True)
+
+        tok = open_clip.get_tokenizer("MobileCLIP-S2")
+        tok_payload = {
+            "sotTokenId": int(tok.sot_token_id),
+            "eotTokenId": int(tok.eot_token_id),
+            "contextLength": 77,
+            "byteEncoder": {str(k): v for k, v in tok.byte_encoder.items()},
+            "encoder": {k: int(v) for k, v in tok.encoder.items()},
+            "merges": [[a, b] for (a, b), _rank in sorted(tok.bpe_ranks.items(), key=lambda kv: kv[1])],
+        }
+        tok_path.write_text(json.dumps(tok_payload), "utf-8")
+
+    return {
+        "vision": {
+            "file": "mobileclip_s2_vision.mlmodelc",
+            "sha256": sha256_path(vis_mlmodelc),
+            "inputShape": [1, 3, 256, 256],
+            "normalization": "rgb_0_1",
+            "embeddingDim": 512,
+        },
+        "text": {
+            "file": "mobileclip_s2_text.mlmodelc",
+            "sha256": sha256_path(txt_mlmodelc),
+            "inputShape": [1, 77],
+            "embeddingDim": 512,
+        },
+        "tokenizer": {
+            "file": "tokenizer.json",
+            "sha256": sha256_path(tok_path),
+            "contextLength": 77,
+        },
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", choices=["arcface", "mobileclip-s2", "all"], default="arcface")
@@ -125,6 +224,8 @@ def main() -> None:
 
     if args.target in ("arcface", "all"):
         manifest["arcface"] = prepare_arcface(models_dir)
+    if args.target in ("mobileclip-s2", "all"):
+        manifest["mobileclip-s2"] = prepare_mobileclip_s2(models_dir)
 
     manifest_path.write_text(json.dumps(manifest, indent=2), "utf-8")
     print(json.dumps({"modelsReady": True, "modelsDir": str(models_dir), "targets": list(manifest.keys())}))

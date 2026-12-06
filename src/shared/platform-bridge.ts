@@ -182,10 +182,30 @@ export interface EmbedResult {
 
 export interface TextEmbedRequest {
   text: string;
+  modelPath: string;
+  tokenizerPath: string;
 }
 
 export interface TextEmbedResult {
   embedding: number[];
+}
+
+export interface SearchHit extends TimelineItemDescriptor {
+  score: number;
+  matchKind: 'fts' | 'semantic' | 'hybrid';
+  snippet: string | null;
+}
+
+export interface DuplicateGroupRecord {
+  stackId: string;
+  stackType: string;
+  topPickMediaId: string;
+  members: Array<{
+    mediaId: string;
+    filename: string;
+    sizeBytes: number;
+    thumbUrl: string;
+  }>;
 }
 
 export type RpcErrorCode = 'not_implemented' | 'invalid_params' | 'method_not_found' | 'internal_error';
@@ -226,8 +246,11 @@ export interface PlatformBridge {
   extractMetadataBatch(paths: string[]): Promise<ExtractedFileMetadata[]>;
   thumb(req: ThumbRequest): Promise<ThumbResult>;
   detectFaces(req: DetectFacesRequest): Promise<DetectFacesResponse>;
-  classify(sourcePath: string): Promise<VisionClassifyResult>;
+  ocr(sourcePath: string, sniffedMime?: string): Promise<VisionOcrResult>;
+  classify(sourcePath: string, sniffedMime?: string): Promise<VisionClassifyResult>;
+  embedImage(sourcePath: string, modelPath: string, sniffedMime?: string): Promise<EmbedResult>;
   textEmbed(req: TextEmbedRequest): Promise<TextEmbedResult>;
+  pixelsDiffer(pathA: string, pathB: string): Promise<boolean>;
   dispose(): Promise<void>;
 }
 
@@ -240,7 +263,7 @@ export interface AppStatusSnapshot {
   helperStatus: PingResult | { error: string };
 }
 
-export type NavSection = 'photos' | 'explore' | 'places' | 'people' | 'albums' | 'utilities' | 'drives';
+  export type NavSection = 'photos' | 'explore' | 'places' | 'people' | 'albums' | 'utilities' | 'drives' | 'search';
 
 export type TimelineFilter =
   | 'library'
@@ -435,6 +458,11 @@ export interface DesktopApi {
   splitFacesFromCluster(clusterId: string, faceIds: string[]): Promise<string | null>;
   setPersonHideMode(clusterId: string, hideMode: 'none' | 'show_less' | 'blocked'): Promise<void>;
   scanFaces(includePets?: boolean): Promise<{ processed: number; facesDetected: number; clustersCount: number }>;
+  runTierAIndexing(): Promise<{ processed: number; embedded: number; ocrFound: number }>;
+  searchMedia(query: string): Promise<SearchHit[]>;
+  runDedupeScan(): Promise<{ exactGroups: number; nearGroups: number; pngRejectedPairs: number }>;
+  listDuplicateGroups(): Promise<DuplicateGroupRecord[]>;
+  keepDuplicatePick(stackId: string, keeperId: string): Promise<void>;
   listDrives(): Promise<DrivesSnapshot>;
   pickFolder(): Promise<string | null>;
   addWatchRoot(folderPath: string): Promise<ScanSummary>;

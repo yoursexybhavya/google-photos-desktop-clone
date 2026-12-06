@@ -51,6 +51,11 @@ const api: DesktopApi = {
   setPersonHideMode: (clusterId: string, hideMode: 'none' | 'show_less' | 'blocked') =>
     ipcRenderer.invoke('people:set-hide-mode', clusterId, hideMode),
   scanFaces: (includePets = false) => ipcRenderer.invoke('people:scan-unprocessed', includePets),
+  runTierAIndexing: () => ipcRenderer.invoke('ai:index-tier-a'),
+  searchMedia: (query: string) => ipcRenderer.invoke('ai:search', query),
+  runDedupeScan: () => ipcRenderer.invoke('dupes:run-scan'),
+  listDuplicateGroups: () => ipcRenderer.invoke('dupes:list-groups'),
+  keepDuplicatePick: (stackId: string, keeperId: string) => ipcRenderer.invoke('dupes:keep-pick', stackId, keeperId),
   listDrives: () => ipcRenderer.invoke('drives:list'),
   pickFolder: () => ipcRenderer.invoke('drives:pick-folder'),
   addWatchRoot: (folderPath: string) => ipcRenderer.invoke('drives:add-watch-root', folderPath),

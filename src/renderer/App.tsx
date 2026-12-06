@@ -6,6 +6,7 @@ import { UtilitiesView } from './features/albums/UtilitiesView';
 import { DrivesView } from './features/drives/DrivesView';
 import { PlacesMapView } from './features/places/PlacesMapView';
 import { PeopleGridView } from './features/people/PeopleGridView';
+import { SearchView } from './features/search/SearchView';
 import { TimelineView } from './features/timeline/TimelineView';
 
 declare global {
@@ -26,6 +27,7 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; hint: string }> = [
 
 export function App(): React.ReactElement {
   const [section, setSection] = useState<NavSection>('photos');
+  const [searchQuery, setSearchQuery] = useState('');
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [status, setStatus] = useState<AppStatusSnapshot | null>(null);
 
@@ -58,21 +60,31 @@ export function App(): React.ReactElement {
           <span style={{ fontWeight: 600, fontSize: 16 }}>Photos</span>
           <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>Local-First Desktop</span>
         </div>
-        <input
-          type="search"
-          readOnly
-          placeholder="Search photos, places, people, OCR text (Phase 7A)"
-          style={{
-            width: 360,
-            maxWidth: '42vw',
-            padding: '7px 12px',
-            borderRadius: 20,
-            border: '1px solid var(--border)',
-            background: 'var(--paper)',
-            color: 'var(--ink-2)',
-            fontSize: 13,
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            setSection('search');
           }}
-        />
+          style={{ display: 'flex', alignItems: 'center' }}
+        >
+          <input
+            type="search"
+            data-testid="global-search-input"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search photos, places, people, OCR text (Offline CLIP+FTS)"
+            style={{
+              width: 360,
+              maxWidth: '42vw',
+              padding: '7px 12px',
+              borderRadius: 20,
+              border: '1px solid var(--border)',
+              background: 'var(--paper)',
+              color: 'var(--ink)',
+              fontSize: 13,
+            }}
+          />
+        </form>
         <button
           type="button"
           onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
@@ -132,13 +144,17 @@ export function App(): React.ReactElement {
         <main style={{ flex: 1, padding: section === 'photos' ? '16px 20px 8px' : 28, overflow: section === 'photos' ? 'hidden' : 'auto', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
           {section !== 'photos' && (
             <>
-              <h1 style={{ margin: '0 0 6px', fontSize: 22 }}>{current.label}</h1>
-              <p style={{ margin: '0 0 20px', color: 'var(--ink-3)', fontSize: 14 }}>{current.hint}</p>
+          <h1 style={{ margin: '0 0 6px', fontSize: 22 }}>{current?.label ?? 'Search'}</h1>
+          <p style={{ margin: '0 0 20px', color: 'var(--ink-3)', fontSize: 14 }}>
+            {current?.hint ?? 'Hybrid OCR + Places + People + MobileCLIP-S2 semantic search'}
+          </p>
             </>
           )}
 
           {section === 'photos' ? (
             <TimelineView filter="library" onGoToDrives={() => setSection('drives')} />
+          ) : section === 'search' ? (
+            <SearchView query={searchQuery} />
           ) : section === 'places' ? (
             <PlacesMapView />
           ) : section === 'people' ? (

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { SmartCollectionCounts, TimelineFilter } from '../../../shared/platform-bridge';
+import { DuplicatesView } from '../duplicates/DuplicatesView';
 import { TimelineView } from '../timeline/TimelineView';
 
 const COLLECTION_CARDS: Array<{ id: TimelineFilter; title: string; countKey: keyof SmartCollectionCounts; desc: string }> = [
@@ -15,6 +16,7 @@ const COLLECTION_CARDS: Array<{ id: TimelineFilter; title: string; countKey: key
 export function UtilitiesView(): React.ReactElement {
   const [counts, setCounts] = useState<SmartCollectionCounts | null>(null);
   const [activeFilter, setActiveFilter] = useState<TimelineFilter | null>(null);
+  const [showDuplicates, setShowDuplicates] = useState(false);
 
   const loadCounts = useCallback(async () => {
     if (!window.gphotos) return;
@@ -25,6 +27,23 @@ export function UtilitiesView(): React.ReactElement {
   useEffect(() => {
     void loadCounts();
   }, [loadCounts]);
+
+  if (showDuplicates) {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div>
+          <button
+            type="button"
+            onClick={() => setShowDuplicates(false)}
+            style={{ padding: '6px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--ink)', cursor: 'pointer', fontSize: 12 }}
+          >
+            ← Collections
+          </button>
+        </div>
+        <DuplicatesView />
+      </div>
+    );
+  }
 
   if (activeFilter) {
     const meta = COLLECTION_CARDS.find((c) => c.id === activeFilter);
@@ -59,7 +78,27 @@ export function UtilitiesView(): React.ReactElement {
   }
 
   return (
-    <div data-testid="utilities-view" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 14, maxWidth: 860 }}>
+    <div data-testid="utilities-view" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 14, maxWidth: 860 }}>
+        <button
+          type="button"
+          onClick={() => setShowDuplicates(true)}
+          style={{
+            padding: 16,
+            borderRadius: 12,
+            border: '1px solid var(--border)',
+            background: 'var(--accent-tint)',
+            color: 'var(--ink)',
+            textAlign: 'left',
+            cursor: 'pointer',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+          }}
+        >
+          <strong style={{ fontSize: 15 }}>Duplicates &amp; Stacks</strong>
+          <div style={{ fontSize: 12, color: 'var(--ink-2)' }}>BK-Tree perceptual &amp; exact duplicate review</div>
+        </button>
       {COLLECTION_CARDS.map((card) => (
         <button
           key={card.id}
@@ -88,6 +127,7 @@ export function UtilitiesView(): React.ReactElement {
           <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>{card.desc}</div>
         </button>
       ))}
+      </div>
     </div>
   );
 }
