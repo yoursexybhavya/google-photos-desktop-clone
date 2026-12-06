@@ -10,6 +10,7 @@ import {
 } from '../../shared/platform-bridge';
 import { markVolumeOffline, registerWatchRoot, scanWatchRoot } from '../indexer/fast-reconnect';
 import { runPairingPass } from '../indexer/pairing';
+import { refreshBaselineSmartFlags } from '../utils/smart-collections';
 
 function getDrivesSnapshot(db: Database.Database): DrivesSnapshot {
   const volRows = db
@@ -92,6 +93,7 @@ export function registerDrivesIpc(db: Database.Database, bridge: PlatformBridge)
       const reg = await registerWatchRoot(db, bridge, folderPath);
       const summary = await scanWatchRoot(db, bridge, reg.rootId);
       runPairingPass(db, reg.rootId);
+      refreshBaselineSmartFlags(db, reg.rootId);
       notifyRenderer();
       return summary;
     });
@@ -101,6 +103,7 @@ export function registerDrivesIpc(db: Database.Database, bridge: PlatformBridge)
     return enqueueScan(async () => {
       const summary = await scanWatchRoot(db, bridge, rootId);
       runPairingPass(db, rootId);
+      refreshBaselineSmartFlags(db, rootId);
       notifyRenderer();
       return summary;
     });

@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { AppStatusSnapshot, DesktopApi, NavSection } from '../shared/platform-bridge';
+import { AlbumsView } from './features/albums/AlbumsView';
+import { UtilitiesView } from './features/albums/UtilitiesView';
 import { DrivesView } from './features/drives/DrivesView';
 import { TimelineView } from './features/timeline/TimelineView';
 
@@ -105,6 +107,7 @@ export function App(): React.ReactElement {
               <button
                 key={item.id}
                 type="button"
+                data-testid={`nav-${item.id}`}
                 onClick={() => setSection(item.id)}
                 style={{
                   textAlign: 'left',
@@ -134,6 +137,10 @@ export function App(): React.ReactElement {
 
           {section === 'photos' ? (
             <TimelineView filter="library" onGoToDrives={() => setSection('drives')} />
+          ) : section === 'albums' ? (
+            <AlbumsView />
+          ) : section === 'utilities' ? (
+            <UtilitiesView />
           ) : section === 'drives' ? (
             <DrivesView />
           ) : (

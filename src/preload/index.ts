@@ -1,18 +1,35 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { DesktopApi } from '../shared/platform-bridge';
+import type { AlbumSortMode, DesktopApi, TimelineFilter } from '../shared/platform-bridge';
 
 const api: DesktopApi = {
   pingHelper: () => ipcRenderer.invoke('app:ping-helper'),
   getAppStatus: () => ipcRenderer.invoke('app:get-status'),
   getMediaUrl: (mediaId: string, tier: 'grid' | 'preview' | 'original' = 'grid') =>
     ipcRenderer.invoke('media:get-url', mediaId, tier),
-  getTimelineBuckets: (viewFilter = 'library') => ipcRenderer.invoke('timeline:get-buckets', viewFilter),
-  getTimelineRange: (offset: number, limit: number, viewFilter = 'library') =>
+  getTimelineBuckets: (viewFilter: TimelineFilter = 'library') => ipcRenderer.invoke('timeline:get-buckets', viewFilter),
+  getTimelineRange: (offset: number, limit: number, viewFilter: TimelineFilter = 'library') =>
     ipcRenderer.invoke('timeline:get-range', offset, limit, viewFilter),
   getMediaDetail: (mediaId: string) => ipcRenderer.invoke('timeline:get-detail', mediaId),
   setFavorite: (mediaIds: string[], value: boolean) => ipcRenderer.invoke('timeline:set-favorite', mediaIds, value),
   setArchived: (mediaIds: string[], value: boolean) => ipcRenderer.invoke('timeline:set-archived', mediaIds, value),
   setTrashed: (mediaIds: string[], value: boolean) => ipcRenderer.invoke('timeline:set-trashed', mediaIds, value),
+  listAlbums: () => ipcRenderer.invoke('albums:list'),
+  createAlbum: (title: string, description?: string, initialMediaIds?: string[]) =>
+    ipcRenderer.invoke('albums:create', title, description, initialMediaIds),
+  renameAlbum: (albumId: string, title: string, description?: string) =>
+    ipcRenderer.invoke('albums:rename', albumId, title, description),
+  deleteAlbum: (albumId: string) => ipcRenderer.invoke('albums:delete', albumId),
+  setAlbumCover: (albumId: string, coverMediaId: string | null) =>
+    ipcRenderer.invoke('albums:set-cover', albumId, coverMediaId),
+  setAlbumSort: (albumId: string, sortMode: AlbumSortMode) => ipcRenderer.invoke('albums:set-sort', albumId, sortMode),
+  addItemsToAlbum: (albumId: string, mediaIds: string[]) => ipcRenderer.invoke('albums:add-items', albumId, mediaIds),
+  removeItemsFromAlbum: (albumId: string, mediaIds: string[]) =>
+    ipcRenderer.invoke('albums:remove-items', albumId, mediaIds),
+  getAlbumItems: (albumId: string) => ipcRenderer.invoke('albums:get-items', albumId),
+  getSmartCollectionCounts: () => ipcRenderer.invoke('collections:get-counts'),
+  pickExportDestination: () => ipcRenderer.invoke('export:pick-destination'),
+  exportAlbum: (albumId: string, destDir: string) => ipcRenderer.invoke('export:album', albumId, destDir),
+  exportMedia: (mediaIds: string[], destDir: string) => ipcRenderer.invoke('export:media', mediaIds, destDir),
   listDrives: () => ipcRenderer.invoke('drives:list'),
   pickFolder: () => ipcRenderer.invoke('drives:pick-folder'),
   addWatchRoot: (folderPath: string) => ipcRenderer.invoke('drives:add-watch-root', folderPath),

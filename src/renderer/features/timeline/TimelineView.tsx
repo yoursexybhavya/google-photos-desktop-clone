@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { TimelineBucket, TimelineItemDescriptor } from '../../../shared/platform-bridge';
+import type { TimelineBucket, TimelineFilter, TimelineItemDescriptor } from '../../../shared/platform-bridge';
 import { DateScrubber } from './DateScrubber';
 import {
   applyHeightDeltaScrollAdjustment,
@@ -8,9 +8,10 @@ import {
   packDayGroups,
 } from './justified-layout';
 import { LightboxModal } from '../lightbox/LightboxModal';
+import { AddToAlbumModal } from '../albums/AddToAlbumModal';
 
 interface TimelineViewProps {
-  filter?: 'library' | 'favorites' | 'archive' | 'trash';
+  filter?: TimelineFilter;
   onGoToDrives?: () => void;
 }
 
@@ -38,6 +39,7 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [activeLightboxId, setActiveLightboxId] = useState<string | null>(null);
+  const [showAddToAlbum, setShowAddToAlbum] = useState(false);
 
   const targetRowHeight = ZOOM_HEIGHTS[zoomIdx] ?? 200;
 
@@ -255,11 +257,16 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
         {selectedIds.size > 0 ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
             <strong>{selectedIds.size} selected</strong>
-            <button type="button" onClick={() => void handleBatchAction('favorite')}>Favorite</button>
-            <button type="button" onClick={() => void handleBatchAction('archive')}>
+            <button type="button" data-testid="batch-add-album-btn" onClick={() => setShowAddToAlbum(true)}>
+              + Add to Album
+            </button>
+            <button type="button" data-testid="batch-favorite-btn" onClick={() => void handleBatchAction('favorite')}>
+              Favorite
+            </button>
+            <button type="button" data-testid="batch-archive-btn" onClick={() => void handleBatchAction('archive')}>
               {filter === 'archive' ? 'Unarchive' : 'Archive'}
             </button>
-            <button type="button" onClick={() => void handleBatchAction('trash')}>
+            <button type="button" data-testid="batch-trash-btn" onClick={() => void handleBatchAction('trash')}>
               {filter === 'trash' ? 'Restore' : 'Trash'}
             </button>
             <button type="button" onClick={() => setSelectedIds(new Set())}>Clear</button>
@@ -374,6 +381,7 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
                                     <button
                                       type="button"
                                       aria-label="Select item"
+                                      data-testid={`timeline-select-${box.item.id}`}
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         toggleSelect(box.item.id);
@@ -482,6 +490,17 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
             }
           }}
           onMutated={() => void reloadBuckets()}
+        />
+      )}
+
+      {showAddToAlbum && selectedIds.size > 0 && (
+        <AddToAlbumModal
+          mediaIds={Array.from(selectedIds)}
+          onClose={() => setShowAddToAlbum(false)}
+          onAdded={() => {
+            setShowAddToAlbum(false);
+            setSelectedIds(new Set());
+          }}
         />
       )}
     </div>

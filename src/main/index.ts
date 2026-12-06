@@ -9,6 +9,7 @@ import { ThumbCacheManager } from './cache/thumb-cache';
 import { LocalMediaServer } from './media-server';
 import { registerDrivesIpc } from './ipc/drives-ipc';
 import { registerTimelineIpc } from './ipc/timeline-ipc';
+import { registerAlbumsIpc } from './ipc/albums-ipc';
 import {
   AppStatusSnapshot,
   ExtractedFileMetadata,
@@ -194,6 +195,7 @@ if (app && typeof app.whenReady === 'function') {
   app.whenReady().then(async () => {
     const isSmokeTest = process.env.GPHOTOS_SMOKE_TEST === '1';
     const isPhase3E2e = process.env.GPHOTOS_E2E_PHASE3 === '1';
+    const isPhase4E2e = process.env.GPHOTOS_E2E_PHASE4 === '1';
     dbs = openDatabases();
     bridge = new StdioMacPlatformBridge(resolveHelperBinary());
     const thumbCache = new ThumbCacheManager(dbs.libraryDb, bridge, dbs.appSupportDir);
@@ -202,8 +204,9 @@ if (app && typeof app.whenReady === 'function') {
     registerAppIpc(dbs, bridge, mediaServer);
     registerDrivesIpc(dbs.libraryDb, bridge);
     registerTimelineIpc(dbs.libraryDb, mediaServer);
+    registerAlbumsIpc(dbs.libraryDb, mediaServer);
 
-    const win = createWindow(isSmokeTest || isPhase3E2e);
+    const win = createWindow(isSmokeTest || isPhase3E2e || isPhase4E2e);
     if (isSmokeTest) {
       win.webContents.once('did-finish-load', async () => {
         try {
@@ -288,6 +291,82 @@ if (app && typeof app.whenReady === 'function') {
           app.exit(1);
         }
       });
+    } else if (isPhase4E2e) {
+      win.webContents.once('did-finish-load', async () => {
+        try {
+          const e2eResult = await win.webContents.executeJavaScript(`(async () => {
+            const waitFor = async (fn, label = 'selector', timeoutMs = 6000) => {
+              const start = Date.now();
+              while (Date.now() - start < timeoutMs) {
+                const v = fn();
+                if (v) return v;
+                await new Promise(r => setTimeout(r, 50));
+              }
+              throw new Error('Timeout waiting for: ' + label);
+            };
+            const setInput = (el, val) => {
+              const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+              setter.call(el, val);
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+            };
+
+            await waitFor(() => document.querySelectorAll('[data-testid^="timeline-select-"]').length >= 3, '3 timeline tiles');
+            const selectBtns = Array.from(document.querySelectorAll('[data-testid^="timeline-select-"]'));
+            const id1 = selectBtns[0].getAttribute('data-testid').replace('timeline-select-', '');
+            const id2 = selectBtns[1].getAttribute('data-testid').replace('timeline-select-', '');
+            const id3 = selectBtns[2].getAttribute('data-testid').replace('timeline-select-', '');
+
+            // Multi-select 2 items -> Add to Album
+            selectBtns[0].click();
+            selectBtns[1].click();
+            (await waitFor(() => document.querySelector('[data-testid="batch-add-album-btn"]'), 'add-album-btn')).click();
+            const titleInput = await waitFor(() => document.querySelector('[data-testid="new-album-title-input"]'), 'new-album-title-input');
+            setInput(titleInput, 'Phase 4 E2E Album');
+            document.querySelector('[data-testid="create-album-submit"]').click();
+            await waitFor(() => !document.querySelector('[data-testid="add-to-album-modal"]'), 'modal close');
+
+            // Navigate to Albums -> Open album -> Set Cover to id2
+            document.querySelector('[data-testid="nav-albums"]').click();
+            const albumCard = await waitFor(() => document.querySelector('[data-testid^="album-card-"]'), 'album-card');
+            albumCard.click();
+            await waitFor(() => document.querySelector('[data-testid="album-detail-view"]'), 'album-detail');
+            (await waitFor(() => document.querySelector('[data-testid="album-select-' + id2 + '"]'), 'album-select-id2')).click();
+            (await waitFor(() => document.querySelector('[data-testid="album-set-cover-btn"]'), 'set-cover-btn')).click();
+            await waitFor(async () => {
+              const list = await window.gphotos.listAlbums();
+              return list[0]?.coverMediaId === id2;
+            }, 'cover updated');
+
+            // Return to Photos -> Archive id3 (disappears from main timeline) -> Trash id1 -> Utilities Trash -> Restore id1
+            document.querySelector('[data-testid="nav-photos"]').click();
+            await waitFor(() => document.querySelector('[data-testid="timeline-select-' + id3 + '"]'), 'back to timeline');
+            document.querySelector('[data-testid="timeline-select-' + id3 + '"]').click();
+            (await waitFor(() => document.querySelector('[data-testid="batch-archive-btn"]'), 'archive-btn')).click();
+            await waitFor(() => !document.querySelector('[data-testid="timeline-tile-' + id3 + '"]'), 'id3 archived out of main timeline');
+
+            document.querySelector('[data-testid="timeline-select-' + id1 + '"]').click();
+            (await waitFor(() => document.querySelector('[data-testid="batch-trash-btn"]'), 'trash-btn')).click();
+            await waitFor(() => !document.querySelector('[data-testid="timeline-tile-' + id1 + '"]'), 'id1 trashed out of main timeline');
+
+            // Utilities -> Trash -> Restore id1
+            document.querySelector('[data-testid="nav-utilities"]').click();
+            (await waitFor(() => document.querySelector('[data-testid="collection-card-trash"]'), 'trash-card')).click();
+            (await waitFor(() => document.querySelector('[data-testid="timeline-select-' + id1 + '"]'), 'trashed id1 select')).click();
+            (await waitFor(() => document.querySelector('[data-testid="batch-trash-btn"]'), 'restore-btn')).click();
+            await waitFor(() => !document.querySelector('[data-testid="timeline-tile-' + id1 + '"]'), 'id1 restored from trash');
+
+            document.querySelector('[data-testid="nav-photos"]').click();
+            await waitFor(() => document.querySelector('[data-testid="timeline-tile-' + id1 + '"]'), 'id1 back in main timeline');
+
+            return { albumCreated: true, coverUpdated: true, archivedOut: true, trashRestoreRoundtrip: true };
+          })()`);
+          console.log(JSON.stringify({ phase4E2e: 'PASS', e2eResult }));
+          app.exit(0);
+        } catch (err) {
+          console.error(err);
+          app.exit(1);
+        }
+      });
     }
   });
 
@@ -298,7 +377,7 @@ if (app && typeof app.whenReady === 'function') {
   });
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin' || process.env.GPHOTOS_SMOKE_TEST === '1' || process.env.GPHOTOS_E2E_PHASE3 === '1') {
+    if (process.platform !== 'darwin' || process.env.GPHOTOS_SMOKE_TEST === '1' || process.env.GPHOTOS_E2E_PHASE3 === '1' || process.env.GPHOTOS_E2E_PHASE4 === '1') {
       app.quit();
     }
   });

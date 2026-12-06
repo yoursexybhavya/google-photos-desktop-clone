@@ -6,11 +6,12 @@ import {
   MediaType,
   StackMemberDetail,
   TimelineBucket,
+  TimelineFilter,
   TimelineItemDescriptor,
 } from '../../shared/platform-bridge';
 import { LocalMediaServer } from '../media-server';
 
-export type TimelineFilter = 'library' | 'favorites' | 'archive' | 'trash';
+export type { TimelineFilter };
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -29,6 +30,12 @@ function buildFilterWhere(filter: TimelineFilter): string {
       return 'is_trashed = 0 AND is_archived = 1 AND is_hidden_companion = 0';
     case 'trash':
       return 'is_trashed = 1 AND is_hidden_companion = 0';
+    case 'videos':
+      return "is_trashed = 0 AND is_archived = 0 AND is_hidden_companion = 0 AND media_type = 'video'";
+    case 'screenshots':
+      return 'is_trashed = 0 AND is_archived = 0 AND is_hidden_companion = 0 AND is_screenshot = 1';
+    case 'documents':
+      return 'is_trashed = 0 AND is_archived = 0 AND is_hidden_companion = 0 AND is_document = 1';
     default:
       return 'is_trashed = 0 AND is_archived = 0 AND is_hidden_companion = 0';
   }

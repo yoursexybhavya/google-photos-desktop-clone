@@ -198,6 +198,49 @@ export interface AppStatusSnapshot {
 
 export type NavSection = 'photos' | 'explore' | 'places' | 'people' | 'albums' | 'utilities' | 'drives';
 
+export type TimelineFilter =
+  | 'library'
+  | 'favorites'
+  | 'archive'
+  | 'trash'
+  | 'videos'
+  | 'screenshots'
+  | 'documents'
+  | 'recently_added';
+
+export type AlbumSortMode = 'date_asc' | 'date_desc' | 'custom';
+
+export interface AlbumRecord {
+  albumId: string;
+  title: string;
+  description: string | null;
+  coverMediaId: string | null;
+  coverThumbUrl: string | null;
+  sortMode: AlbumSortMode;
+  itemCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SmartCollectionCounts {
+  favorites: number;
+  videos: number;
+  screenshots: number;
+  documents: number;
+  recentlyAdded: number;
+  archive: number;
+  trash: number;
+}
+
+export interface ExportResult {
+  destDir: string;
+  exportedCount: number;
+  apfsClonedCount: number;
+  copiedCount: number;
+  skippedOfflineCount: number;
+  exportedPaths: string[];
+}
+
 export interface TimelineBucket {
   bucketKey: string; // 'YYYY-MM' or 'undated'
   label: string;
@@ -278,12 +321,25 @@ export interface DesktopApi {
   pingHelper(): Promise<PingResult>;
   getAppStatus(): Promise<AppStatusSnapshot>;
   getMediaUrl(mediaId: string, tier?: 'grid' | 'preview' | 'original'): Promise<string>;
-  getTimelineBuckets(viewFilter?: 'library' | 'favorites' | 'archive' | 'trash'): Promise<TimelineBucket[]>;
-  getTimelineRange(offset: number, limit: number, viewFilter?: 'library' | 'favorites' | 'archive' | 'trash'): Promise<TimelineItemDescriptor[]>;
+  getTimelineBuckets(viewFilter?: TimelineFilter): Promise<TimelineBucket[]>;
+  getTimelineRange(offset: number, limit: number, viewFilter?: TimelineFilter): Promise<TimelineItemDescriptor[]>;
   getMediaDetail(mediaId: string): Promise<MediaDetail | null>;
   setFavorite(mediaIds: string[], value: boolean): Promise<number>;
   setArchived(mediaIds: string[], value: boolean): Promise<number>;
   setTrashed(mediaIds: string[], value: boolean): Promise<number>;
+  listAlbums(): Promise<AlbumRecord[]>;
+  createAlbum(title: string, description?: string, initialMediaIds?: string[]): Promise<string>;
+  renameAlbum(albumId: string, title: string, description?: string): Promise<void>;
+  deleteAlbum(albumId: string): Promise<void>;
+  setAlbumCover(albumId: string, coverMediaId: string | null): Promise<void>;
+  setAlbumSort(albumId: string, sortMode: AlbumSortMode): Promise<void>;
+  addItemsToAlbum(albumId: string, mediaIds: string[]): Promise<number>;
+  removeItemsFromAlbum(albumId: string, mediaIds: string[]): Promise<number>;
+  getAlbumItems(albumId: string): Promise<TimelineItemDescriptor[]>;
+  getSmartCollectionCounts(): Promise<SmartCollectionCounts>;
+  pickExportDestination(): Promise<string | null>;
+  exportAlbum(albumId: string, destDir: string): Promise<ExportResult>;
+  exportMedia(mediaIds: string[], destDir: string): Promise<ExportResult>;
   listDrives(): Promise<DrivesSnapshot>;
   pickFolder(): Promise<string | null>;
   addWatchRoot(folderPath: string): Promise<ScanSummary>;
