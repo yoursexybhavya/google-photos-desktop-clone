@@ -98,19 +98,30 @@ export class LocalMediaServer {
 
       if (url.pathname.startsWith('/assets/')) {
         const rawRel = decodeURIComponent(url.pathname.slice('/assets/'.length));
-        const assetsRoot = path.resolve(this.appSupportDir, 'assets');
-        const resolved = path.resolve(assetsRoot, rawRel);
-        if (!resolved.startsWith(assetsRoot + path.sep) || !fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+        const resBase = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+        const roots = [
+          path.resolve(this.appSupportDir, 'assets'),
+          ...(resBase ? [path.resolve(resBase, 'assets')] : []),
+        ];
+        let resolvedFile: string | null = null;
+        for (const root of roots) {
+          const candidate = path.resolve(root, rawRel);
+          if (candidate.startsWith(root + path.sep) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+            resolvedFile = candidate;
+            break;
+          }
+        }
+        if (!resolvedFile) {
           res.writeHead(404, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'asset_not_found' }));
           return;
         }
-        const mime = resolved.endsWith('.pmtiles')
+        const mime = resolvedFile.endsWith('.pmtiles')
           ? 'application/octet-stream'
-          : resolved.endsWith('.pbf')
+          : resolvedFile.endsWith('.pbf')
             ? 'application/x-protobuf'
             : 'application/json';
-        this.streamFile(req, res, resolved, mime, 'public, max-age=86400');
+        this.streamFile(req, res, resolvedFile, mime, 'public, max-age=86400');
         return;
       }
 

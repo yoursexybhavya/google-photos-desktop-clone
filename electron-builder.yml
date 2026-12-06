@@ -1,0 +1,23 @@
+appId: com.local.google-photos-desktop
+productName: Google Photos Desktop
+directories:
+  output: release
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+mac:
+  category: public.app-category.photography
+  target:
+    - dir
+    - zip
+  hardenedRuntime: false
+extraResources:
+  - from: native/macos/.build/release/gphotos-macos-helper
+    to: bin/gphotos-macos-helper
+  - from: "${env.GPHOTOS_DATA_DIR:-${env.HOME}/Library/Application Support/GooglePhotosClone}/models"
+    to: models
+  - from: "${env.GPHOTOS_DATA_DIR:-${env.HOME}/Library/Application Support/GooglePhotosClone}/assets"
+    to: assets
+  - from: "${env.GPHOTOS_DATA_DIR:-${env.HOME}/Library/Application Support/GooglePhotosClone}/gazetteer.sqlite"
+    to: gazetteer.sqlite

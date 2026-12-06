@@ -11,6 +11,7 @@ import {
   PlacesTimelineItem,
 } from '../../shared/platform-bridge';
 import { LocalMediaServer } from '../media-server';
+import { resolveAppResource } from '../db/database';
 import { OfflineGazetteer, populatePlaceMetadata } from '../geo/gazetteer';
 import { estimateMissingLocations } from '../geo/estimated-location';
 
@@ -167,7 +168,7 @@ export function registerPlacesIpc(
   mediaServer: LocalMediaServer,
   appSupportDir: string
 ): { refreshPlaces: (rootId?: string) => void; closeGazetteer: () => void } {
-  const gazPath = path.join(appSupportDir, 'gazetteer.sqlite');
+  const gazPath = resolveAppResource(appSupportDir, 'gazetteer.sqlite');
   let gazetteer: OfflineGazetteer | null = null;
   const getGazetteer = (): OfflineGazetteer | null => {
     if (!gazetteer && fs.existsSync(gazPath)) {
@@ -181,8 +182,8 @@ export function registerPlacesIpc(
   };
 
   ipcMain.handle('places:get-map-config', (): MapConfig => {
-    const pmtilesPath = path.join(appSupportDir, 'assets', 'basemap-z0-6.pmtiles');
-    const glyphsPath = path.join(appSupportDir, 'assets', 'glyphs', 'Open Sans Semibold', '0-255.pbf');
+    const pmtilesPath = resolveAppResource(appSupportDir, path.join('assets', 'basemap-z0-6.pmtiles'));
+    const glyphsPath = resolveAppResource(appSupportDir, path.join('assets', 'glyphs', 'Open Sans Semibold', '0-255.pbf'));
     const hasOfflineAssets = fs.existsSync(pmtilesPath) && fs.existsSync(glyphsPath);
     return {
       hasOfflineAssets,

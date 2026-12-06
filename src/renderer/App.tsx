@@ -1,14 +1,18 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { AppStatusSnapshot, DesktopApi, NavSection } from '../shared/platform-bridge';
 import { AlbumsView } from './features/albums/AlbumsView';
 import { UtilitiesView } from './features/albums/UtilitiesView';
 import { DrivesView } from './features/drives/DrivesView';
-import { PlacesMapView } from './features/places/PlacesMapView';
 import { PeopleGridView } from './features/people/PeopleGridView';
 import { SearchView } from './features/search/SearchView';
 import { ExploreView } from './features/explore/ExploreView';
 import { TimelineView } from './features/timeline/TimelineView';
+import { DiagnosticsModal } from './components/DiagnosticsModal';
+
+const PlacesMapView = React.lazy(() =>
+  import('./features/places/PlacesMapView').then((m) => ({ default: m.PlacesMapView }))
+);
 
 declare global {
   interface Window {
@@ -31,6 +35,7 @@ export function App(): React.ReactElement {
   const [searchQuery, setSearchQuery] = useState('');
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [status, setStatus] = useState<AppStatusSnapshot | null>(null);
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -86,21 +91,39 @@ export function App(): React.ReactElement {
             }}
           />
         </form>
-        <button
-          type="button"
-          onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-          style={{
-            padding: '6px 12px',
-            borderRadius: 8,
-            border: '1px solid var(--border)',
-            background: 'var(--paper)',
-            color: 'var(--ink)',
-            cursor: 'pointer',
-            fontSize: 12,
-          }}
-        >
-          {theme === 'dark' ? 'Light theme' : 'Dark theme'}
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button
+            type="button"
+            data-testid="diagnostics-btn"
+            onClick={() => setShowDiagnostics(true)}
+            style={{
+              padding: '6px 12px',
+              borderRadius: 8,
+              border: '1px solid var(--border)',
+              background: 'var(--paper)',
+              color: 'var(--ink)',
+              cursor: 'pointer',
+              fontSize: 12,
+            }}
+          >
+            Diagnostics
+          </button>
+          <button
+            type="button"
+            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            style={{
+              padding: '6px 12px',
+              borderRadius: 8,
+              border: '1px solid var(--border)',
+              background: 'var(--paper)',
+              color: 'var(--ink)',
+              cursor: 'pointer',
+              fontSize: 12,
+            }}
+          >
+            {theme === 'dark' ? 'Light theme' : 'Dark theme'}
+          </button>
+        </div>
       </header>
 
       <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
@@ -164,7 +187,9 @@ export function App(): React.ReactElement {
           ) : section === 'search' ? (
             <SearchView query={searchQuery} />
           ) : section === 'places' ? (
-            <PlacesMapView />
+            <Suspense fallback={<div style={{ color: 'var(--ink-3)', fontSize: 13 }}>Loading offline map…</div>}>
+              <PlacesMapView />
+            </Suspense>
           ) : section === 'people' ? (
             <PeopleGridView />
           ) : section === 'albums' ? (
@@ -209,6 +234,7 @@ export function App(): React.ReactElement {
           )}
         </main>
       </div>
+      {showDiagnostics && <DiagnosticsModal onClose={() => setShowDiagnostics(false)} />}
     </div>
   );
 }

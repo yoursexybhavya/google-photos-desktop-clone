@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { AppDatabases, openDatabases } from './db/database';
+import { AppDatabases, openDatabases, resolveAppResource } from './db/database';
 import { ThumbCacheManager } from './cache/thumb-cache';
 import { LocalMediaServer } from './media-server';
 import { registerDrivesIpc } from './ipc/drives-ipc';
@@ -35,12 +35,14 @@ import {
 } from '../shared/platform-bridge';
 
 export function resolveHelperBinary(): string {
+  const resBase = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
   const candidates = [
+    ...(app?.isPackaged && resBase ? [path.join(resBase, 'bin/gphotos-macos-helper')] : []),
     path.resolve(__dirname, '../../native/macos/.build/release/gphotos-macos-helper'),
     path.resolve(__dirname, '../../native/macos/.build/debug/gphotos-macos-helper'),
     path.resolve(process.cwd(), 'native/macos/.build/release/gphotos-macos-helper'),
     path.resolve(process.cwd(), 'native/macos/.build/debug/gphotos-macos-helper'),
-    path.join(process.resourcesPath ?? '', 'bin/gphotos-macos-helper'),
+    ...(resBase ? [path.join(resBase, 'bin/gphotos-macos-helper')] : []),
   ];
   const found = candidates.find((p) => fs.existsSync(p));
   if (!found) {
@@ -209,6 +211,9 @@ function registerAppIpc(
     const libRow = currentDbs.libraryDb.pragma('journal_mode', { simple: true }) as string;
     const vecRow = currentDbs.vectorsDb.pragma('journal_mode', { simple: true }) as string;
     const countRow = currentDbs.libraryDb.prepare('SELECT COUNT(*) AS cnt FROM media_items').get() as { cnt: number };
+    const volStats = currentDbs.libraryDb
+      .prepare('SELECT COUNT(*) AS total, SUM(CASE WHEN is_online = 1 THEN 1 ELSE 0 END) AS online FROM volumes')
+      .get() as { total: number; online: number | null };
     let helperStatus: PingResult | { error: string };
     try {
       helperStatus = await currentBridge.ping();
@@ -221,6 +226,14 @@ function registerAppIpc(
       libraryJournalMode: libRow,
       vectorsJournalMode: vecRow,
       mediaCount: countRow.cnt,
+      volumesCount: volStats.total,
+      onlineVolumesCount: volStats.online ?? 0,
+      resources: {
+        gazetteerReady: fs.existsSync(resolveAppResource(currentDbs.appSupportDir, 'gazetteer.sqlite')),
+        basemapReady: fs.existsSync(resolveAppResource(currentDbs.appSupportDir, path.join('assets', 'basemap-z0-6.pmtiles'))),
+        arcFaceReady: fs.existsSync(resolveAppResource(currentDbs.appSupportDir, path.join('models', 'w600k_r50.mlmodelc'))),
+        mobileClipReady: fs.existsSync(resolveAppResource(currentDbs.appSupportDir, path.join('models', 'mobileclip_s2_vision.mlmodelc'))),
+      },
       helperStatus,
     };
   });
@@ -229,9 +242,11 @@ function registerAppIpc(
 if (app && typeof app.whenReady === 'function') {
   app.whenReady().then(async () => {
     const isSmokeTest = process.env.GPHOTOS_SMOKE_TEST === '1';
+    const isBench50k = process.env.GPHOTOS_BENCH_50K === '1';
     const isPhase3E2e = process.env.GPHOTOS_E2E_PHASE3 === '1';
     const isPhase4E2e = process.env.GPHOTOS_E2E_PHASE4 === '1';
     const isPhase5E2e = process.env.GPHOTOS_E2E_PHASE5 === '1';
+    const bootT0 = performance.now();
     dbs = openDatabases();
     bridge = new StdioMacPlatformBridge(resolveHelperBinary());
     const thumbCache = new ThumbCacheManager(dbs.libraryDb, bridge, dbs.appSupportDir);
@@ -247,7 +262,8 @@ if (app && typeof app.whenReady === 'function') {
     registerSearchAndDedupeIpc(dbs.libraryDb, dbs.vectorsDb, bridge, mediaServer, thumbCache, dbs.appSupportDir);
     registerAiOrgIpc(dbs.libraryDb, dbs.vectorsDb, bridge, mediaServer, thumbCache, dbs.appSupportDir);
 
-    const win = createWindow(isSmokeTest || isPhase3E2e || isPhase4E2e || isPhase5E2e);
+    const win = createWindow(isSmokeTest || isBench50k || isPhase3E2e || isPhase4E2e || isPhase5E2e);
+    const afterWinMs = Number((performance.now() - bootT0).toFixed(1));
     if (isSmokeTest) {
       win.webContents.once('did-finish-load', async () => {
         try {
@@ -448,7 +464,46 @@ if (app && typeof app.whenReady === 'function') {
           app.exit(1);
         }
       });
+    } else if (isBench50k) {
+      win.webContents.once('did-finish-load', async () => {
+        const didFinishLoadMs = Number((performance.now() - bootT0).toFixed(1));
+        try {
+          const metrics = await win.webContents.executeJavaScript(`(async () => {
+            const start = performance.now();
+            let tileFound = false;
+            while (performance.now() - start < 5000) {
+              if (document.querySelector('[data-testid^="timeline-tile-"]')) { tileFound = true; break; }
+              await new Promise(r => setTimeout(r, 20));
+            }
+            const tileWaitMs = Number((performance.now() - start).toFixed(1));
+            const tBuckets0 = performance.now();
+            const buckets = await window.gphotos.getTimelineBuckets('library');
+            const range = await window.gphotos.getTimelineRange(0, 120, 'library');
+            const timelineQueryMs = Number((performance.now() - tBuckets0).toFixed(2));
+            const tMap0 = performance.now();
+            const clusters = await window.gphotos.getPlaceClusters({ minLat: -85, maxLat: 85, minLon: -180, maxLon: 180 }, 5, false);
+            const mapClusterMs = Number((performance.now() - tMap0).toFixed(2));
+            const scroller = document.querySelector('[data-testid="timeline-scroll"]');
+            if (scroller) scroller.scrollTop = scroller.scrollHeight * 0.5;
+            await new Promise(r => setTimeout(r, 300));
+            return { tileFound, tileWaitMs, bucketsCount: buckets.length, rangeCount: range.length, clusterCount: clusters.length, timelineQueryMs, mapClusterMs };
+          })()`);
+          const coldReadyMs = Number((performance.now() - bootT0).toFixed(1));
+          const totalWorkingSetKb = app.getAppMetrics().reduce((sum, m) => sum + (m.memory.workingSetSize ?? 0), 0);
+          const rssMb = Number((totalWorkingSetKb / 1024).toFixed(1));
+          const peakKb = app.getAppMetrics().reduce((sum, m) => sum + (m.memory.peakWorkingSetSize ?? m.memory.workingSetSize ?? 0), 0);
+          const peakRssMb = Number((peakKb / 1024).toFixed(1));
+          console.log(JSON.stringify({ bench50kE2e: 'PASS', afterWinMs, didFinishLoadMs, coldReadyMs, ...metrics, rssMb, peakRssMb }));
+          app.exit(0);
+        } catch (err) {
+          console.error(err);
+          app.exit(1);
+        }
+      });
     }
+  }).catch((err) => {
+    console.error('Fatal startup error:', err);
+    app.exit(1);
   });
 
   app.on('will-quit', () => {

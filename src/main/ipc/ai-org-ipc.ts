@@ -14,6 +14,7 @@ import type {
   TierCProviderId,
 } from '../../shared/platform-bridge';
 import type { ThumbCacheManager } from '../cache/thumb-cache';
+import { resolveAppResource } from '../db/database';
 import type { LocalMediaServer } from '../media-server';
 import { buildContactSheets } from '../ai/contact-sheets';
 import { probeCliProviders, runTierBEnrichment } from '../ai/cli-adapters';
@@ -273,14 +274,17 @@ export function registerAiOrgIpc(
   appSupportDir: string
 ): void {
   ipcMain.handle('ai:probe-providers', async (): Promise<AiProvidersSnapshot> => {
-    const modelsDir = path.join(appSupportDir, 'models');
     const annotatedCount = (libraryDb.prepare('SELECT COUNT(*) AS c FROM ai_annotations').get() as { c: number }).c;
     const [tierB, tierC] = await Promise.all([probeCliProviders(), Promise.resolve(listPaidApiStatuses())]);
     return {
       tierA: {
         visionAvailable: process.platform === 'darwin',
-        mobileClipVisionReady: fs.existsSync(path.join(modelsDir, 'mobileclip_s2_vision.mlmodelc')),
-        mobileClipTextReady: fs.existsSync(path.join(modelsDir, 'mobileclip_s2_text.mlmodelc')),
+        mobileClipVisionReady: fs.existsSync(
+          resolveAppResource(appSupportDir, path.join('models', 'mobileclip_s2_vision.mlmodelc'))
+        ),
+        mobileClipTextReady: fs.existsSync(
+          resolveAppResource(appSupportDir, path.join('models', 'mobileclip_s2_text.mlmodelc'))
+        ),
         annotatedCount,
       },
       tierB,

@@ -12,6 +12,7 @@ import {
   TimelineItemDescriptor,
 } from '../../shared/platform-bridge';
 import { rebuildFtsRow } from '../db/fts-sync';
+import { resolveAppResource } from '../db/database';
 import { LocalMediaServer } from '../media-server';
 import { ThumbCacheManager } from '../cache/thumb-cache';
 import {
@@ -268,7 +269,7 @@ export async function detectAndClusterMediaIds(
   mediaIds: string[],
   includePets = false
 ): Promise<{ processed: number; facesDetected: number; clustersCount: number }> {
-  const modelPath = path.join(appSupportDir, 'models', 'w600k_r50.mlmodelc');
+  const modelPath = resolveAppResource(appSupportDir, path.join('models', 'w600k_r50.mlmodelc'));
   if (!fs.existsSync(modelPath)) {
     throw new Error(`ArcFace CoreML model missing at ${modelPath}. Run uv run scripts/prepare-models.py --target arcface`);
   }

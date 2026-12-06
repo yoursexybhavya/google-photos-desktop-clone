@@ -24,6 +24,17 @@ export function getDefaultAppSupportDir(): string {
   return path.join(os.homedir(), 'Library', 'Application Support', 'GooglePhotosClone');
 }
 
+export function resolveAppResource(appSupportDir: string, relPath: string): string {
+  const userPath = path.join(appSupportDir, relPath);
+  if (fs.existsSync(userPath)) return userPath;
+  const resBase = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  if (resBase) {
+    const resPath = path.join(resBase, relPath);
+    if (fs.existsSync(resPath)) return resPath;
+  }
+  return userPath;
+}
+
 function configurePragmas(db: Database.Database): void {
   db.pragma('journal_mode = WAL');
   db.pragma('synchronous = NORMAL');

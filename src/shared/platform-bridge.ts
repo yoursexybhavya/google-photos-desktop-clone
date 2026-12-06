@@ -344,6 +344,14 @@ export interface AppStatusSnapshot {
   libraryJournalMode: string;
   vectorsJournalMode: string;
   mediaCount: number;
+  volumesCount: number;
+  onlineVolumesCount: number;
+  resources: {
+    gazetteerReady: boolean;
+    basemapReady: boolean;
+    arcFaceReady: boolean;
+    mobileClipReady: boolean;
+  };
   helperStatus: PingResult | { error: string };
 }
 

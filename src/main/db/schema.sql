@@ -85,7 +85,8 @@ CREATE TABLE IF NOT EXISTS media_items (
 CREATE INDEX IF NOT EXISTS idx_media_timeline ON media_items(is_trashed, is_archived, is_hidden_companion, capture_ts_utc DESC, media_id);
 CREATE INDEX IF NOT EXISTS idx_media_partial_hash ON media_items(partial_hash_xxh3, size_bytes);
 CREATE INDEX IF NOT EXISTS idx_media_phash ON media_items(phash_64) WHERE phash_64 IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_media_s2_l8 ON media_items(s2_l8) WHERE s2_l8 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_media_s2_l4 ON media_items(is_trashed, is_hidden_companion, s2_l4, geo_source, gps_lat, gps_lon, media_id) WHERE s2_l4 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_media_s2_l8 ON media_items(is_trashed, is_hidden_companion, s2_l8, geo_source, gps_lat, gps_lon, media_id) WHERE s2_l8 IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_media_s2_l12 ON media_items(s2_l12) WHERE s2_l12 IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_media_place ON media_items(place_country, place_city);
 CREATE INDEX IF NOT EXISTS idx_media_stack ON media_items(stack_id) WHERE stack_id IS NOT NULL;

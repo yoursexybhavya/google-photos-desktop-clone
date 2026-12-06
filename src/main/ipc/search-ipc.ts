@@ -4,6 +4,7 @@ import { ipcMain } from 'electron';
 import type Database from 'better-sqlite3';
 import type { PlatformBridge, SearchHit } from '../../shared/platform-bridge';
 import { rebuildFtsRow } from '../db/fts-sync';
+import { resolveAppResource } from '../db/database';
 import type { ThumbCacheManager } from '../cache/thumb-cache';
 import type { LocalMediaServer } from '../media-server';
 import { listDuplicateGroups, runDedupePass } from '../ai/bk-tree-dedupe';
@@ -17,8 +18,7 @@ export async function runTierAIndexing(
   appSupportDir: string,
   targetMediaIds?: string[]
 ): Promise<{ processed: number; embedded: number; ocrFound: number }> {
-  const modelsDir = path.join(appSupportDir, 'models');
-  const visionModelPath = path.join(modelsDir, 'mobileclip_s2_vision.mlmodelc');
+  const visionModelPath = resolveAppResource(appSupportDir, path.join('models', 'mobileclip_s2_vision.mlmodelc'));
   const hasVisionModel = fs.existsSync(visionModelPath);
 
   const rows = (
@@ -113,9 +113,8 @@ export async function runHybridSearch(
   appSupportDir: string,
   query: string
 ): Promise<SearchHit[]> {
-  const modelsDir = path.join(appSupportDir, 'models');
-  const textModelPath = path.join(modelsDir, 'mobileclip_s2_text.mlmodelc');
-  const tokenizerPath = path.join(modelsDir, 'tokenizer.json');
+  const textModelPath = resolveAppResource(appSupportDir, path.join('models', 'mobileclip_s2_text.mlmodelc'));
+  const tokenizerPath = resolveAppResource(appSupportDir, path.join('models', 'tokenizer.json'));
 
   let textEmbedding: number[] | null = null;
   if (query.trim().length > 0 && fs.existsSync(textModelPath) && fs.existsSync(tokenizerPath)) {
