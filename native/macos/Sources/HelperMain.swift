@@ -3,7 +3,6 @@ import Cxxhash
 
 private let unimplementedMethods: Set<String> = [
     "scan_volume",
-    "detect_faces",
     "ocr",
     "classify",
     "embed",
@@ -124,6 +123,23 @@ private func handleLine(_ line: String) {
             return
         }
         writeJsonLine(["id": id, "result": res])
+    case "detect_faces":
+        guard let sourcePath = params["sourcePath"] as? String,
+              let modelPath = params["modelPath"] as? String,
+              let facesCacheDir = params["facesCacheDir"] as? String else {
+            writeJsonLine(["id": id, "error": ["code": "invalid_params", "message": "Missing detect_faces parameters"]])
+            return
+        }
+        let includePets = (params["includePets"] as? Bool) ?? false
+        let sniffedMime = params["sniffedMime"] as? String
+        let out = FaceEngine.detectAndEmbed(
+            sourcePath: sourcePath,
+            modelPath: modelPath,
+            facesCacheDir: facesCacheDir,
+            includePets: includePets,
+            sniffedMime: sniffedMime
+        )
+        writeJsonLine(["id": id, "result": out])
     default:
         if unimplementedMethods.contains(method) {
             writeJsonLine([

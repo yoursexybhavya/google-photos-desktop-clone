@@ -39,6 +39,18 @@ const api: DesktopApi = {
   getCityItems: (country: string, city: string, includeEstimated: boolean) =>
     ipcRenderer.invoke('places:get-city-items', country, city, includeEstimated),
   runEstimatedLocations: () => ipcRenderer.invoke('places:run-estimated'),
+  listPersonClusters: (showPets = false, includeHidden = false) =>
+    ipcRenderer.invoke('people:list-clusters', showPets, includeHidden),
+  getPersonMedia: (clusterId: string) => ipcRenderer.invoke('people:get-media', clusterId),
+  getPersonFaces: (clusterId: string) => ipcRenderer.invoke('people:get-faces', clusterId),
+  renamePersonCluster: (clusterId: string, name: string, confirmMerge = false) =>
+    ipcRenderer.invoke('people:rename', clusterId, name, confirmMerge),
+  mergePersonClusters: (sourceId: string, targetId: string) => ipcRenderer.invoke('people:merge', sourceId, targetId),
+  splitFacesFromCluster: (clusterId: string, faceIds: string[]) =>
+    ipcRenderer.invoke('people:split-faces', clusterId, faceIds),
+  setPersonHideMode: (clusterId: string, hideMode: 'none' | 'show_less' | 'blocked') =>
+    ipcRenderer.invoke('people:set-hide-mode', clusterId, hideMode),
+  scanFaces: (includePets = false) => ipcRenderer.invoke('people:scan-unprocessed', includePets),
   listDrives: () => ipcRenderer.invoke('drives:list'),
   pickFolder: () => ipcRenderer.invoke('drives:pick-folder'),
   addWatchRoot: (folderPath: string) => ipcRenderer.invoke('drives:add-watch-root', folderPath),

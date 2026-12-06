@@ -11,8 +11,11 @@ import { registerDrivesIpc } from './ipc/drives-ipc';
 import { registerTimelineIpc } from './ipc/timeline-ipc';
 import { registerAlbumsIpc } from './ipc/albums-ipc';
 import { registerPlacesIpc } from './ipc/places-ipc';
+import { registerPeopleIpc } from './ipc/people-ipc';
 import {
   AppStatusSnapshot,
+  DetectFacesRequest,
+  DetectFacesResponse,
   ExtractedFileMetadata,
   HashFileResult,
   HelperVersionResult,
@@ -118,6 +121,10 @@ export class StdioMacPlatformBridge implements PlatformBridge {
     return this.call<ThumbResult>('thumb', req);
   }
 
+  detectFaces(req: DetectFacesRequest): Promise<DetectFacesResponse> {
+    return this.call<DetectFacesResponse>('detect_faces', req);
+  }
+
   classify(sourcePath: string): Promise<VisionClassifyResult> {
     return this.call<VisionClassifyResult>('classify', { sourcePath });
   }
@@ -210,6 +217,7 @@ if (app && typeof app.whenReady === 'function') {
     registerDrivesIpc(dbs.libraryDb, bridge, placesHooks.refreshPlaces);
     registerTimelineIpc(dbs.libraryDb, mediaServer);
     registerAlbumsIpc(dbs.libraryDb, mediaServer);
+    registerPeopleIpc(dbs.libraryDb, bridge, mediaServer, thumbCache, dbs.appSupportDir);
 
     const win = createWindow(isSmokeTest || isPhase3E2e || isPhase4E2e || isPhase5E2e);
     if (isSmokeTest) {

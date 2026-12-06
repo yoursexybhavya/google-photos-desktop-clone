@@ -5,6 +5,7 @@ import { AlbumsView } from './features/albums/AlbumsView';
 import { UtilitiesView } from './features/albums/UtilitiesView';
 import { DrivesView } from './features/drives/DrivesView';
 import { PlacesMapView } from './features/places/PlacesMapView';
+import { PeopleGridView } from './features/people/PeopleGridView';
 import { TimelineView } from './features/timeline/TimelineView';
 
 declare global {
@@ -140,6 +141,8 @@ export function App(): React.ReactElement {
             <TimelineView filter="library" onGoToDrives={() => setSection('drives')} />
           ) : section === 'places' ? (
             <PlacesMapView />
+          ) : section === 'people' ? (
+            <PeopleGridView />
           ) : section === 'albums' ? (
             <AlbumsView />
           ) : section === 'utilities' ? (

@@ -62,6 +62,10 @@ export class LocalMediaServer {
     return `http://127.0.0.1:${this.port}/assets/${relAssetPath}?token=${this.token}`;
   }
 
+  getFaceUrl(faceId: string): string {
+    return `http://127.0.0.1:${this.port}/faces/${encodeURIComponent(faceId)}?token=${this.token}`;
+  }
+
   private verifyToken(provided: string | null): boolean {
     if (!provided) return false;
     const a = Buffer.from(provided);
@@ -107,6 +111,19 @@ export class LocalMediaServer {
             ? 'application/x-protobuf'
             : 'application/json';
         this.streamFile(req, res, resolved, mime, 'public, max-age=86400');
+        return;
+      }
+
+      if (url.pathname.startsWith('/faces/')) {
+        const faceId = decodeURIComponent(url.pathname.slice('/faces/'.length)).replace(/[^a-zA-Z0-9_-]/g, '');
+        const shard = faceId.slice(0, 2).toLowerCase();
+        const facePath = path.join(this.appSupportDir, 'cache', 'faces', shard, `${faceId}.jpg`);
+        if (!faceId || !fs.existsSync(facePath)) {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'face_not_found' }));
+          return;
+        }
+        this.streamFile(req, res, facePath, 'image/jpeg', 'private, max-age=86400');
         return;
       }
 

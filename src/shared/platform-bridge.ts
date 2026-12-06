@@ -117,11 +117,54 @@ export interface ThumbResult {
 }
 
 export interface VisionFaceResult {
+  faceId: string;
   bboxNorm: { x: number; y: number; w: number; h: number };
   qualityScore: number;
   avatarPath: string;
   embedding: number[];
 }
+
+export interface DetectFacesRequest {
+  sourcePath: string;
+  modelPath: string;
+  facesCacheDir: string;
+  includePets?: boolean;
+  sniffedMime?: string;
+}
+
+export interface DetectFacesResponse {
+  faces: VisionFaceResult[];
+  pets?: Array<{
+    faceId: string;
+    avatarPath: string;
+    label: string;
+    confidence: number;
+    bboxNorm: { x: number; y: number; w: number; h: number };
+  }>;
+}
+
+export interface PersonClusterRecord {
+  clusterId: string;
+  name: string | null;
+  coverFaceId: string | null;
+  coverFaceUrl: string | null;
+  entityType: 'human' | 'pet';
+  hideMode: 'none' | 'show_less' | 'blocked';
+  faceCount: number;
+}
+
+export interface PersonFaceSample {
+  faceId: string;
+  mediaId: string;
+  filename: string;
+  qualityScore: number;
+  faceUrl: string;
+}
+
+export type RenameClusterResult =
+  | { status: 'renamed'; clusterId: string }
+  | { status: 'merged'; clusterId: string }
+  | { status: 'merge_required'; targetCluster: PersonClusterRecord };
 
 export interface VisionOcrResult {
   ocrText: string;
@@ -182,6 +225,7 @@ export interface PlatformBridge {
   hashFiles(paths: string[]): Promise<HashFileResult[]>;
   extractMetadataBatch(paths: string[]): Promise<ExtractedFileMetadata[]>;
   thumb(req: ThumbRequest): Promise<ThumbResult>;
+  detectFaces(req: DetectFacesRequest): Promise<DetectFacesResponse>;
   classify(sourcePath: string): Promise<VisionClassifyResult>;
   textEmbed(req: TextEmbedRequest): Promise<TextEmbedResult>;
   dispose(): Promise<void>;
@@ -383,6 +427,14 @@ export interface DesktopApi {
   getPlacesDirectory(includeEstimated: boolean): Promise<PlaceDirectoryEntry[]>;
   getCityItems(country: string, city: string, includeEstimated: boolean): Promise<PlacesTimelineItem[]>;
   runEstimatedLocations(): Promise<{ temporalCount: number; folderCount: number }>;
+  listPersonClusters(showPets?: boolean, includeHidden?: boolean): Promise<PersonClusterRecord[]>;
+  getPersonMedia(clusterId: string): Promise<TimelineItemDescriptor[]>;
+  getPersonFaces(clusterId: string): Promise<PersonFaceSample[]>;
+  renamePersonCluster(clusterId: string, name: string, confirmMerge?: boolean): Promise<RenameClusterResult>;
+  mergePersonClusters(sourceId: string, targetId: string): Promise<void>;
+  splitFacesFromCluster(clusterId: string, faceIds: string[]): Promise<string | null>;
+  setPersonHideMode(clusterId: string, hideMode: 'none' | 'show_less' | 'blocked'): Promise<void>;
+  scanFaces(includePets?: boolean): Promise<{ processed: number; facesDetected: number; clustersCount: number }>;
   listDrives(): Promise<DrivesSnapshot>;
   pickFolder(): Promise<string | null>;
   addWatchRoot(folderPath: string): Promise<ScanSummary>;

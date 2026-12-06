@@ -1,0 +1,393 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { ipcMain } from 'electron';
+import type Database from 'better-sqlite3';
+import {
+  MediaType,
+  PersonClusterRecord,
+  PersonFaceSample,
+  PlatformBridge,
+  RenameClusterResult,
+  TimelineItemDescriptor,
+} from '../../shared/platform-bridge';
+import { rebuildFtsRow } from '../db/fts-sync';
+import { LocalMediaServer } from '../media-server';
+import { ThumbCacheManager } from '../cache/thumb-cache';
+import {
+  blobToFloat32Array,
+  canonicalPair,
+  clusterAllFaces,
+  computeNormalizedCentroid,
+  float32ArrayToBlob,
+} from '../faces/clusterer';
+
+export function listPersonClusters(
+  db: Database.Database,
+  mediaServer: Pick<LocalMediaServer, 'getFaceUrl'>,
+  options: { showPets?: boolean; includeHidden?: boolean } = {}
+): PersonClusterRecord[] {
+  const showPets = Boolean(options.showPets);
+  const includeHidden = Boolean(options.includeHidden);
+
+  const entityWhere = showPets ? "entity_type IN ('human', 'pet')" : "entity_type = 'human'";
+  const hideWhere = includeHidden ? '1=1' : "hide_mode != 'blocked'";
+
+  const rows = db
+    .prepare(
+      `SELECT cluster_id, name, cover_face_id, entity_type, hide_mode, face_count
+       FROM person_clusters
+       WHERE ${entityWhere} AND ${hideWhere} AND face_count > 0
+       ORDER BY (name IS NOT NULL) DESC, face_count DESC, updated_at DESC`
+    )
+    .all() as Array<{
+    cluster_id: string;
+    name: string | null;
+    cover_face_id: string | null;
+    entity_type: 'human' | 'pet';
+    hide_mode: 'none' | 'show_less' | 'blocked';
+    face_count: number;
+  }>;
+
+  return rows.map((r) => ({
+    clusterId: r.cluster_id,
+    name: r.name,
+    coverFaceId: r.cover_face_id,
+    coverFaceUrl: r.cover_face_id ? mediaServer.getFaceUrl(r.cover_face_id) : null,
+    entityType: r.entity_type,
+    hideMode: r.hide_mode,
+    faceCount: r.face_count,
+  }));
+}
+
+export function getPersonMedia(
+  db: Database.Database,
+  mediaServer: Pick<LocalMediaServer, 'getMediaUrl'>,
+  clusterId: string
+): TimelineItemDescriptor[] {
+  const rows = db
+    .prepare(
+      `SELECT DISTINCT m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.aspect_ratio, m.media_type,
+                       m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms
+       FROM faces f
+       JOIN media_items m ON m.media_id = f.media_id
+       WHERE f.cluster_id = ? AND m.is_trashed = 0
+       ORDER BY m.capture_ts_utc IS NULL ASC, m.capture_ts_utc DESC`
+    )
+    .all(clusterId) as Array<Record<string, unknown>>;
+
+  return rows.map((r) => ({
+    id: String(r.media_id),
+    ts: typeof r.capture_ts_utc === 'number' ? r.capture_ts_utc : null,
+    tzOffsetSec: typeof r.tz_offset_sec === 'number' ? r.tz_offset_sec : null,
+    ar: Number(r.aspect_ratio) > 0 ? Number(r.aspect_ratio) : 1,
+    mediaType: r.media_type as MediaType,
+    stackId: typeof r.stack_id === 'string' ? r.stack_id : null,
+    stackCount: 1,
+    liveCompanionId: typeof r.live_companion_id === 'string' ? r.live_companion_id : null,
+    isFav: Boolean(r.is_favorite),
+    isOffline: String(r.presence_state) !== 'online',
+    durationMs: typeof r.duration_ms === 'number' ? r.duration_ms : null,
+    thumbUrl: mediaServer.getMediaUrl(String(r.media_id), 'grid'),
+  }));
+}
+
+export function getPersonFaces(
+  db: Database.Database,
+  mediaServer: Pick<LocalMediaServer, 'getFaceUrl'>,
+  clusterId: string
+): PersonFaceSample[] {
+  const rows = db
+    .prepare(
+      `SELECT f.face_id, f.media_id, f.quality_score, m.filename
+       FROM faces f
+       JOIN media_items m ON m.media_id = f.media_id
+       WHERE f.cluster_id = ? AND m.is_trashed = 0
+       ORDER BY f.quality_score DESC`
+    )
+    .all(clusterId) as Array<{ face_id: string; media_id: string; quality_score: number; filename: string }>;
+
+  return rows.map((r) => ({
+    faceId: r.face_id,
+    mediaId: r.media_id,
+    filename: r.filename,
+    qualityScore: r.quality_score,
+    faceUrl: mediaServer.getFaceUrl(r.face_id),
+  }));
+}
+
+function refreshClusterSummaryAndFts(db: Database.Database, clusterId: string, touchedMediaIds: string[]): void {
+  const rows = db
+    .prepare('SELECT face_id, quality_score, embedding_blob FROM faces WHERE cluster_id = ? ORDER BY quality_score DESC')
+    .all(clusterId) as Array<{ face_id: string; quality_score: number; embedding_blob: Buffer }>;
+
+  if (rows.length === 0) {
+    db.prepare('DELETE FROM person_clusters WHERE cluster_id = ?').run(clusterId);
+  } else {
+    const centroid = computeNormalizedCentroid(rows.map((r) => blobToFloat32Array(r.embedding_blob)));
+    db.prepare('UPDATE person_clusters SET cover_face_id = ?, centroid_blob = ?, face_count = ?, updated_at = ? WHERE cluster_id = ?').run(
+      rows[0].face_id,
+      centroid,
+      rows.length,
+      Date.now(),
+      clusterId
+    );
+  }
+
+  for (const mid of new Set(touchedMediaIds)) {
+    rebuildFtsRow(db, mid);
+  }
+}
+
+export function mergePersonClusters(db: Database.Database, sourceClusterId: string, targetClusterId: string): void {
+  if (sourceClusterId === targetClusterId) return;
+  const affectedMedia = (
+    db.prepare('SELECT DISTINCT media_id FROM faces WHERE cluster_id = ?').all(sourceClusterId) as Array<{ media_id: string }>
+  ).map((r) => r.media_id);
+
+  const tx = db.transaction(() => {
+    db.prepare('INSERT INTO cluster_merges (merge_id, source_cluster_id, target_cluster_id, merged_at) VALUES (?, ?, ?, ?)').run(
+      crypto.randomUUID(),
+      sourceClusterId,
+      targetClusterId,
+      Date.now()
+    );
+    db.prepare('UPDATE faces SET cluster_id = ?, is_manual_override = 1 WHERE cluster_id = ?').run(targetClusterId, sourceClusterId);
+    db.prepare('DELETE FROM person_clusters WHERE cluster_id = ?').run(sourceClusterId);
+    refreshClusterSummaryAndFts(db, targetClusterId, affectedMedia);
+  });
+  tx();
+}
+
+export function renamePersonCluster(
+  db: Database.Database,
+  mediaServer: Pick<LocalMediaServer, 'getFaceUrl'>,
+  clusterId: string,
+  rawName: string,
+  confirmMerge = false
+): RenameClusterResult {
+  const cleanName = rawName.trim();
+  const existing = db
+    .prepare('SELECT cluster_id, name, cover_face_id, entity_type, hide_mode, face_count FROM person_clusters WHERE lower(name) = lower(?) AND cluster_id != ?')
+    .get(cleanName, clusterId) as
+    | {
+        cluster_id: string;
+        name: string;
+        cover_face_id: string | null;
+        entity_type: 'human' | 'pet';
+        hide_mode: 'none' | 'show_less' | 'blocked';
+        face_count: number;
+      }
+    | undefined;
+
+  if (existing && !confirmMerge) {
+    return {
+      status: 'merge_required',
+      targetCluster: {
+        clusterId: existing.cluster_id,
+        name: existing.name,
+        coverFaceId: existing.cover_face_id,
+        coverFaceUrl: existing.cover_face_id ? mediaServer.getFaceUrl(existing.cover_face_id) : null,
+        entityType: existing.entity_type,
+        hideMode: existing.hide_mode,
+        faceCount: existing.face_count,
+      },
+    };
+  }
+
+  if (existing && confirmMerge) {
+    mergePersonClusters(db, clusterId, existing.cluster_id);
+    return { status: 'merged', clusterId: existing.cluster_id };
+  }
+
+  const affectedMedia = (
+    db.prepare('SELECT DISTINCT media_id FROM faces WHERE cluster_id = ?').all(clusterId) as Array<{ media_id: string }>
+  ).map((r) => r.media_id);
+
+  const tx = db.transaction(() => {
+    db.prepare('UPDATE person_clusters SET name = ?, updated_at = ? WHERE cluster_id = ?').run(
+      cleanName || null,
+      Date.now(),
+      clusterId
+    );
+    for (const mid of affectedMedia) rebuildFtsRow(db, mid);
+  });
+  tx();
+  return { status: 'renamed', clusterId };
+}
+
+export function splitFacesFromCluster(db: Database.Database, clusterId: string, faceIdsToRemove: string[]): string | null {
+  if (faceIdsToRemove.length === 0) return null;
+  const removeSet = new Set(faceIdsToRemove);
+  const kept = db
+    .prepare('SELECT face_id FROM faces WHERE cluster_id = ?')
+    .all(clusterId) as Array<{ face_id: string }>;
+  const keptIds = kept.map((r) => r.face_id).filter((id) => !removeSet.has(id));
+
+  const newClusterId = crypto.randomUUID();
+  const affectedMedia = (
+    db.prepare('SELECT DISTINCT media_id FROM faces WHERE cluster_id = ?').all(clusterId) as Array<{ media_id: string }>
+  ).map((r) => r.media_id);
+
+  const now = Date.now();
+  const insConstraint = db.prepare(
+    'INSERT OR IGNORE INTO face_constraints (face_id_a, face_id_b, constraint_type) VALUES (?, ?, ?)'
+  );
+
+  const tx = db.transaction(() => {
+    // Record canonical must_not_link constraints between kept faces and detached faces
+    for (const kId of keptIds) {
+      for (const rId of removeSet) {
+        const [a, b] = canonicalPair(kId, rId);
+        insConstraint.run(a, b, 'must_not_link');
+      }
+    }
+
+    const firstVec = (
+      db.prepare('SELECT embedding_blob FROM faces WHERE face_id = ?').get(faceIdsToRemove[0]) as { embedding_blob: Buffer }
+    ).embedding_blob;
+    db.prepare(
+      "INSERT INTO person_clusters (cluster_id, name, cover_face_id, entity_type, hide_mode, centroid_blob, face_count, updated_at) VALUES (?, NULL, ?, 'human', 'none', ?, ?, ?)"
+    ).run(newClusterId, faceIdsToRemove[0], firstVec, removeSet.size, now);
+
+    const updFace = db.prepare('UPDATE faces SET cluster_id = ?, is_manual_override = 1 WHERE face_id = ?');
+    for (const rId of removeSet) updFace.run(newClusterId, rId);
+
+    refreshClusterSummaryAndFts(db, clusterId, affectedMedia);
+    refreshClusterSummaryAndFts(db, newClusterId, affectedMedia);
+  });
+  tx();
+  return newClusterId;
+}
+
+export async function detectAndClusterMediaIds(
+  db: Database.Database,
+  bridge: PlatformBridge,
+  appSupportDir: string,
+  thumbCache: ThumbCacheManager,
+  mediaIds: string[],
+  includePets = false
+): Promise<{ processed: number; facesDetected: number; clustersCount: number }> {
+  const modelPath = path.join(appSupportDir, 'models', 'w600k_r50.mlmodelc');
+  if (!fs.existsSync(modelPath)) {
+    throw new Error(`ArcFace CoreML model missing at ${modelPath}. Run uv run scripts/prepare-models.py --target arcface`);
+  }
+  const facesCacheDir = path.join(appSupportDir, 'cache', 'faces');
+  fs.mkdirSync(facesCacheDir, { recursive: true });
+
+  let facesDetected = 0;
+  let processed = 0;
+
+  const insFace = db.prepare(
+    `INSERT INTO faces (face_id, media_id, cluster_id, bbox_norm_json, quality_score, embedding_blob, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  );
+  const insPetCluster = db.prepare(
+    `INSERT INTO person_clusters (cluster_id, name, cover_face_id, entity_type, hide_mode, centroid_blob, face_count, updated_at)
+     VALUES (?, ?, ?, 'pet', 'none', ?, 1, ?)`
+  );
+
+  for (const mediaId of mediaIds) {
+    const row = db
+      .prepare(
+        `SELECT m.media_id, m.relative_path, m.media_type, m.sniffed_mime, v.last_mount_path, v.is_online
+         FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
+         WHERE m.media_id = ? AND m.media_type IN ('photo', 'raw') AND m.is_trashed = 0`
+      )
+      .get(mediaId) as
+      | { media_id: string; relative_path: string; media_type: string; sniffed_mime: string; last_mount_path: string | null; is_online: number }
+      | undefined;
+
+    if (!row) continue;
+
+    let inputPath = thumbCache.getCachedPath(mediaId, 'preview');
+    if (!fs.existsSync(inputPath) && row.is_online && row.last_mount_path) {
+      inputPath = row.last_mount_path === '/' ? `/${row.relative_path}` : path.join(row.last_mount_path, row.relative_path);
+    }
+    if (!fs.existsSync(inputPath)) continue;
+
+    const detection = await bridge.detectFaces({
+      sourcePath: inputPath,
+      modelPath,
+      facesCacheDir,
+      includePets,
+      sniffedMime: row.sniffed_mime,
+    });
+    processed++;
+
+    const now = Date.now();
+    const tx = db.transaction(() => {
+      for (const f of detection.faces) {
+        insFace.run(
+          f.faceId,
+          mediaId,
+          null,
+          JSON.stringify(f.bboxNorm),
+          f.qualityScore,
+          float32ArrayToBlob(f.embedding),
+          now
+        );
+        facesDetected++;
+      }
+      if (includePets && detection.pets) {
+        for (const p of detection.pets) {
+          const petClusterId = crypto.randomUUID();
+          const zeroVec = Buffer.alloc(512 * 4);
+          insPetCluster.run(petClusterId, p.label, p.faceId, zeroVec, now);
+          insFace.run(p.faceId, mediaId, petClusterId, JSON.stringify(p.bboxNorm), p.confidence, zeroVec, now);
+        }
+      }
+    });
+    tx();
+  }
+
+  const clustered = clusterAllFaces(db);
+  return { processed, facesDetected, clustersCount: clustered.clustersCount };
+}
+
+export function registerPeopleIpc(
+  db: Database.Database,
+  bridge: PlatformBridge,
+  mediaServer: LocalMediaServer,
+  thumbCache: ThumbCacheManager,
+  appSupportDir: string
+): void {
+  ipcMain.handle('people:list-clusters', (_ev, showPets = false, includeHidden = false) =>
+    listPersonClusters(db, mediaServer, { showPets, includeHidden })
+  );
+  ipcMain.handle('people:get-media', (_ev, clusterId: string) => getPersonMedia(db, mediaServer, clusterId));
+  ipcMain.handle('people:get-faces', (_ev, clusterId: string) => getPersonFaces(db, mediaServer, clusterId));
+  ipcMain.handle('people:rename', (_ev, clusterId: string, name: string, confirmMerge = false) =>
+    renamePersonCluster(db, mediaServer, clusterId, name, confirmMerge)
+  );
+  ipcMain.handle('people:merge', (_ev, sourceId: string, targetId: string) => {
+    mergePersonClusters(db, sourceId, targetId);
+  });
+  ipcMain.handle('people:split-faces', (_ev, clusterId: string, faceIds: string[]) =>
+    splitFacesFromCluster(db, clusterId, faceIds)
+  );
+  ipcMain.handle('people:set-hide-mode', (_ev, clusterId: string, hideMode: 'none' | 'show_less' | 'blocked') => {
+    const affectedMedia = (
+      db.prepare('SELECT DISTINCT media_id FROM faces WHERE cluster_id = ?').all(clusterId) as Array<{ media_id: string }>
+    ).map((r) => r.media_id);
+    db.prepare('UPDATE person_clusters SET hide_mode = ?, updated_at = ? WHERE cluster_id = ?').run(hideMode, Date.now(), clusterId);
+    for (const mid of affectedMedia) rebuildFtsRow(db, mid);
+  });
+  ipcMain.handle('people:scan-unprocessed', async (_ev, includePets = false) => {
+    const rows = db
+      .prepare(
+        `SELECT media_id FROM media_items
+         WHERE media_type IN ('photo', 'raw') AND is_trashed = 0
+           AND media_id NOT IN (SELECT DISTINCT media_id FROM faces)`
+      )
+      .all() as Array<{ media_id: string }>;
+    return detectAndClusterMediaIds(
+      db,
+      bridge,
+      appSupportDir,
+      thumbCache,
+      rows.map((r) => r.media_id),
+      includePets
+    );
+  });
+}

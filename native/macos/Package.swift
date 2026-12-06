@@ -18,7 +18,7 @@ let package = Package(
             dependencies: ["Cxxhash"],
             path: "Sources",
             exclude: ["Cxxhash"],
-            sources: ["HelperMain.swift", "DriveWatcher.swift", "MetadataExtractor.swift", "ThumbGenerator.swift"],
+            sources: ["HelperMain.swift", "DriveWatcher.swift", "MetadataExtractor.swift", "ThumbGenerator.swift", "FaceEngine.swift"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         )
     ]
