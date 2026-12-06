@@ -5,23 +5,30 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { AppDatabases, openDatabases } from './db/database';
+import { registerDrivesIpc } from './ipc/drives-ipc';
 import {
   AppStatusSnapshot,
+  ExtractedFileMetadata,
+  HashFileResult,
   HelperVersionResult,
   PingResult,
   PlatformBridge,
+  ResolveVolumeResult,
   RpcResponse,
   TextEmbedRequest,
   TextEmbedResult,
   ThumbRequest,
   ThumbResult,
   VisionClassifyResult,
+  VolumeEvent,
 } from '../shared/platform-bridge';
 
-function resolveHelperBinary(): string {
+export function resolveHelperBinary(): string {
   const candidates = [
     path.resolve(__dirname, '../../native/macos/.build/release/gphotos-macos-helper'),
     path.resolve(__dirname, '../../native/macos/.build/debug/gphotos-macos-helper'),
+    path.resolve(process.cwd(), 'native/macos/.build/release/gphotos-macos-helper'),
+    path.resolve(process.cwd(), 'native/macos/.build/debug/gphotos-macos-helper'),
     path.join(process.resourcesPath ?? '', 'bin/gphotos-macos-helper'),
   ];
   const found = candidates.find((p) => fs.existsSync(p));
@@ -31,9 +38,10 @@ function resolveHelperBinary(): string {
   return found;
 }
 
-class StdioMacPlatformBridge implements PlatformBridge {
+export class StdioMacPlatformBridge implements PlatformBridge {
   private proc: ChildProcessWithoutNullStreams;
   private pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  private volumeListeners = new Set<(ev: VolumeEvent) => void>();
 
   constructor(binaryPath: string) {
     this.proc = spawn(binaryPath, [], { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -41,6 +49,12 @@ class StdioMacPlatformBridge implements PlatformBridge {
     rl.on('line', (line) => {
       if (!line.trim()) return;
       const msg = JSON.parse(line) as RpcResponse;
+      if (msg.event === 'volume' && msg.data) {
+        const volEv = msg.data as VolumeEvent;
+        for (const cb of this.volumeListeners) cb(volEv);
+        return;
+      }
+      if (!msg.id) return;
       const entry = this.pending.get(msg.id);
       if (!entry) return;
       this.pending.delete(msg.id);
@@ -74,6 +88,27 @@ class StdioMacPlatformBridge implements PlatformBridge {
     return this.call<HelperVersionResult>('version');
   }
 
+  resolveVolume(targetPath: string): Promise<ResolveVolumeResult> {
+    return this.call<ResolveVolumeResult>('resolve_volume', { path: targetPath });
+  }
+
+  listVolumes(): Promise<ResolveVolumeResult[]> {
+    return this.call<ResolveVolumeResult[]>('list_volumes');
+  }
+
+  async watchVolumes(onEvent: (event: VolumeEvent) => void): Promise<void> {
+    this.volumeListeners.add(onEvent);
+    await this.call('watch_volumes');
+  }
+
+  hashFiles(paths: string[]): Promise<HashFileResult[]> {
+    return this.call<HashFileResult[]>('hash_files', { paths });
+  }
+
+  extractMetadataBatch(paths: string[]): Promise<ExtractedFileMetadata[]> {
+    return this.call<ExtractedFileMetadata[]>('extract_metadata', { paths });
+  }
+
   thumb(req: ThumbRequest): Promise<ThumbResult> {
     return this.call<ThumbResult>('thumb', req);
   }
@@ -87,6 +122,7 @@ class StdioMacPlatformBridge implements PlatformBridge {
   }
 
   async dispose(): Promise<void> {
+    this.volumeListeners.clear();
     if (!this.proc.killed) {
       this.proc.stdin.end();
       this.proc.kill();
@@ -120,7 +156,7 @@ function createWindow(isSmokeTest: boolean): BrowserWindow {
   return win;
 }
 
-function registerIpc(currentDbs: AppDatabases, currentBridge: PlatformBridge): void {
+function registerAppIpc(currentDbs: AppDatabases, currentBridge: PlatformBridge): void {
   ipcMain.handle('app:ping-helper', () => currentBridge.ping());
   ipcMain.handle('app:get-status', async (): Promise<AppStatusSnapshot> => {
     const libRow = currentDbs.libraryDb.pragma('journal_mode', { simple: true }) as string;
@@ -143,38 +179,41 @@ function registerIpc(currentDbs: AppDatabases, currentBridge: PlatformBridge): v
   });
 }
 
-app.whenReady().then(async () => {
-  const isSmokeTest = process.env.GPHOTOS_SMOKE_TEST === '1';
-  dbs = openDatabases();
-  bridge = new StdioMacPlatformBridge(resolveHelperBinary());
-  registerIpc(dbs, bridge);
+if (app && typeof app.whenReady === 'function') {
+  app.whenReady().then(async () => {
+    const isSmokeTest = process.env.GPHOTOS_SMOKE_TEST === '1';
+    dbs = openDatabases();
+    bridge = new StdioMacPlatformBridge(resolveHelperBinary());
+    registerAppIpc(dbs, bridge);
+    registerDrivesIpc(dbs.libraryDb, bridge);
 
-  const win = createWindow(isSmokeTest);
-  if (isSmokeTest) {
-    win.webContents.once('did-finish-load', async () => {
-      try {
-        const ping = (await win.webContents.executeJavaScript('window.gphotos.pingHelper()')) as PingResult;
-        const status = (await win.webContents.executeJavaScript('window.gphotos.getAppStatus()')) as AppStatusSnapshot;
-        if (!ping.pong || status.libraryJournalMode !== 'wal' || status.vectorsJournalMode !== 'wal') {
-          throw new Error(`Smoke assertion failed: ${JSON.stringify({ ping, status })}`);
+    const win = createWindow(isSmokeTest);
+    if (isSmokeTest) {
+      win.webContents.once('did-finish-load', async () => {
+        try {
+          const ping = (await win.webContents.executeJavaScript('window.gphotos.pingHelper()')) as PingResult;
+          const status = (await win.webContents.executeJavaScript('window.gphotos.getAppStatus()')) as AppStatusSnapshot;
+          if (!ping.pong || status.libraryJournalMode !== 'wal' || status.vectorsJournalMode !== 'wal') {
+            throw new Error(`Smoke assertion failed: ${JSON.stringify({ ping, status })}`);
+          }
+          console.log(JSON.stringify({ smoke: 'PASS', ping, status }));
+          app.exit(0);
+        } catch (err) {
+          console.error(err);
+          app.exit(1);
         }
-        console.log(JSON.stringify({ smoke: 'PASS', ping, status }));
-        app.exit(0);
-      } catch (err) {
-        console.error(err);
-        app.exit(1);
-      }
-    });
-  }
-});
+      });
+    }
+  });
 
-app.on('will-quit', () => {
-  void bridge?.dispose();
-  dbs?.close();
-});
+  app.on('will-quit', () => {
+    void bridge?.dispose();
+    dbs?.close();
+  });
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin' || process.env.GPHOTOS_SMOKE_TEST === '1') {
-    app.quit();
-  }
-});
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin' || process.env.GPHOTOS_SMOKE_TEST === '1') {
+      app.quit();
+    }
+  });
+}

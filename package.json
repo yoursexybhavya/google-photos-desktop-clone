@@ -6,12 +6,13 @@
   "main": "dist-electron/main/index.js",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build:main": "tsc --module commonjs --moduleResolution node --target ES2023 --outDir dist-electron --rootDir src --esModuleInterop --resolveJsonModule --strict --skipLibCheck src/main/index.ts src/preload/index.ts src/main/db/database.ts src/main/db/fts-sync.ts src/shared/platform-bridge.ts && cp src/main/db/schema.sql dist-electron/main/db/schema.sql",
+    "build:main": "tsc --module commonjs --moduleResolution node --target ES2023 --outDir dist-electron --rootDir src --esModuleInterop --resolveJsonModule --strict --skipLibCheck src/main/index.ts src/preload/index.ts && cp src/main/db/schema.sql dist-electron/main/db/schema.sql",
     "build:renderer": "vite build",
     "build": "npm run build:main && npm run build:renderer",
     "build:helper": "swift build --package-path native/macos",
     "rebuild": "npx @electron/rebuild -f -w better-sqlite3",
     "test:db": "npm run build:main && npx esbuild tests/db-schema.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --outfile=dist-electron/db-schema.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/db-schema.test.cjs",
+    "test:phase1": "npm run build:main && npx esbuild tests/indexer-phase1.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --external:electron --outfile=dist-electron/indexer-phase1.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/indexer-phase1.test.cjs",
     "smoke": "GPHOTOS_SMOKE_TEST=1 ./node_modules/.bin/electron ."
   },
   "dependencies": {

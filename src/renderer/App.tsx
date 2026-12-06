@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { AppStatusSnapshot, DesktopApi, NavSection } from '../shared/platform-bridge';
+import { DrivesView } from './features/drives/DrivesView';
 
 declare global {
   interface Window {
@@ -28,7 +29,9 @@ export function App(): React.ReactElement {
   }, [theme]);
 
   useEffect(() => {
-    void window.gphotos?.getAppStatus().then(setStatus);
+    const refreshStatus = () => void window.gphotos?.getAppStatus().then(setStatus);
+    refreshStatus();
+    return window.gphotos?.onDrivesUpdated(refreshStatus);
   }, []);
 
   const current = NAV_ITEMS.find((n) => n.id === section) ?? NAV_ITEMS[0];
@@ -124,38 +127,42 @@ export function App(): React.ReactElement {
           <h1 style={{ margin: '0 0 6px', fontSize: 22 }}>{current.label}</h1>
           <p style={{ margin: '0 0 20px', color: 'var(--ink-3)', fontSize: 14 }}>{current.hint}</p>
 
-          <section
-            style={{
-              maxWidth: 680,
-              padding: 18,
-              borderRadius: 12,
-              border: '1px solid var(--border)',
-              background: 'var(--surface)',
-              fontSize: 13,
-              lineHeight: 1.6,
-            }}
-          >
-            <div style={{ fontWeight: 600, marginBottom: 8 }}>Phase 0 Foundation Status</div>
-            {status ? (
-              <div>
-                <div>Library DB Mode: <strong>{status.libraryJournalMode.toUpperCase()}</strong></div>
-                <div>Vectors DB Mode: <strong>{status.vectorsJournalMode.toUpperCase()}</strong></div>
-                <div>Indexed Items: <strong>{status.mediaCount}</strong> (connect folders/drives in Phase 1)</div>
+          {section === 'drives' ? (
+            <DrivesView />
+          ) : (
+            <section
+              style={{
+                maxWidth: 680,
+                padding: 18,
+                borderRadius: 12,
+                border: '1px solid var(--border)',
+                background: 'var(--surface)',
+                fontSize: 13,
+                lineHeight: 1.6,
+              }}
+            >
+              <div style={{ fontWeight: 600, marginBottom: 8 }}>Library &amp; Helper Status</div>
+              {status ? (
                 <div>
-                  Swift Helper:{' '}
-                  {'pong' in status.helperStatus ? (
-                    <span style={{ color: 'var(--green)' }}>
-                      Connected (XXH3 check: {status.helperStatus.xxh3Selfcheck.slice(0, 12)}...)
-                    </span>
-                  ) : (
-                    <span>{status.helperStatus.error}</span>
-                  )}
+                  <div>Library DB Mode: <strong>{status.libraryJournalMode.toUpperCase()}</strong></div>
+                  <div>Vectors DB Mode: <strong>{status.vectorsJournalMode.toUpperCase()}</strong></div>
+                  <div>Indexed Items: <strong>{status.mediaCount}</strong></div>
+                  <div>
+                    Swift Helper:{' '}
+                    {'pong' in status.helperStatus ? (
+                      <span style={{ color: 'var(--green)' }}>
+                        Connected (XXH3 check: {status.helperStatus.xxh3Selfcheck.slice(0, 12)}...)
+                      </span>
+                    ) : (
+                      <span>{status.helperStatus.error}</span>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <div style={{ color: 'var(--ink-3)' }}>Loading local database and Swift helper status...</div>
-            )}
-          </section>
+              ) : (
+                <div style={{ color: 'var(--ink-3)' }}>Loading local database and Swift helper status...</div>
+              )}
+            </section>
+          )}
         </main>
       </div>
     </div>

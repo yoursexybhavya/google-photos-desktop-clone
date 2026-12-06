@@ -2,9 +2,7 @@ import Foundation
 import Cxxhash
 
 private let unimplementedMethods: Set<String> = [
-    "watch_volumes",
     "scan_volume",
-    "extract_metadata",
     "thumb",
     "detect_faces",
     "ocr",
@@ -12,6 +10,8 @@ private let unimplementedMethods: Set<String> = [
     "embed",
     "text_embed"
 ]
+
+private let outputLock = NSLock()
 
 private func xxh3Hex128(_ string: String) -> String {
     let bytes = Array(string.utf8)
@@ -21,7 +21,9 @@ private func xxh3Hex128(_ string: String) -> String {
     return String(format: "%016llx%016llx", hash.high64, hash.low64)
 }
 
-private func writeResponse(_ payload: [String: Any]) {
+func writeJsonLine(_ payload: [String: Any]) {
+    outputLock.lock()
+    defer { outputLock.unlock() }
     guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
           let line = String(data: data, encoding: .utf8) else {
         return
@@ -38,16 +40,18 @@ private func handleLine(_ line: String) {
           let req = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let id = req["id"] as? String,
           let method = req["method"] as? String else {
-        writeResponse([
+        writeJsonLine([
             "id": "",
             "error": ["code": "invalid_params", "message": "Malformed JSON-RPC request line"]
         ])
         return
     }
 
+    let params = req["params"] as? [String: Any] ?? [:]
+
     switch method {
     case "ping":
-        writeResponse([
+        writeJsonLine([
             "id": id,
             "result": [
                 "pong": true,
@@ -55,19 +59,53 @@ private func handleLine(_ line: String) {
             ]
         ])
     case "version":
-        writeResponse([
+        writeJsonLine([
             "id": id,
             "result": [
                 "name": "gphotos-macos-helper",
                 "version": "0.1.0",
                 "swift": "6.4.2",
                 "platform": "darwin",
-                "phase": 0
+                "phase": 1
             ]
         ])
+    case "resolve_volume":
+        guard let targetPath = params["path"] as? String,
+              let meta = DriveWatcher.resolveVolume(forPath: targetPath) else {
+            writeJsonLine([
+                "id": id,
+                "error": ["code": "invalid_params", "message": "Path does not exist or volume could not be resolved"]
+            ])
+            return
+        }
+        writeJsonLine(["id": id, "result": meta.toDict()])
+    case "list_volumes":
+        writeJsonLine(["id": id, "result": DriveWatcher.listMountedVolumes()])
+    case "watch_volumes":
+        DriveWatcher.startWatching { eventPayload in
+            writeJsonLine(eventPayload)
+        }
+        writeJsonLine(["id": id, "result": ["watching": true]])
+    case "hash_files":
+        guard let paths = params["paths"] as? [String] else {
+            writeJsonLine(["id": id, "error": ["code": "invalid_params", "message": "Missing paths array"]])
+            return
+        }
+        let hashes: [[String: Any]] = paths.map { p in
+            ["path": p, "partialHashXxh3": MetadataExtractor.computePartialHashXxh3(atPath: p) ?? ""]
+        }
+        writeJsonLine(["id": id, "result": hashes])
+    case "extract_metadata":
+        if let paths = params["paths"] as? [String] {
+            writeJsonLine(["id": id, "result": MetadataExtractor.extractBatch(paths: paths)])
+        } else if let path = params["path"] as? String {
+            writeJsonLine(["id": id, "result": MetadataExtractor.extractSingle(path: path)])
+        } else {
+            writeJsonLine(["id": id, "error": ["code": "invalid_params", "message": "Missing path or paths"]])
+        }
     default:
         if unimplementedMethods.contains(method) {
-            writeResponse([
+            writeJsonLine([
                 "id": id,
                 "error": [
                     "code": "not_implemented",
@@ -75,7 +113,7 @@ private func handleLine(_ line: String) {
                 ]
             ])
         } else {
-            writeResponse([
+            writeJsonLine([
                 "id": id,
                 "error": [
                     "code": "method_not_found",
@@ -86,6 +124,11 @@ private func handleLine(_ line: String) {
     }
 }
 
-while let line = readLine(strippingNewline: true) {
-    handleLine(line)
+@main
+struct HelperCLI {
+    static func main() {
+        while let line = readLine(strippingNewline: true) {
+            handleLine(line)
+        }
+    }
 }

@@ -4,36 +4,51 @@ export interface VolumeEvent {
   type: VolumeEventType;
   volumeId: string;
   displayName: string;
+  fsType?: string;
+  isExternal?: boolean;
+  isReadOnly?: boolean;
+  mountPath: string;
+  totalBytes?: number | null;
+}
+
+export interface ResolveVolumeResult {
+  volumeId: string;
+  displayName: string;
   fsType: string;
   isExternal: boolean;
   isReadOnly: boolean;
   mountPath: string;
   totalBytes: number | null;
+  volumeURLPath: string;
+  relativeRootPath: string;
 }
 
-export interface ScanEntry {
-  relativePath: string;
-  filename: string;
-  extension: string;
-  sizeBytes: number;
-  fsMtimeNs: number;
-  fsBirthtimeNs: number | null;
+export interface HashFileResult {
+  path: string;
   partialHashXxh3: string;
+}
+
+export interface RawDateFields {
+  dateTimeOriginal?: string;
+  offsetTimeOriginal?: string;
+  dateTimeDigitized?: string;
+  offsetTimeDigitized?: string;
+  modifyDate?: string;
+  quicktimeCreationDate?: string;
 }
 
 export type MediaType = 'photo' | 'video' | 'raw' | 'gif';
 
-export interface MediaMetadata {
-  mediaType: MediaType;
+export interface ExtractedFileMetadata {
+  path: string;
+  partialHashXxh3: string;
   sniffedMime: string;
+  mediaType: MediaType;
   width: number;
   height: number;
   exifOrientation: number;
   durationMs: number | null;
-  captureTsUtc: number | null;
-  tzOffsetSec: number | null;
-  dateSource: string;
-  dateConfidence: number;
+  rawDates: RawDateFields;
   gpsLat: number | null;
   gpsLon: number | null;
   gpsAltM: number | null;
@@ -42,6 +57,45 @@ export interface MediaMetadata {
   cameraModel: string | null;
   exifJson: string | null;
   contentIdentifier: string | null;
+}
+
+export interface ScanSummary {
+  rootId: string;
+  volumeId: string;
+  totalScanned: number;
+  statMatched: number;
+  movedMatched: number;
+  newlyIndexed: number;
+  markedMissing: number;
+  elapsedMs: number;
+}
+
+export interface VolumeRecord {
+  volumeId: string;
+  displayName: string;
+  fsType: string;
+  isExternal: boolean;
+  isReadOnly: boolean;
+  lastMountPath: string | null;
+  totalBytes: number | null;
+  isOnline: boolean;
+  lastSeenAt: number;
+}
+
+export interface WatchRootRecord {
+  rootId: string;
+  volumeId: string;
+  relativeRootPath: string;
+  label: string;
+  autoScan: boolean;
+  lastScanAt: number | null;
+  mediaCount: number;
+  offlineCount: number;
+}
+
+export interface DrivesSnapshot {
+  volumes: VolumeRecord[];
+  watchRoots: WatchRootRecord[];
 }
 
 export interface ThumbRequest {
@@ -96,14 +150,10 @@ export interface RpcError {
   message: string;
 }
 
-export interface RpcRequest<TParams = unknown> {
-  id: string;
-  method: string;
-  params?: TParams;
-}
-
 export interface RpcResponse<TResult = unknown> {
-  id: string;
+  id?: string;
+  event?: string;
+  data?: unknown;
   result?: TResult;
   error?: RpcError;
 }
@@ -124,6 +174,11 @@ export interface HelperVersionResult {
 export interface PlatformBridge {
   ping(): Promise<PingResult>;
   version(): Promise<HelperVersionResult>;
+  resolveVolume(targetPath: string): Promise<ResolveVolumeResult>;
+  listVolumes(): Promise<ResolveVolumeResult[]>;
+  watchVolumes(onEvent: (event: VolumeEvent) => void): Promise<void>;
+  hashFiles(paths: string[]): Promise<HashFileResult[]>;
+  extractMetadataBatch(paths: string[]): Promise<ExtractedFileMetadata[]>;
   thumb(req: ThumbRequest): Promise<ThumbResult>;
   classify(sourcePath: string): Promise<VisionClassifyResult>;
   textEmbed(req: TextEmbedRequest): Promise<TextEmbedResult>;
@@ -144,4 +199,10 @@ export type NavSection = 'photos' | 'explore' | 'places' | 'people' | 'albums' |
 export interface DesktopApi {
   pingHelper(): Promise<PingResult>;
   getAppStatus(): Promise<AppStatusSnapshot>;
+  listDrives(): Promise<DrivesSnapshot>;
+  pickFolder(): Promise<string | null>;
+  addWatchRoot(folderPath: string): Promise<ScanSummary>;
+  scanWatchRoot(rootId: string): Promise<ScanSummary>;
+  removeWatchRoot(rootId: string): Promise<void>;
+  onDrivesUpdated(cb: () => void): () => void;
 }
