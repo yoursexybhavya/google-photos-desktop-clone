@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { AppStatusSnapshot, DesktopApi, NavSection } from '../shared/platform-bridge';
 import { DrivesView } from './features/drives/DrivesView';
+import { TimelineView } from './features/timeline/TimelineView';
 
 declare global {
   interface Window {
@@ -123,11 +124,17 @@ export function App(): React.ReactElement {
           })}
         </nav>
 
-        <main style={{ flex: 1, padding: 28, overflowY: 'auto' }}>
-          <h1 style={{ margin: '0 0 6px', fontSize: 22 }}>{current.label}</h1>
-          <p style={{ margin: '0 0 20px', color: 'var(--ink-3)', fontSize: 14 }}>{current.hint}</p>
+        <main style={{ flex: 1, padding: section === 'photos' ? '16px 20px 8px' : 28, overflow: section === 'photos' ? 'hidden' : 'auto', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+          {section !== 'photos' && (
+            <>
+              <h1 style={{ margin: '0 0 6px', fontSize: 22 }}>{current.label}</h1>
+              <p style={{ margin: '0 0 20px', color: 'var(--ink-3)', fontSize: 14 }}>{current.hint}</p>
+            </>
+          )}
 
-          {section === 'drives' ? (
+          {section === 'photos' ? (
+            <TimelineView filter="library" onGoToDrives={() => setSection('drives')} />
+          ) : section === 'drives' ? (
             <DrivesView />
           ) : (
             <section

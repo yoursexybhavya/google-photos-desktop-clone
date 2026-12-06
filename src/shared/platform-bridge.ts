@@ -198,10 +198,92 @@ export interface AppStatusSnapshot {
 
 export type NavSection = 'photos' | 'explore' | 'places' | 'people' | 'albums' | 'utilities' | 'drives';
 
+export interface TimelineBucket {
+  bucketKey: string; // 'YYYY-MM' or 'undated'
+  label: string;
+  count: number;
+  startOffset: number;
+}
+
+export interface TimelineItemDescriptor {
+  id: string;
+  ts: number | null;
+  tzOffsetSec: number | null;
+  ar: number;
+  mediaType: MediaType;
+  stackId: string | null;
+  stackCount: number;
+  liveCompanionId: string | null;
+  isFav: boolean;
+  isOffline: boolean;
+  durationMs: number | null;
+  thumbUrl: string;
+}
+
+export interface StackMemberDetail {
+  mediaId: string;
+  filename: string;
+  extension: string;
+  mediaType: MediaType;
+  isTopPick: boolean;
+  previewUrl: string;
+  originalUrl: string;
+}
+
+export interface ExifDetails {
+  lensModel?: string;
+  iso?: number;
+  fNumber?: number;
+  exposureTime?: number;
+  focalLength?: number;
+  flash?: number;
+  colorSpace?: string;
+  contentIdentifier?: string;
+}
+
+export interface MediaDetail {
+  mediaId: string;
+  filename: string;
+  extension: string;
+  sniffedMime: string;
+  mediaType: MediaType;
+  sizeBytes: number;
+  width: number;
+  height: number;
+  durationMs: number | null;
+  captureTsUtc: number | null;
+  tzOffsetSec: number | null;
+  dateSource: string;
+  gpsLat: number | null;
+  gpsLon: number | null;
+  placeCity: string | null;
+  placeRegion: string | null;
+  placeCountry: string | null;
+  cameraMake: string | null;
+  cameraModel: string | null;
+  exif: ExifDetails | null;
+  isFavorite: boolean;
+  isArchived: boolean;
+  isTrashed: boolean;
+  presenceState: 'online' | 'drive_offline' | 'missing';
+  volumeName: string;
+  relativePath: string;
+  previewUrl: string;
+  originalUrl: string;
+  liveVideoUrl: string | null;
+  stackMembers: StackMemberDetail[];
+}
+
 export interface DesktopApi {
   pingHelper(): Promise<PingResult>;
   getAppStatus(): Promise<AppStatusSnapshot>;
   getMediaUrl(mediaId: string, tier?: 'grid' | 'preview' | 'original'): Promise<string>;
+  getTimelineBuckets(viewFilter?: 'library' | 'favorites' | 'archive' | 'trash'): Promise<TimelineBucket[]>;
+  getTimelineRange(offset: number, limit: number, viewFilter?: 'library' | 'favorites' | 'archive' | 'trash'): Promise<TimelineItemDescriptor[]>;
+  getMediaDetail(mediaId: string): Promise<MediaDetail | null>;
+  setFavorite(mediaIds: string[], value: boolean): Promise<number>;
+  setArchived(mediaIds: string[], value: boolean): Promise<number>;
+  setTrashed(mediaIds: string[], value: boolean): Promise<number>;
   listDrives(): Promise<DrivesSnapshot>;
   pickFolder(): Promise<string | null>;
   addWatchRoot(folderPath: string): Promise<ScanSummary>;

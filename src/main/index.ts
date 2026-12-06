@@ -8,6 +8,7 @@ import { AppDatabases, openDatabases } from './db/database';
 import { ThumbCacheManager } from './cache/thumb-cache';
 import { LocalMediaServer } from './media-server';
 import { registerDrivesIpc } from './ipc/drives-ipc';
+import { registerTimelineIpc } from './ipc/timeline-ipc';
 import {
   AppStatusSnapshot,
   ExtractedFileMetadata,
@@ -192,6 +193,7 @@ function registerAppIpc(
 if (app && typeof app.whenReady === 'function') {
   app.whenReady().then(async () => {
     const isSmokeTest = process.env.GPHOTOS_SMOKE_TEST === '1';
+    const isPhase3E2e = process.env.GPHOTOS_E2E_PHASE3 === '1';
     dbs = openDatabases();
     bridge = new StdioMacPlatformBridge(resolveHelperBinary());
     const thumbCache = new ThumbCacheManager(dbs.libraryDb, bridge, dbs.appSupportDir);
@@ -199,8 +201,9 @@ if (app && typeof app.whenReady === 'function') {
     await mediaServer.start();
     registerAppIpc(dbs, bridge, mediaServer);
     registerDrivesIpc(dbs.libraryDb, bridge);
+    registerTimelineIpc(dbs.libraryDb, mediaServer);
 
-    const win = createWindow(isSmokeTest);
+    const win = createWindow(isSmokeTest || isPhase3E2e);
     if (isSmokeTest) {
       win.webContents.once('did-finish-load', async () => {
         try {
@@ -210,6 +213,75 @@ if (app && typeof app.whenReady === 'function') {
             throw new Error(`Smoke assertion failed: ${JSON.stringify({ ping, status })}`);
           }
           console.log(JSON.stringify({ smoke: 'PASS', ping, status }));
+          app.exit(0);
+        } catch (err) {
+          console.error(err);
+          app.exit(1);
+        }
+      });
+    } else if (isPhase3E2e) {
+      win.webContents.once('did-finish-load', async () => {
+        try {
+          const e2eResult = await win.webContents.executeJavaScript(`(async () => {
+            const waitFor = async (fn, label = 'selector', timeoutMs = 6000) => {
+              const start = Date.now();
+              while (Date.now() - start < timeoutMs) {
+                const v = fn();
+                if (v) return v;
+                await new Promise(r => setTimeout(r, 50));
+              }
+              throw new Error('Timeout waiting for: ' + label);
+            };
+            const scrollEl = await waitFor(() => document.querySelector('[data-testid="timeline-scroll"]'), 'timeline-scroll');
+            const firstTile = await waitFor(() => document.querySelector('[data-testid^="timeline-tile-"]'), 'first timeline-tile');
+            const tiles = Array.from(document.querySelectorAll('[data-testid^="timeline-tile-"]'));
+            const scrollRect = scrollEl.getBoundingClientRect();
+            for (const t of tiles) {
+              const r = t.getBoundingClientRect();
+              if (r.right > scrollRect.right + 1) throw new Error('Horizontal overflow on tile: ' + r.right + ' > ' + scrollRect.right);
+            }
+            const offlineBadge = await waitFor(() => document.querySelector('[data-testid="tile-offline-badge"]'), 'tile-offline-badge');
+            const offlineImg = offlineBadge.closest('[data-testid^="timeline-tile-"]')?.querySelector('img');
+            await waitFor(() => offlineImg && offlineImg.complete && offlineImg.naturalWidth > 0, 'offlineImg naturalWidth > 0');
+
+            // Open edited/stack item with Info drawer + stack switcher
+            const items = await window.gphotos.getTimelineRange(0, 50, 'library');
+            const editedItem = items.find(i => i.stackCount > 1);
+            if (!editedItem) throw new Error('Missing stacked edited item');
+            const editedTile = document.querySelector('[data-testid="timeline-tile-' + editedItem.id + '"]');
+            editedTile.click();
+            await waitFor(() => document.querySelector('[data-testid="lightbox-modal"]'), 'lightbox-modal');
+            const infoBtn = await waitFor(() => document.querySelector('[data-testid="lightbox-info-btn"]'), 'lightbox-info-btn');
+            infoBtn.click();
+            const infoPanel = await waitFor(() => document.querySelector('[data-testid="lightbox-info-panel"]'), 'lightbox-info-panel');
+            const infoText = infoPanel.textContent || '';
+            if (!infoText.includes('Apple') || !infoText.includes('+05:30')) {
+              throw new Error('Missing Apple EXIF / +05:30 in InfoPanel: ' + infoText);
+            }
+            const stackChips = Array.from(document.querySelectorAll('[data-testid^="stack-chip-"]'));
+            if (stackChips.length < 2) throw new Error('Expected >=2 stack chips');
+            stackChips[1].click();
+            await waitFor(() => {
+              const img = document.querySelector('[data-testid="lightbox-image"]');
+              return img && img.complete && img.naturalWidth > 0;
+            }, 'stack chip image load');
+            document.querySelector('[data-testid="lightbox-close"]').click();
+
+            // Open Live Photo item if present and verify LIVE toggle plays companion video
+            const liveItem = items.find(i => i.liveCompanionId !== null);
+            let liveVerified = false;
+            if (liveItem) {
+              document.querySelector('[data-testid="timeline-tile-' + liveItem.id + '"]').click();
+              const liveBtn = await waitFor(() => document.querySelector('[data-testid="lightbox-live-toggle"]'), 'lightbox-live-toggle');
+              liveBtn.click();
+              const liveVid = await waitFor(() => document.querySelector('[data-testid="lightbox-live-video"]'), 'lightbox-live-video');
+              liveVerified = Boolean(liveVid && liveVid.getAttribute('src')?.includes('tier=original'));
+              document.querySelector('[data-testid="lightbox-close"]').click();
+            }
+
+            return { tileCount: tiles.length, offlineNaturalW: offlineImg.naturalWidth, infoVerified: true, stackChips: stackChips.length, liveVerified };
+          })()`);
+          console.log(JSON.stringify({ phase3E2e: 'PASS', e2eResult }));
           app.exit(0);
         } catch (err) {
           console.error(err);
@@ -226,7 +298,7 @@ if (app && typeof app.whenReady === 'function') {
   });
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin' || process.env.GPHOTOS_SMOKE_TEST === '1') {
+    if (process.platform !== 'darwin' || process.env.GPHOTOS_SMOKE_TEST === '1' || process.env.GPHOTOS_E2E_PHASE3 === '1') {
       app.quit();
     }
   });

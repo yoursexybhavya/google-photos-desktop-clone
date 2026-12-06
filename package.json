@@ -14,6 +14,7 @@
     "test:db": "npm run build:main && npx esbuild tests/db-schema.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --outfile=dist-electron/db-schema.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/db-schema.test.cjs",
     "test:phase1": "npm run build:main && npx esbuild tests/indexer-phase1.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --external:electron --outfile=dist-electron/indexer-phase1.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/indexer-phase1.test.cjs",
     "test:phase2": "npm run build:main && npx esbuild tests/media-phase2.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --external:electron --outfile=dist-electron/media-phase2.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/media-phase2.test.cjs",
+    "test:phase3": "npm run build && npx esbuild tests/timeline-phase3.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --external:electron --outfile=dist-electron/timeline-phase3.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/timeline-phase3.test.cjs",
     "smoke": "GPHOTOS_SMOKE_TEST=1 ./node_modules/.bin/electron ."
   },
   "dependencies": {
