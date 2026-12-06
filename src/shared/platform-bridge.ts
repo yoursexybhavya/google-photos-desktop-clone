@@ -105,6 +105,7 @@ export interface ThumbRequest {
   quality: number;
   mediaType: MediaType;
   orientation: number;
+  sniffedMime?: string;
 }
 
 export interface ThumbResult {
@@ -112,6 +113,7 @@ export interface ThumbResult {
   width: number;
   height: number;
   bytesWritten: number;
+  phash64?: string;
 }
 
 export interface VisionFaceResult {
@@ -199,6 +201,7 @@ export type NavSection = 'photos' | 'explore' | 'places' | 'people' | 'albums' |
 export interface DesktopApi {
   pingHelper(): Promise<PingResult>;
   getAppStatus(): Promise<AppStatusSnapshot>;
+  getMediaUrl(mediaId: string, tier?: 'grid' | 'preview' | 'original'): Promise<string>;
   listDrives(): Promise<DrivesSnapshot>;
   pickFolder(): Promise<string | null>;
   addWatchRoot(folderPath: string): Promise<ScanSummary>;

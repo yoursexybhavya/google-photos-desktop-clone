@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { AppDatabases, openDatabases } from './db/database';
+import { ThumbCacheManager } from './cache/thumb-cache';
+import { LocalMediaServer } from './media-server';
 import { registerDrivesIpc } from './ipc/drives-ipc';
 import {
   AppStatusSnapshot,
@@ -132,6 +134,7 @@ export class StdioMacPlatformBridge implements PlatformBridge {
 
 let dbs: AppDatabases | null = null;
 let bridge: PlatformBridge | null = null;
+let mediaServer: LocalMediaServer | null = null;
 
 function createWindow(isSmokeTest: boolean): BrowserWindow {
   const win = new BrowserWindow({
@@ -156,8 +159,15 @@ function createWindow(isSmokeTest: boolean): BrowserWindow {
   return win;
 }
 
-function registerAppIpc(currentDbs: AppDatabases, currentBridge: PlatformBridge): void {
+function registerAppIpc(
+  currentDbs: AppDatabases,
+  currentBridge: PlatformBridge,
+  currentMediaServer: LocalMediaServer
+): void {
   ipcMain.handle('app:ping-helper', () => currentBridge.ping());
+  ipcMain.handle('media:get-url', (_ev, mediaId: string, tier: 'grid' | 'preview' | 'original' = 'grid') =>
+    currentMediaServer.getMediaUrl(mediaId, tier)
+  );
   ipcMain.handle('app:get-status', async (): Promise<AppStatusSnapshot> => {
     const libRow = currentDbs.libraryDb.pragma('journal_mode', { simple: true }) as string;
     const vecRow = currentDbs.vectorsDb.pragma('journal_mode', { simple: true }) as string;
@@ -184,7 +194,10 @@ if (app && typeof app.whenReady === 'function') {
     const isSmokeTest = process.env.GPHOTOS_SMOKE_TEST === '1';
     dbs = openDatabases();
     bridge = new StdioMacPlatformBridge(resolveHelperBinary());
-    registerAppIpc(dbs, bridge);
+    const thumbCache = new ThumbCacheManager(dbs.libraryDb, bridge, dbs.appSupportDir);
+    mediaServer = new LocalMediaServer(dbs.libraryDb, thumbCache, bridge, dbs.appSupportDir);
+    await mediaServer.start();
+    registerAppIpc(dbs, bridge, mediaServer);
     registerDrivesIpc(dbs.libraryDb, bridge);
 
     const win = createWindow(isSmokeTest);
@@ -207,6 +220,7 @@ if (app && typeof app.whenReady === 'function') {
   });
 
   app.on('will-quit', () => {
+    void mediaServer?.stop();
     void bridge?.dispose();
     dbs?.close();
   });

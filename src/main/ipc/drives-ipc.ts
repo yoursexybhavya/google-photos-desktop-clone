@@ -9,6 +9,7 @@ import {
   WatchRootRecord,
 } from '../../shared/platform-bridge';
 import { markVolumeOffline, registerWatchRoot, scanWatchRoot } from '../indexer/fast-reconnect';
+import { runPairingPass } from '../indexer/pairing';
 
 function getDrivesSnapshot(db: Database.Database): DrivesSnapshot {
   const volRows = db
@@ -90,6 +91,7 @@ export function registerDrivesIpc(db: Database.Database, bridge: PlatformBridge)
     return enqueueScan(async () => {
       const reg = await registerWatchRoot(db, bridge, folderPath);
       const summary = await scanWatchRoot(db, bridge, reg.rootId);
+      runPairingPass(db, reg.rootId);
       notifyRenderer();
       return summary;
     });
@@ -98,6 +100,7 @@ export function registerDrivesIpc(db: Database.Database, bridge: PlatformBridge)
   ipcMain.handle('drives:scan-root', (_ev, rootId: string): Promise<ScanSummary> => {
     return enqueueScan(async () => {
       const summary = await scanWatchRoot(db, bridge, rootId);
+      runPairingPass(db, rootId);
       notifyRenderer();
       return summary;
     });
@@ -128,6 +131,7 @@ export function registerDrivesIpc(db: Database.Database, bridge: PlatformBridge)
       void enqueueScan(async () => {
         for (const root of matchingRoots) {
           await scanWatchRoot(db, bridge, root.root_id, { volumeEvent: event });
+          runPairingPass(db, root.root_id);
         }
         notifyRenderer();
       });

@@ -3,7 +3,6 @@ import Cxxhash
 
 private let unimplementedMethods: Set<String> = [
     "scan_volume",
-    "thumb",
     "detect_faces",
     "ocr",
     "classify",
@@ -103,6 +102,28 @@ private func handleLine(_ line: String) {
         } else {
             writeJsonLine(["id": id, "error": ["code": "invalid_params", "message": "Missing path or paths"]])
         }
+    case "thumb":
+        guard let sourcePath = params["sourcePath"] as? String,
+              let outputPath = params["outputPath"] as? String,
+              let maxEdgePx = (params["maxEdgePx"] as? NSNumber)?.intValue,
+              let quality = (params["quality"] as? NSNumber)?.doubleValue,
+              let mediaType = params["mediaType"] as? String else {
+            writeJsonLine(["id": id, "error": ["code": "invalid_params", "message": "Missing thumb parameters"]])
+            return
+        }
+        let sniffedMime = params["sniffedMime"] as? String
+        guard let res = ThumbGenerator.generate(
+            sourcePath: sourcePath,
+            outputPath: outputPath,
+            maxEdgePx: maxEdgePx,
+            quality: quality,
+            mediaType: mediaType,
+            sniffedMime: sniffedMime
+        ) else {
+            writeJsonLine(["id": id, "error": ["code": "internal_error", "message": "Failed to generate JPEG thumbnail"]])
+            return
+        }
+        writeJsonLine(["id": id, "result": res])
     default:
         if unimplementedMethods.contains(method) {
             writeJsonLine([
