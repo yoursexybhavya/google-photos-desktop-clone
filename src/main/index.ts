@@ -1,9 +1,6 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
-import { ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import readline from 'node:readline';
 import { AppDatabases, openDatabases, resolveAppResource } from './db/database';
 import { ThumbCacheManager } from './cache/thumb-cache';
 import { LocalMediaServer } from './media-server';
@@ -15,160 +12,14 @@ import { registerPeopleIpc } from './ipc/people-ipc';
 import { registerSearchAndDedupeIpc } from './ipc/search-ipc';
 import { registerAiOrgIpc } from './ipc/ai-org-ipc';
 import {
-  AppStatusSnapshot,
-  DetectFacesRequest,
-  DetectFacesResponse,
-  ExtractedFileMetadata,
-  HashFileResult,
-  HelperVersionResult,
-  PingResult,
-  PlatformBridge,
-  ResolveVolumeResult,
-  RpcResponse,
-  TextEmbedRequest,
-  TextEmbedResult,
-  ThumbRequest,
-  ThumbResult,
-  VisionClassifyResult,
-  VisionOcrResult,
-  VolumeEvent,
-} from '../shared/platform-bridge';
+  createPlatformBridge,
+  resolveHelperBinary,
+  StdioMacPlatformBridge,
+  WinPlatformBridge,
+} from './platform/platform-factory';
+import { AppStatusSnapshot, PingResult, PlatformBridge } from '../shared/platform-bridge';
 
-export function resolveHelperBinary(): string {
-  const resBase = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
-  const candidates = [
-    ...(app?.isPackaged && resBase ? [path.join(resBase, 'bin/gphotos-macos-helper')] : []),
-    path.resolve(__dirname, '../../native/macos/.build/release/gphotos-macos-helper'),
-    path.resolve(__dirname, '../../native/macos/.build/debug/gphotos-macos-helper'),
-    path.resolve(process.cwd(), 'native/macos/.build/release/gphotos-macos-helper'),
-    path.resolve(process.cwd(), 'native/macos/.build/debug/gphotos-macos-helper'),
-    ...(resBase ? [path.join(resBase, 'bin/gphotos-macos-helper')] : []),
-  ];
-  const found = candidates.find((p) => fs.existsSync(p));
-  if (!found) {
-    throw new Error(`Swift helper binary not found. Checked: ${candidates.join(', ')}`);
-  }
-  return found;
-}
-
-export class StdioMacPlatformBridge implements PlatformBridge {
-  private proc: ChildProcessWithoutNullStreams;
-  private pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
-  private volumeListeners = new Set<(ev: VolumeEvent) => void>();
-
-  constructor(binaryPath: string) {
-    this.proc = spawn(binaryPath, [], { stdio: ['pipe', 'pipe', 'pipe'] });
-    const rl = readline.createInterface({ input: this.proc.stdout });
-    rl.on('line', (line) => {
-      if (!line.trim()) return;
-      const msg = JSON.parse(line) as RpcResponse;
-      if (msg.event === 'volume' && msg.data) {
-        const volEv = msg.data as VolumeEvent;
-        for (const cb of this.volumeListeners) cb(volEv);
-        return;
-      }
-      if (!msg.id) return;
-      const entry = this.pending.get(msg.id);
-      if (!entry) return;
-      this.pending.delete(msg.id);
-      if (msg.error) {
-        entry.reject(new Error(`${msg.error.code}: ${msg.error.message}`));
-      } else {
-        entry.resolve(msg.result);
-      }
-    });
-    this.proc.on('exit', (code) => {
-      for (const [, entry] of this.pending) {
-        entry.reject(new Error(`gphotos-macos-helper exited unexpectedly (${code ?? 'null'})`));
-      }
-      this.pending.clear();
-    });
-  }
-
-  private call<T>(method: string, params?: unknown): Promise<T> {
-    const id = crypto.randomUUID();
-    return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
-      this.proc.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
-    });
-  }
-
-  ping(): Promise<PingResult> {
-    return this.call<PingResult>('ping');
-  }
-
-  version(): Promise<HelperVersionResult> {
-    return this.call<HelperVersionResult>('version');
-  }
-
-  resolveVolume(targetPath: string): Promise<ResolveVolumeResult> {
-    return this.call<ResolveVolumeResult>('resolve_volume', { path: targetPath });
-  }
-
-  listVolumes(): Promise<ResolveVolumeResult[]> {
-    return this.call<ResolveVolumeResult[]>('list_volumes');
-  }
-
-  async watchVolumes(onEvent: (event: VolumeEvent) => void): Promise<void> {
-    this.volumeListeners.add(onEvent);
-    await this.call('watch_volumes');
-  }
-
-  hashFiles(paths: string[]): Promise<HashFileResult[]> {
-    return this.call<HashFileResult[]>('hash_files', { paths });
-  }
-
-  extractMetadataBatch(paths: string[]): Promise<ExtractedFileMetadata[]> {
-    return this.call<ExtractedFileMetadata[]>('extract_metadata', { paths });
-  }
-
-  thumb(req: ThumbRequest): Promise<ThumbResult> {
-    return this.call<ThumbResult>('thumb', req);
-  }
-
-  detectFaces(req: DetectFacesRequest): Promise<DetectFacesResponse> {
-    return this.call<DetectFacesResponse>('detect_faces', req);
-  }
-
-  ocr(sourcePath: string, sniffedMime?: string): Promise<VisionOcrResult> {
-    return this.call<VisionOcrResult>('ocr', { sourcePath, sniffedMime });
-  }
-
-  classify(sourcePath: string, sniffedMime?: string): Promise<VisionClassifyResult> {
-    return this.call<VisionClassifyResult>('classify', { sourcePath, sniffedMime });
-  }
-
-  embedImage(sourcePath: string, modelPath: string, sniffedMime?: string): Promise<{ embedding: number[] }> {
-    return this.call<{ embedding: number[] }>('embed', { sourcePath, modelPath, sniffedMime });
-  }
-
-  textEmbed(req: TextEmbedRequest): Promise<TextEmbedResult> {
-    return this.call<TextEmbedResult>('text_embed', req);
-  }
-
-  async pixelsDiffer(pathA: string, pathB: string): Promise<boolean> {
-    const res = await this.call<{ differ: boolean }>('pixels_differ', { pathA, pathB });
-    return res.differ;
-  }
-
-  composeContactSheet(
-    tiles: import('../shared/platform-bridge').ContactSheetTileInput[],
-    outPath: string
-  ): Promise<import('../shared/platform-bridge').ContactSheetComposeResult> {
-    return this.call<import('../shared/platform-bridge').ContactSheetComposeResult>('compose_contact_sheet', {
-      tiles,
-      outPath,
-    });
-  }
-
-  async dispose(): Promise<void> {
-    this.volumeListeners.clear();
-    if (!this.proc.killed) {
-      this.proc.stdin.end();
-      this.proc.kill();
-    }
-  }
-}
+export { createPlatformBridge, resolveHelperBinary, StdioMacPlatformBridge, WinPlatformBridge };
 
 let dbs: AppDatabases | null = null;
 let bridge: PlatformBridge | null = null;
@@ -248,7 +99,7 @@ if (app && typeof app.whenReady === 'function') {
     const isPhase5E2e = process.env.GPHOTOS_E2E_PHASE5 === '1';
     const bootT0 = performance.now();
     dbs = openDatabases();
-    bridge = new StdioMacPlatformBridge(resolveHelperBinary());
+    bridge = createPlatformBridge();
     const thumbCache = new ThumbCacheManager(dbs.libraryDb, bridge, dbs.appSupportDir);
     mediaServer = new LocalMediaServer(dbs.libraryDb, thumbCache, bridge, dbs.appSupportDir);
     await mediaServer.start();

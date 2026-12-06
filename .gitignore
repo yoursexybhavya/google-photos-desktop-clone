@@ -3,6 +3,7 @@ dist/
 dist-electron/
 release/
 native/macos/.build/
+native/windows/worker/.venv/
 models/
 cache/
 assets/

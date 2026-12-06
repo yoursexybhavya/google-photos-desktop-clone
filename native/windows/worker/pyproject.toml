@@ -1,0 +1,17 @@
+[project]
+name = "gphotos-windows-worker"
+version = "0.9.0"
+description = "Cross-platform ONNX/Pillow/XXH3 PlatformBridge worker for Windows parity (Phase 9)"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+  "numpy>=1.26.0",
+  "onnxruntime>=1.20.0",
+  "pillow>=11.0.0",
+  "pillow-heif>=0.20.0",
+  "xxhash>=3.5.0",
+]
+
+[project.optional-dependencies]
+directml = ["onnxruntime-directml>=1.20.0"]
+raw = ["rawpy>=0.24.0"]
+ocr = ["rapidocr-onnxruntime>=1.4.0"]

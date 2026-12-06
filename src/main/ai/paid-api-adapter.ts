@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type Database from 'better-sqlite3';
 import type { CostEstimate, PaidApiStatus, TierCProviderId, TierEnrichmentResult } from '../../shared/platform-bridge';
 import { parseContactSheetJsonResponse, persistSheetAnnotations } from './cli-adapters';
@@ -13,16 +15,46 @@ const PROVIDER_META: Record<TierCProviderId, { label: string; defaultModel: stri
   anthropic: { label: 'Anthropic API', defaultModel: 'claude-3-5-haiku-latest', inputPer1M: 0.80, outputPer1M: 4.00 },
 };
 
+function windowsKeyPath(provider: TierCProviderId): string {
+  const base = process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local');
+  return path.join(base, 'GooglePhotosClone', 'keys', `${provider}.dpapi`);
+}
+
 export function setKeychainApiKey(provider: TierCProviderId, apiKey: string, serviceName = KEYCHAIN_SERVICE): void {
-  if (process.platform !== 'darwin') {
-    throw new Error('macOS Keychain API storage is macOS-only in Phase 7B; Windows Credential Manager arrives in Phase 9');
-  }
   const clean = apiKey.trim();
   if (!clean) throw new Error('API key cannot be empty');
+  if (process.platform === 'win32') {
+    const dest = windowsKeyPath(provider);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    execFileSync('powershell.exe', [
+      '-NoProfile',
+      '-Command',
+      `$s = ConvertTo-SecureString -String $env:GPHOTOS_SECRET -AsPlainText -Force; ConvertFrom-SecureString $s | Set-Content -Path '${dest.replace(/'/g, "''")}' -NoNewline`,
+    ], { env: { ...process.env, GPHOTOS_SECRET: clean } });
+    return;
+  }
+  if (process.platform !== 'darwin') {
+    throw new Error(`Credential storage unsupported on ${process.platform}`);
+  }
   execFileSync('security', ['add-generic-password', '-a', provider, '-s', serviceName, '-w', clean, '-U']);
 }
 
 export function getKeychainApiKey(provider: TierCProviderId, serviceName = KEYCHAIN_SERVICE): string | null {
+  if (process.platform === 'win32') {
+    const src = windowsKeyPath(provider);
+    if (!fs.existsSync(src)) return null;
+    try {
+      return execFileSync('powershell.exe', [
+        '-NoProfile',
+        '-Command',
+        `$enc = Get-Content -Path '${src.replace(/'/g, "''")}' -Raw; $s = ConvertTo-SecureString $enc; [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s))`,
+      ], { stdio: ['ignore', 'pipe', 'ignore'] })
+        .toString('utf8')
+        .trim() || null;
+    } catch {
+      return null;
+    }
+  }
   if (process.platform !== 'darwin') return null;
   try {
     return execFileSync('security', ['find-generic-password', '-a', provider, '-s', serviceName, '-w'], {
@@ -36,6 +68,11 @@ export function getKeychainApiKey(provider: TierCProviderId, serviceName = KEYCH
 }
 
 export function deleteKeychainApiKey(provider: TierCProviderId, serviceName = KEYCHAIN_SERVICE): void {
+  if (process.platform === 'win32') {
+    const src = windowsKeyPath(provider);
+    if (fs.existsSync(src)) fs.unlinkSync(src);
+    return;
+  }
   if (process.platform !== 'darwin') return;
   try {
     execFileSync('security', ['delete-generic-password', '-a', provider, '-s', serviceName], {

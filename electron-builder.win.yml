@@ -1,0 +1,28 @@
+appId: com.local.google-photos-desktop
+productName: Google Photos Desktop
+directories:
+  output: release-win
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+win:
+  target:
+    - nsis
+    - portable
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+extraResources:
+  - from: native/windows/drive-watcher.ps1
+    to: win-worker/drive-watcher.ps1
+  - from: native/windows/worker/worker.py
+    to: win-worker/worker.py
+  - from: native/windows/worker/pyproject.toml
+    to: win-worker/pyproject.toml
+  - from: "${env.GPHOTOS_DATA_DIR:-${env.LOCALAPPDATA}/GooglePhotosClone}/models"
+    to: models
+  - from: "${env.GPHOTOS_DATA_DIR:-${env.LOCALAPPDATA}/GooglePhotosClone}/assets"
+    to: assets
+  - from: "${env.GPHOTOS_DATA_DIR:-${env.LOCALAPPDATA}/GooglePhotosClone}/gazetteer.sqlite"
+    to: gazetteer.sqlite
