@@ -1,0 +1,34 @@
+{
+  "name": "google-photos-desktop-clone",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first Google Photos desktop clone (Mac-first Phases 0-8, Windows parity Phase 9)",
+  "main": "dist-electron/main/index.js",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build:main": "tsc --module commonjs --moduleResolution node --target ES2023 --outDir dist-electron --rootDir src --esModuleInterop --resolveJsonModule --strict --skipLibCheck src/main/index.ts src/preload/index.ts src/main/db/database.ts src/main/db/fts-sync.ts src/shared/platform-bridge.ts && cp src/main/db/schema.sql dist-electron/main/db/schema.sql",
+    "build:renderer": "vite build",
+    "build": "npm run build:main && npm run build:renderer",
+    "build:helper": "swift build --package-path native/macos",
+    "rebuild": "npx @electron/rebuild -f -w better-sqlite3",
+    "test:db": "npm run build:main && npx esbuild tests/db-schema.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --outfile=dist-electron/db-schema.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/db-schema.test.cjs",
+    "smoke": "GPHOTOS_SMOKE_TEST=1 ./node_modules/.bin/electron ."
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.2.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "sqlite-vec": "^0.1.9"
+  },
+  "devDependencies": {
+    "@electron/rebuild": "^4.0.0",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "electron": "^45.6.1",
+    "typescript": "^5.8.3",
+    "vite": "^7.0.0"
+  }
+}

@@ -1,0 +1,13 @@
+node_modules/
+dist/
+dist-electron/
+native/macos/.build/
+models/
+cache/
+assets/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.DS_Store
+.env
+.env.*

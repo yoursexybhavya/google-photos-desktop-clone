@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: http://127.0.0.1:*;" />
+    <title>Photos — Local Library</title>
+    <style>
+      /* Shared cool neutral token scale adapted from claude-photo-sorter/dashboard/tokens.css */
+      :root {
+        color-scheme: dark;
+        --paper: rgb(12 12 15);
+        --surface: rgb(19 19 24);
+        --hover: rgb(23 23 29);
+        --hair: rgb(31 31 38);
+        --border: rgb(38 38 46);
+        --ink: rgb(232 232 238);
+        --ink-2: rgb(180 180 191);
+        --ink-3: rgb(154 154 166);
+        --accent: #94a7c4;
+        --accent-tint: #20283a;
+        --green: #5fb387;
+        --green-tint: #17251d;
+        --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", Inter, "Segoe UI", system-ui, sans-serif;
+      }
+      :root[data-theme="light"] {
+        color-scheme: light;
+        --paper: rgb(255 255 255);
+        --surface: rgb(247 247 248);
+        --hover: rgb(236 236 238);
+        --hair: rgb(228 228 231);
+        --border: rgb(217 217 222);
+        --ink: rgb(27 27 31);
+        --ink-2: rgb(69 69 76);
+        --ink-3: rgb(94 94 102);
+        --accent: #334155;
+        --accent-tint: #f1f5f9;
+        --green: #3f7f5a;
+        --green-tint: #e9efe8;
+      }
+      * { box-sizing: border-box; }
+      html, body, #root { height: 100%; margin: 0; background: var(--paper); color: var(--ink); font-family: var(--font); }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/renderer/App.tsx"></script>
+  </body>
+</html>
