@@ -208,6 +208,89 @@ export interface DuplicateGroupRecord {
   }>;
 }
 
+export interface ContactSheetTileInput {
+  index: number;
+  path: string;
+}
+
+export interface ContactSheetComposeResult {
+  outPath: string;
+  width: number;
+  height: number;
+  tileCount: number;
+}
+
+export type TierBProviderId = 'codex' | 'claude' | 'ollama';
+export type TierCProviderId = 'gemini' | 'openai' | 'anthropic';
+
+export interface CliProviderStatus {
+  id: TierBProviderId;
+  label: string;
+  available: boolean;
+  authenticated: boolean;
+  detail: string;
+  models?: string[];
+  latencyMs: number;
+}
+
+export interface PaidApiStatus {
+  id: TierCProviderId;
+  label: string;
+  hasKey: boolean;
+  defaultModel: string;
+}
+
+export interface AiProvidersSnapshot {
+  tierA: {
+    visionAvailable: boolean;
+    mobileClipVisionReady: boolean;
+    mobileClipTextReady: boolean;
+    annotatedCount: number;
+  };
+  tierB: CliProviderStatus[];
+  tierC: PaidApiStatus[];
+}
+
+export interface CostEstimate {
+  provider: string;
+  model: string;
+  itemCount: number;
+  sheetCount: number;
+  estimatedInputTokens: number;
+  estimatedOutputTokens: number;
+  estimatedUsd: number;
+  requiresUserConfirmation: boolean;
+}
+
+export interface TierEnrichmentResult {
+  ok: boolean;
+  provider: string;
+  processed: number;
+  updated: number;
+  suggestedAlbums: string[];
+  authRequired?: boolean;
+  error?: string;
+}
+
+export interface ExploreSummary {
+  categories: Array<{
+    key: string;
+    label: string;
+    count: number;
+    coverThumbUrl: string | null;
+    query: string;
+  }>;
+  topTags: Array<{ tag: string; count: number }>;
+  suggestedAlbums: Array<{ title: string; count: number; mediaIds: string[] }>;
+}
+
+export interface AskPhotosResult {
+  question: string;
+  answer: string;
+  mode: 'offline_rag' | TierBProviderId | TierCProviderId;
+  citations: SearchHit[];
+}
+
 export type RpcErrorCode = 'not_implemented' | 'invalid_params' | 'method_not_found' | 'internal_error';
 
 export interface RpcError {
@@ -251,6 +334,7 @@ export interface PlatformBridge {
   embedImage(sourcePath: string, modelPath: string, sniffedMime?: string): Promise<EmbedResult>;
   textEmbed(req: TextEmbedRequest): Promise<TextEmbedResult>;
   pixelsDiffer(pathA: string, pathB: string): Promise<boolean>;
+  composeContactSheet(tiles: ContactSheetTileInput[], outPath: string): Promise<ContactSheetComposeResult>;
   dispose(): Promise<void>;
 }
 
@@ -460,6 +544,14 @@ export interface DesktopApi {
   scanFaces(includePets?: boolean): Promise<{ processed: number; facesDetected: number; clustersCount: number }>;
   runTierAIndexing(): Promise<{ processed: number; embedded: number; ocrFound: number }>;
   searchMedia(query: string): Promise<SearchHit[]>;
+  probeAiProviders(): Promise<AiProvidersSnapshot>;
+  setPaidApiKey(provider: TierCProviderId, apiKey: string): Promise<void>;
+  deletePaidApiKey(provider: TierCProviderId): Promise<void>;
+  estimateAiCost(provider: TierBProviderId | TierCProviderId, limit?: number): Promise<CostEstimate>;
+  runTierBEnrichment(provider: TierBProviderId, limit?: number, model?: string): Promise<TierEnrichmentResult>;
+  runTierCEnrichment(provider: TierCProviderId, confirmed: boolean, limit?: number, model?: string): Promise<TierEnrichmentResult>;
+  getExploreSummary(): Promise<ExploreSummary>;
+  askPhotos(question: string, preferredProvider?: 'auto' | 'offline' | TierBProviderId | TierCProviderId): Promise<AskPhotosResult>;
   runDedupeScan(): Promise<{ exactGroups: number; nearGroups: number; pngRejectedPairs: number }>;
   listDuplicateGroups(): Promise<DuplicateGroupRecord[]>;
   keepDuplicatePick(stackId: string, keeperId: string): Promise<void>;

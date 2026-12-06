@@ -19,6 +19,7 @@
     "test:phase5": "npm run build && npx esbuild tests/places-phase5.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --external:electron --outfile=dist-electron/places-phase5.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/places-phase5.test.cjs",
     "test:phase6": "npm run build && npx esbuild tests/people-phase6.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --external:electron --outfile=dist-electron/people-phase6.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/people-phase6.test.cjs",
     "test:phase7a": "npm run build && npx esbuild tests/ai-tier-a-phase7a.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --external:electron --outfile=dist-electron/ai-tier-a-phase7a.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/ai-tier-a-phase7a.test.cjs",
+    "test:phase7b": "npm run build && npx esbuild tests/ai-tier-bc-phase7b.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --external:electron --outfile=dist-electron/ai-tier-bc-phase7b.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/ai-tier-bc-phase7b.test.cjs",
     "smoke": "GPHOTOS_SMOKE_TEST=1 ./node_modules/.bin/electron ."
   },
   "dependencies": {

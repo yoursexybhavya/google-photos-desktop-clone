@@ -1,5 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AlbumSortMode, DesktopApi, MapBounds, TimelineFilter } from '../shared/platform-bridge';
+import type {
+  AlbumSortMode,
+  DesktopApi,
+  MapBounds,
+  TierBProviderId,
+  TierCProviderId,
+  TimelineFilter,
+} from '../shared/platform-bridge';
 
 const api: DesktopApi = {
   pingHelper: () => ipcRenderer.invoke('app:ping-helper'),
@@ -53,6 +60,18 @@ const api: DesktopApi = {
   scanFaces: (includePets = false) => ipcRenderer.invoke('people:scan-unprocessed', includePets),
   runTierAIndexing: () => ipcRenderer.invoke('ai:index-tier-a'),
   searchMedia: (query: string) => ipcRenderer.invoke('ai:search', query),
+  probeAiProviders: () => ipcRenderer.invoke('ai:probe-providers'),
+  setPaidApiKey: (provider: TierCProviderId, apiKey: string) => ipcRenderer.invoke('ai:set-api-key', provider, apiKey),
+  deletePaidApiKey: (provider: TierCProviderId) => ipcRenderer.invoke('ai:delete-api-key', provider),
+  estimateAiCost: (provider: TierBProviderId | TierCProviderId, limit = 60) =>
+    ipcRenderer.invoke('ai:estimate-cost', provider, limit),
+  runTierBEnrichment: (provider: TierBProviderId, limit = 30, model?: string) =>
+    ipcRenderer.invoke('ai:run-tier-b', provider, limit, model),
+  runTierCEnrichment: (provider: TierCProviderId, confirmed: boolean, limit = 30, model?: string) =>
+    ipcRenderer.invoke('ai:run-tier-c', provider, confirmed, limit, model),
+  getExploreSummary: () => ipcRenderer.invoke('ai:get-explore-summary'),
+  askPhotos: (question: string, preferredProvider = 'auto') =>
+    ipcRenderer.invoke('ai:ask-photos', question, preferredProvider),
   runDedupeScan: () => ipcRenderer.invoke('dupes:run-scan'),
   listDuplicateGroups: () => ipcRenderer.invoke('dupes:list-groups'),
   keepDuplicatePick: (stackId: string, keeperId: string) => ipcRenderer.invoke('dupes:keep-pick', stackId, keeperId),

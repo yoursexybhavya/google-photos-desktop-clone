@@ -2,6 +2,7 @@ import Foundation
 import Vision
 import CoreML
 import CoreGraphics
+import CoreText
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -150,13 +151,98 @@ enum VisionAiEngine {
         guard let a = renderGray256(path: pathA), let b = renderGray256(path: pathB) else {
             return true
         }
-        var diffCount = 0
-        for i in 0..<(256 * 256) {
-            if abs(Int(a[i]) - Int(b[i])) > 40 {
-                diffCount += 1
+        let diffCount = {
+            var count = 0
+            for i in 0..<(256 * 256) {
+                if abs(Int(a[i]) - Int(b[i])) > 40 {
+                    count += 1
+                }
             }
-        }
+            return count
+        }()
         return Double(diffCount) / Double(256 * 256) > 0.004
+    }
+
+    /// Composes a 6x5 (1380x1150) numbered JPEG contact sheet matching claude-photo-sorter tiles.
+    static func composeContactSheet(tiles: [(index: Int, path: String)], outPath: String) -> [String: Any]? {
+        let cols = 6
+        let rows = 5
+        let cellSize = 230
+        let width = cols * cellSize
+        let height = rows * cellSize
+
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ) else {
+            return nil
+        }
+
+        ctx.setFillColor(CGColor(red: 0.09, green: 0.10, blue: 0.12, alpha: 1.0))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.interpolationQuality = .medium
+
+        let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 16, nil)
+        let pad = 6
+        let inner = cellSize - pad * 2
+        var rendered = 0
+
+        for (slot, tile) in tiles.prefix(cols * rows).enumerated() {
+            let col = slot % cols
+            let row = slot / cols
+            let cellX = col * cellSize
+            // CoreGraphics origin is bottom-left; top row sits at highest y
+            let cellY = height - (row + 1) * cellSize
+            let targetRect = CGRect(x: cellX + pad, y: cellY + pad, width: inner, height: inner)
+
+            if let img = loadUprightCGImage(path: tile.path, maxEdge: inner * 2, sniffedMime: nil) {
+                let iw = CGFloat(img.width)
+                let ih = CGFloat(img.height)
+                let scale = min(targetRect.width / iw, targetRect.height / ih)
+                let dw = iw * scale
+                let dh = ih * scale
+                let dx = targetRect.minX + (targetRect.width - dw) * 0.5
+                let dy = targetRect.minY + (targetRect.height - dh) * 0.5
+                ctx.draw(img, in: CGRect(x: dx, y: dy, width: dw, height: dh))
+                rendered += 1
+            } else {
+                ctx.setFillColor(CGColor(red: 0.22, green: 0.24, blue: 0.28, alpha: 1.0))
+                ctx.fill(targetRect)
+            }
+
+            // Crisp dark badge with tile index at top-left of cell
+            let badgeRect = CGRect(x: cellX + 8, y: cellY + cellSize - 32, width: 34, height: 22)
+            ctx.setFillColor(CGColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.78))
+            ctx.fill(badgeRect)
+
+            let attr = CFAttributedStringCreate(
+                kCFAllocatorDefault,
+                "\(tile.index)" as CFString,
+                [
+                    kCTFontAttributeName: font,
+                    kCTForegroundColorAttributeName: CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                ] as CFDictionary
+            )!
+            let line = CTLineCreateWithAttributedString(attr)
+            ctx.textMatrix = .identity
+            ctx.textPosition = CGPoint(x: badgeRect.minX + 6, y: badgeRect.minY + 5)
+            CTLineDraw(line, ctx)
+        }
+
+        guard let outImage = ctx.makeImage() else { return nil }
+        let outUrl = URL(fileURLWithPath: outPath)
+        try? FileManager.default.createDirectory(at: outUrl.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard let dest = CGImageDestinationCreateWithURL(outUrl as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        CGImageDestinationAddImage(dest, outImage, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return ["outPath": outPath, "width": width, "height": height, "tileCount": rendered]
     }
 
     private static func renderGray256(path: String) -> [UInt8]? {

@@ -7,6 +7,7 @@ import { DrivesView } from './features/drives/DrivesView';
 import { PlacesMapView } from './features/places/PlacesMapView';
 import { PeopleGridView } from './features/people/PeopleGridView';
 import { SearchView } from './features/search/SearchView';
+import { ExploreView } from './features/explore/ExploreView';
 import { TimelineView } from './features/timeline/TimelineView';
 
 declare global {
@@ -153,6 +154,13 @@ export function App(): React.ReactElement {
 
           {section === 'photos' ? (
             <TimelineView filter="library" onGoToDrives={() => setSection('drives')} />
+          ) : section === 'explore' ? (
+            <ExploreView
+              onSearchQuery={(q) => {
+                setSearchQuery(q);
+                setSection('search');
+              }}
+            />
           ) : section === 'search' ? (
             <SearchView query={searchQuery} />
           ) : section === 'places' ? (

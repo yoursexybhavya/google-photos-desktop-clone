@@ -177,6 +177,21 @@ private func handleLine(_ line: String) {
             return
         }
         writeJsonLine(["id": id, "result": ["differ": VisionAiEngine.pixelsDiffer(pathA: pathA, pathB: pathB)]])
+    case "compose_contact_sheet":
+        guard let outPath = params["outPath"] as? String,
+              let rawTiles = params["tiles"] as? [[String: Any]] else {
+            writeJsonLine(["id": id, "error": ["code": "invalid_params", "message": "Missing outPath or tiles"]])
+            return
+        }
+        let tiles: [(index: Int, path: String)] = rawTiles.compactMap { entry in
+            guard let idx = entry["index"] as? Int, let path = entry["path"] as? String else { return nil }
+            return (idx, path)
+        }
+        guard let res = VisionAiEngine.composeContactSheet(tiles: tiles, outPath: outPath) else {
+            writeJsonLine(["id": id, "error": ["code": "internal_error", "message": "Failed to compose contact sheet"]])
+            return
+        }
+        writeJsonLine(["id": id, "result": res])
     default:
         if unimplementedMethods.contains(method) {
             writeJsonLine([

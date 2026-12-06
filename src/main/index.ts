@@ -13,6 +13,7 @@ import { registerAlbumsIpc } from './ipc/albums-ipc';
 import { registerPlacesIpc } from './ipc/places-ipc';
 import { registerPeopleIpc } from './ipc/people-ipc';
 import { registerSearchAndDedupeIpc } from './ipc/search-ipc';
+import { registerAiOrgIpc } from './ipc/ai-org-ipc';
 import {
   AppStatusSnapshot,
   DetectFacesRequest,
@@ -148,6 +149,16 @@ export class StdioMacPlatformBridge implements PlatformBridge {
     return res.differ;
   }
 
+  composeContactSheet(
+    tiles: import('../shared/platform-bridge').ContactSheetTileInput[],
+    outPath: string
+  ): Promise<import('../shared/platform-bridge').ContactSheetComposeResult> {
+    return this.call<import('../shared/platform-bridge').ContactSheetComposeResult>('compose_contact_sheet', {
+      tiles,
+      outPath,
+    });
+  }
+
   async dispose(): Promise<void> {
     this.volumeListeners.clear();
     if (!this.proc.killed) {
@@ -234,6 +245,7 @@ if (app && typeof app.whenReady === 'function') {
     registerAlbumsIpc(dbs.libraryDb, mediaServer);
     registerPeopleIpc(dbs.libraryDb, bridge, mediaServer, thumbCache, dbs.appSupportDir);
     registerSearchAndDedupeIpc(dbs.libraryDb, dbs.vectorsDb, bridge, mediaServer, thumbCache, dbs.appSupportDir);
+    registerAiOrgIpc(dbs.libraryDb, dbs.vectorsDb, bridge, mediaServer, thumbCache, dbs.appSupportDir);
 
     const win = createWindow(isSmokeTest || isPhase3E2e || isPhase4E2e || isPhase5E2e);
     if (isSmokeTest) {
