@@ -66,7 +66,11 @@ function notifyRenderer(): void {
   }
 }
 
-export function registerDrivesIpc(db: Database.Database, bridge: PlatformBridge): void {
+export function registerDrivesIpc(
+  db: Database.Database,
+  bridge: PlatformBridge,
+  onPostScan?: (rootId: string) => void
+): void {
   let scanQueue = Promise.resolve();
   const enqueueScan = <T>(fn: () => Promise<T>): Promise<T> => {
     const next = scanQueue.then(fn, fn);
@@ -94,6 +98,7 @@ export function registerDrivesIpc(db: Database.Database, bridge: PlatformBridge)
       const summary = await scanWatchRoot(db, bridge, reg.rootId);
       runPairingPass(db, reg.rootId);
       refreshBaselineSmartFlags(db, reg.rootId);
+      onPostScan?.(reg.rootId);
       notifyRenderer();
       return summary;
     });
@@ -104,6 +109,7 @@ export function registerDrivesIpc(db: Database.Database, bridge: PlatformBridge)
       const summary = await scanWatchRoot(db, bridge, rootId);
       runPairingPass(db, rootId);
       refreshBaselineSmartFlags(db, rootId);
+      onPostScan?.(rootId);
       notifyRenderer();
       return summary;
     });
@@ -135,6 +141,8 @@ export function registerDrivesIpc(db: Database.Database, bridge: PlatformBridge)
         for (const root of matchingRoots) {
           await scanWatchRoot(db, bridge, root.root_id, { volumeEvent: event });
           runPairingPass(db, root.root_id);
+          refreshBaselineSmartFlags(db, root.root_id);
+          onPostScan?.(root.root_id);
         }
         notifyRenderer();
       });

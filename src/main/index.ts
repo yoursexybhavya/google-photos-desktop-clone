@@ -10,6 +10,7 @@ import { LocalMediaServer } from './media-server';
 import { registerDrivesIpc } from './ipc/drives-ipc';
 import { registerTimelineIpc } from './ipc/timeline-ipc';
 import { registerAlbumsIpc } from './ipc/albums-ipc';
+import { registerPlacesIpc } from './ipc/places-ipc';
 import {
   AppStatusSnapshot,
   ExtractedFileMetadata,
@@ -137,6 +138,7 @@ export class StdioMacPlatformBridge implements PlatformBridge {
 let dbs: AppDatabases | null = null;
 let bridge: PlatformBridge | null = null;
 let mediaServer: LocalMediaServer | null = null;
+let closePlacesGazetteer: (() => void) | null = null;
 
 function createWindow(isSmokeTest: boolean): BrowserWindow {
   const win = new BrowserWindow({
@@ -196,17 +198,20 @@ if (app && typeof app.whenReady === 'function') {
     const isSmokeTest = process.env.GPHOTOS_SMOKE_TEST === '1';
     const isPhase3E2e = process.env.GPHOTOS_E2E_PHASE3 === '1';
     const isPhase4E2e = process.env.GPHOTOS_E2E_PHASE4 === '1';
+    const isPhase5E2e = process.env.GPHOTOS_E2E_PHASE5 === '1';
     dbs = openDatabases();
     bridge = new StdioMacPlatformBridge(resolveHelperBinary());
     const thumbCache = new ThumbCacheManager(dbs.libraryDb, bridge, dbs.appSupportDir);
     mediaServer = new LocalMediaServer(dbs.libraryDb, thumbCache, bridge, dbs.appSupportDir);
     await mediaServer.start();
+    const placesHooks = registerPlacesIpc(dbs.libraryDb, mediaServer, dbs.appSupportDir);
+    closePlacesGazetteer = placesHooks.closeGazetteer;
     registerAppIpc(dbs, bridge, mediaServer);
-    registerDrivesIpc(dbs.libraryDb, bridge);
+    registerDrivesIpc(dbs.libraryDb, bridge, placesHooks.refreshPlaces);
     registerTimelineIpc(dbs.libraryDb, mediaServer);
     registerAlbumsIpc(dbs.libraryDb, mediaServer);
 
-    const win = createWindow(isSmokeTest || isPhase3E2e || isPhase4E2e);
+    const win = createWindow(isSmokeTest || isPhase3E2e || isPhase4E2e || isPhase5E2e);
     if (isSmokeTest) {
       win.webContents.once('did-finish-load', async () => {
         try {
@@ -367,17 +372,58 @@ if (app && typeof app.whenReady === 'function') {
           app.exit(1);
         }
       });
+    } else if (isPhase5E2e) {
+      win.webContents.once('did-finish-load', async () => {
+        try {
+          const e2eResult = await win.webContents.executeJavaScript(`(async () => {
+            const waitFor = async (fn, label = 'selector', timeoutMs = 8000) => {
+              const start = Date.now();
+              while (Date.now() - start < timeoutMs) {
+                const v = fn();
+                if (v) return v;
+                await new Promise(r => setTimeout(r, 50));
+              }
+              throw new Error('Timeout waiting for: ' + label);
+            };
+            document.querySelector('[data-testid="nav-places"]').click();
+            await waitFor(() => document.querySelector('[data-testid="places-view"]'), 'places-view');
+            const canvas = await waitFor(() => {
+              const c = document.querySelector('[data-testid="places-map-container"] canvas');
+              return c && c.width > 0 && c.height > 0 ? c : null;
+            }, 'maplibre canvas');
+            const markers = await waitFor(() => {
+              const m = document.querySelectorAll('[data-testid="map-cluster-marker"]');
+              return m.length > 0 ? m : null;
+            }, 'map-cluster-markers');
+            const beforeStrip = document.querySelectorAll('[data-testid="places-viewport-strip"] img').length;
+            const toggle = document.querySelector('[data-testid="estimated-locations-toggle"]');
+            toggle.click();
+            await waitFor(() => document.querySelector('[data-testid="estimated-badge"]'), 'estimated-badge');
+            const afterStrip = document.querySelectorAll('[data-testid="places-viewport-strip"] img').length;
+            document.querySelector('[data-testid="places-directory-tab"]').click();
+            const dir = await waitFor(() => document.querySelector('[data-testid="places-directory"]'), 'places-directory');
+            const hasJodhpur = Boolean(dir.textContent && dir.textContent.includes('Jodhpur'));
+            return { canvasW: canvas.width, canvasH: canvas.height, markerCount: markers.length, beforeStrip, afterStrip, hasJodhpur };
+          })()`);
+          console.log(JSON.stringify({ phase5E2e: 'PASS', e2eResult }));
+          app.exit(0);
+        } catch (err) {
+          console.error(err);
+          app.exit(1);
+        }
+      });
     }
   });
 
   app.on('will-quit', () => {
+    closePlacesGazetteer?.();
     void mediaServer?.stop();
     void bridge?.dispose();
     dbs?.close();
   });
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin' || process.env.GPHOTOS_SMOKE_TEST === '1' || process.env.GPHOTOS_E2E_PHASE3 === '1' || process.env.GPHOTOS_E2E_PHASE4 === '1') {
+    if (process.platform !== 'darwin' || process.env.GPHOTOS_SMOKE_TEST === '1' || process.env.GPHOTOS_E2E_PHASE3 === '1' || process.env.GPHOTOS_E2E_PHASE4 === '1' || process.env.GPHOTOS_E2E_PHASE5 === '1') {
       app.quit();
     }
   });

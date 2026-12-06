@@ -58,6 +58,10 @@ export class LocalMediaServer {
     return `http://127.0.0.1:${this.port}/media/${encodeURIComponent(mediaId)}?tier=${tier}&token=${this.token}`;
   }
 
+  getAssetUrl(relAssetPath: string): string {
+    return `http://127.0.0.1:${this.port}/assets/${relAssetPath}?token=${this.token}`;
+  }
+
   private verifyToken(provided: string | null): boolean {
     if (!provided) return false;
     const a = Buffer.from(provided);
@@ -66,6 +70,17 @@ export class LocalMediaServer {
   }
 
   private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'Range, X-Media-Token');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length, Accept-Ranges');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
     try {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1');
       const headerToken = typeof req.headers['x-media-token'] === 'string' ? req.headers['x-media-token'] : null;
@@ -74,6 +89,24 @@ export class LocalMediaServer {
       if (!this.verifyToken(queryToken ?? headerToken)) {
         res.writeHead(401, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'unauthorized' }));
+        return;
+      }
+
+      if (url.pathname.startsWith('/assets/')) {
+        const rawRel = decodeURIComponent(url.pathname.slice('/assets/'.length));
+        const assetsRoot = path.resolve(this.appSupportDir, 'assets');
+        const resolved = path.resolve(assetsRoot, rawRel);
+        if (!resolved.startsWith(assetsRoot + path.sep) || !fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'asset_not_found' }));
+          return;
+        }
+        const mime = resolved.endsWith('.pmtiles')
+          ? 'application/octet-stream'
+          : resolved.endsWith('.pbf')
+            ? 'application/x-protobuf'
+            : 'application/json';
+        this.streamFile(req, res, resolved, mime, 'public, max-age=86400');
         return;
       }
 

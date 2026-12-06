@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { AlbumSortMode, DesktopApi, TimelineFilter } from '../shared/platform-bridge';
+import type { AlbumSortMode, DesktopApi, MapBounds, TimelineFilter } from '../shared/platform-bridge';
 
 const api: DesktopApi = {
   pingHelper: () => ipcRenderer.invoke('app:ping-helper'),
@@ -30,6 +30,15 @@ const api: DesktopApi = {
   pickExportDestination: () => ipcRenderer.invoke('export:pick-destination'),
   exportAlbum: (albumId: string, destDir: string) => ipcRenderer.invoke('export:album', albumId, destDir),
   exportMedia: (mediaIds: string[], destDir: string) => ipcRenderer.invoke('export:media', mediaIds, destDir),
+  getMapConfig: () => ipcRenderer.invoke('places:get-map-config'),
+  getPlaceClusters: (bounds: MapBounds, zoom: number, includeEstimated: boolean) =>
+    ipcRenderer.invoke('places:get-clusters', bounds, zoom, includeEstimated),
+  getViewportPlacesItems: (bounds: MapBounds, includeEstimated: boolean, limit = 200, offset = 0) =>
+    ipcRenderer.invoke('places:get-viewport-items', bounds, includeEstimated, limit, offset),
+  getPlacesDirectory: (includeEstimated: boolean) => ipcRenderer.invoke('places:get-directory', includeEstimated),
+  getCityItems: (country: string, city: string, includeEstimated: boolean) =>
+    ipcRenderer.invoke('places:get-city-items', country, city, includeEstimated),
+  runEstimatedLocations: () => ipcRenderer.invoke('places:run-estimated'),
   listDrives: () => ipcRenderer.invoke('drives:list'),
   pickFolder: () => ipcRenderer.invoke('drives:pick-folder'),
   addWatchRoot: (folderPath: string) => ipcRenderer.invoke('drives:add-watch-root', folderPath),

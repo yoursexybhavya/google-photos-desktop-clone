@@ -16,10 +16,13 @@
     "test:phase2": "npm run build:main && npx esbuild tests/media-phase2.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --external:electron --outfile=dist-electron/media-phase2.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/media-phase2.test.cjs",
     "test:phase3": "npm run build && npx esbuild tests/timeline-phase3.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --external:electron --outfile=dist-electron/timeline-phase3.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/timeline-phase3.test.cjs",
     "test:phase4": "npm run build && npx esbuild tests/albums-phase4.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --external:electron --outfile=dist-electron/albums-phase4.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/albums-phase4.test.cjs",
+    "test:phase5": "npm run build && npx esbuild tests/places-phase5.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --external:electron --outfile=dist-electron/places-phase5.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/places-phase5.test.cjs",
     "smoke": "GPHOTOS_SMOKE_TEST=1 ./node_modules/.bin/electron ."
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0",
+    "maplibre-gl": "^6.21.0",
+    "pmtiles": "^4.5.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "sqlite-vec": "^0.1.9"

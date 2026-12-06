@@ -241,6 +241,43 @@ export interface ExportResult {
   exportedPaths: string[];
 }
 
+export interface MapBounds {
+  minLat: number;
+  maxLat: number;
+  minLon: number;
+  maxLon: number;
+}
+
+export interface PlaceCluster {
+  cellId: string;
+  lat: number;
+  lon: number;
+  count: number;
+  coverMediaId: string;
+  coverThumbUrl: string;
+  hasEstimated: boolean;
+}
+
+export interface PlaceDirectoryEntry {
+  country: string;
+  region: string;
+  city: string;
+  count: number;
+  coverThumbUrl: string;
+}
+
+export interface MapConfig {
+  hasOfflineAssets: boolean;
+  pmtilesUrl: string | null;
+  glyphsUrl: string | null;
+}
+
+export interface PlacesTimelineItem extends TimelineItemDescriptor {
+  lat: number | null;
+  lon: number | null;
+  geoSource: string | null;
+}
+
 export interface TimelineBucket {
   bucketKey: string; // 'YYYY-MM' or 'undated'
   label: string;
@@ -340,6 +377,12 @@ export interface DesktopApi {
   pickExportDestination(): Promise<string | null>;
   exportAlbum(albumId: string, destDir: string): Promise<ExportResult>;
   exportMedia(mediaIds: string[], destDir: string): Promise<ExportResult>;
+  getMapConfig(): Promise<MapConfig>;
+  getPlaceClusters(bounds: MapBounds, zoom: number, includeEstimated: boolean): Promise<PlaceCluster[]>;
+  getViewportPlacesItems(bounds: MapBounds, includeEstimated: boolean, limit?: number, offset?: number): Promise<PlacesTimelineItem[]>;
+  getPlacesDirectory(includeEstimated: boolean): Promise<PlaceDirectoryEntry[]>;
+  getCityItems(country: string, city: string, includeEstimated: boolean): Promise<PlacesTimelineItem[]>;
+  runEstimatedLocations(): Promise<{ temporalCount: number; folderCount: number }>;
   listDrives(): Promise<DrivesSnapshot>;
   pickFolder(): Promise<string | null>;
   addWatchRoot(folderPath: string): Promise<ScanSummary>;
