@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { PlaceDirectoryEntry, PlacesTimelineItem } from '../../../shared/platform-bridge';
 import { LightboxModal } from '../lightbox/LightboxModal';
+import { Icon } from '../../icons';
 
 interface PlacesDirectoryViewProps {
   includeEstimated: boolean;
@@ -29,53 +30,28 @@ export function PlacesDirectoryView({ includeEstimated }: PlacesDirectoryViewPro
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <button
             type="button"
+            className="back-link"
             onClick={() => setSelectedCity(null)}
-            style={{
-              padding: '6px 10px',
-              borderRadius: 8,
-              border: '1px solid var(--border)',
-              background: 'var(--surface)',
-              color: 'var(--ink)',
-              cursor: 'pointer',
-              fontSize: 12,
-            }}
           >
-            ← All Places
+            <Icon name="chevronLeft" size={15} />
+            All Places
           </button>
           <strong style={{ fontSize: 16 }}>
             {selectedCity.city}, {selectedCity.country}
           </strong>
-          <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>{cityItems.length} items</span>
+          <span className="muted tnum" style={{ fontSize: 12 }}>{cityItems.length} items</span>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: 8 }}>
+        <div className="city-tiles">
           {cityItems.map((item) => (
             <div
               key={item.id}
               onClick={() => setLightboxId(item.id)}
-              style={{
-                position: 'relative',
-                aspectRatio: '1 / 1',
-                borderRadius: 6,
-                overflow: 'hidden',
-                background: 'var(--surface)',
-                cursor: 'pointer',
-              }}
+              className="city-tile"
             >
-              <img src={item.thumbUrl} alt="" loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+              <img src={item.thumbUrl} alt="" loading="lazy" />
               {item.geoSource?.startsWith('estimated_') && (
-                <span
-                  style={{
-                    position: 'absolute',
-                    bottom: 6,
-                    left: 6,
-                    padding: '2px 6px',
-                    borderRadius: 99,
-                    background: 'rgba(12,12,15,0.82)',
-                    color: '#fbbf24',
-                    fontSize: 10,
-                  }}
-                >
+                <span data-testid="estimated-badge" className="city-est">
                   Estimated
                 </span>
               )}
@@ -107,41 +83,32 @@ export function PlacesDirectoryView({ includeEstimated }: PlacesDirectoryViewPro
 
   if (entries.length === 0) {
     return (
-      <div style={{ padding: 20, borderRadius: 12, border: '1px solid var(--border)', background: 'var(--surface)', fontSize: 13, color: 'var(--ink-3)' }}>
+      <div className="empty-state">
         No geotagged places indexed yet.
       </div>
     );
   }
 
   return (
-    <div data-testid="places-directory" style={{ display: 'flex', flexDirection: 'column', gap: 18, overflowY: 'auto' }}>
+    <div data-testid="places-directory" className="places-dir">
       {Array.from(byCountry.entries()).map(([country, cities]) => (
-        <section key={country} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <h3 style={{ margin: 0, fontSize: 15 }}>{country}</h3>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 12 }}>
+        <section key={country} className="country-block">
+          <h3>{country}</h3>
+          <div className="city-grid">
             {cities.map((c) => (
               <button
                 key={`${c.country}-${c.region}-${c.city}`}
                 type="button"
                 data-testid={`place-city-${c.city}`}
                 onClick={() => setSelectedCity({ country: c.country, city: c.city })}
-                style={{
-                  padding: 0,
-                  border: '1px solid var(--border)',
-                  borderRadius: 10,
-                  overflow: 'hidden',
-                  background: 'var(--surface)',
-                  color: 'var(--ink)',
-                  textAlign: 'left',
-                  cursor: 'pointer',
-                }}
+                className="city-card"
               >
-                <div style={{ width: '100%', aspectRatio: '4 / 3', background: 'var(--hover)' }}>
-                  <img src={c.coverThumbUrl} alt={c.city} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                <div className="city-cover">
+                  <img src={c.coverThumbUrl} alt={c.city} />
                 </div>
-                <div style={{ padding: '8px 10px' }}>
-                  <div style={{ fontWeight: 600, fontSize: 13 }}>{c.city}</div>
-                  <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>
+                <div className="city-meta">
+                  <div className="cm-city truncate">{c.city}</div>
+                  <div className="cm-sub">
                     {c.region ? `${c.region} · ` : ''}{c.count} items
                   </div>
                 </div>

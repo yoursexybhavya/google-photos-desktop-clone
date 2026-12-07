@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { PersonClusterRecord } from '../../../shared/platform-bridge';
 import { PersonDetailView } from './PersonDetailView';
+import { Icon } from '../../icons';
 
 export function PeopleGridView(): React.ReactElement {
   const [clusters, setClusters] = useState<PersonClusterRecord[]>([]);
@@ -41,8 +42,8 @@ export function PeopleGridView(): React.ReactElement {
 
   return (
     <div data-testid="people-grid-view" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
+      <div className="tab-row">
+        <label className="provider-row" style={{ cursor: 'pointer', width: 'auto' }}>
           <input type="checkbox" checked={showPets} onChange={(e) => setShowPets(e.target.checked)} />
           <span>Show pets with people</span>
         </label>
@@ -50,56 +51,35 @@ export function PeopleGridView(): React.ReactElement {
           type="button"
           disabled={scanning}
           onClick={() => void handleScan()}
-          style={{
-            padding: '8px 14px',
-            borderRadius: 8,
-            border: '1px solid var(--border)',
-            background: 'var(--accent-tint)',
-            color: 'var(--ink)',
-            fontWeight: 600,
-            fontSize: 13,
-            cursor: scanning ? 'wait' : 'pointer',
-          }}
+          className="btn btn-accent-ghost"
+          style={{ marginLeft: 'auto' }}
         >
-          {scanning ? 'Detecting faces on-device...' : 'Scan Faces (On-Device, No API Key)'}
+          <Icon name={scanning ? 'scan' : 'pet'} size={15} />
+          {scanning ? 'Detecting faces on-device…' : 'Scan Faces (On-Device, No API Key)'}
         </button>
       </div>
 
-      {statusMsg && (
-        <div style={{ padding: 10, borderRadius: 8, background: 'var(--surface)', border: '1px solid var(--border)', fontSize: 12 }}>
-          {statusMsg}
-        </div>
-      )}
+      {statusMsg && <div className="note">{statusMsg}</div>}
 
       {clusters.length === 0 ? (
-        <div style={{ padding: 22, borderRadius: 12, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--ink-3)', fontSize: 13, maxWidth: 540 }}>
-          No face groups detected yet. Click &ldquo;Scan Faces&rdquo; to cluster people locally via Apple Vision + ArcFace.
+        <div className="empty-state">
+          No face groups detected yet. Click <strong>“Scan Faces”</strong> to cluster people locally via Apple Vision + ArcFace.
         </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: 16 }}>
+        <div className="people-grid stagger">
           {clusters.map((c) => (
             <button
               key={c.clusterId}
               type="button"
               data-testid={`person-card-${c.clusterId}`}
               onClick={() => setSelectedId(c.clusterId)}
-              style={{
-                padding: 10,
-                borderRadius: 12,
-                border: '1px solid var(--border)',
-                background: 'var(--surface)',
-                color: 'var(--ink)',
-                cursor: 'pointer',
-                textAlign: 'center',
-              }}
+              className="person-card"
             >
-              <div style={{ width: 96, height: 96, borderRadius: '50%', overflow: 'hidden', background: 'var(--hover)', margin: '0 auto 8px' }}>
-                {c.coverFaceUrl && <img src={c.coverFaceUrl} alt={c.name ?? ''} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />}
+              <div className="face-avatar">
+                {c.coverFaceUrl && <img src={c.coverFaceUrl} alt={c.name ?? ''} />}
               </div>
-              <div style={{ fontWeight: 600, fontSize: 13, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {c.name || (c.entityType === 'pet' ? 'Pet' : 'Add name')}
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>{c.faceCount} faces</div>
+              <div className="pc-name truncate">{c.name || (c.entityType === 'pet' ? 'Pet' : 'Add name')}</div>
+              <div className="pc-sub tnum">{c.faceCount} faces</div>
             </button>
           ))}
         </div>

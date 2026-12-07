@@ -9,6 +9,7 @@ import {
 } from './justified-layout';
 import { LightboxModal } from '../lightbox/LightboxModal';
 import { AddToAlbumModal } from '../albums/AddToAlbumModal';
+import { Icon } from '../../icons';
 
 interface TimelineViewProps {
   filter?: TimelineFilter;
@@ -207,35 +208,14 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
 
   if (buckets.length === 0) {
     return (
-      <div
-        style={{
-          padding: 28,
-          borderRadius: 12,
-          border: '1px solid var(--border)',
-          background: 'var(--surface)',
-          maxWidth: 560,
-          fontSize: 13,
-          lineHeight: 1.6,
-        }}
-      >
-        <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 6 }}>No photos in this view yet</div>
-        <div style={{ color: 'var(--ink-3)', marginBottom: 14 }}>
+      <div className="empty-state">
+        <div className="es-title">No photos in this view yet</div>
+        <div style={{ marginBottom: 14 }}>
           Add a photo folder or external drive in the Drives tab to index your collection in-place.
         </div>
         {onGoToDrives && (
-          <button
-            type="button"
-            onClick={onGoToDrives}
-            style={{
-              padding: '8px 14px',
-              borderRadius: 8,
-              border: '1px solid var(--border)',
-              background: 'var(--accent-tint)',
-              color: 'var(--ink)',
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
-          >
+          <button type="button" className="btn btn-accent-ghost" onClick={onGoToDrives}>
+            <Icon name="usb" size={15} />
             Go to Drives
           </button>
         )}
@@ -243,63 +223,36 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
     );
   }
 
+  const totalItems = buckets.reduce((s, b) => s + b.count, 0);
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          paddingBottom: 12,
-          gap: 12,
-        }}
-      >
-        {selectedIds.size > 0 ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-            <strong>{selectedIds.size} selected</strong>
-            <button type="button" data-testid="batch-add-album-btn" onClick={() => setShowAddToAlbum(true)}>
-              + Add to Album
-            </button>
-            <button type="button" data-testid="batch-favorite-btn" onClick={() => void handleBatchAction('favorite')}>
-              Favorite
-            </button>
-            <button type="button" data-testid="batch-archive-btn" onClick={() => void handleBatchAction('archive')}>
-              {filter === 'archive' ? 'Unarchive' : 'Archive'}
-            </button>
-            <button type="button" data-testid="batch-trash-btn" onClick={() => void handleBatchAction('trash')}>
-              {filter === 'trash' ? 'Restore' : 'Trash'}
-            </button>
-            <button type="button" onClick={() => setSelectedIds(new Set())}>Clear</button>
+    <div className="timeline-root">
+      <div className="timeline-toolbar">
+        {selectedIds.size === 0 ? (
+          <div className="timeline-meta">
+            <b className="tnum">{totalItems.toLocaleString()}</b> items ·{' '}
+            <b className="tnum">{buckets.length}</b> months
           </div>
         ) : (
-          <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>
-            {buckets.reduce((s, b) => s + b.count, 0).toLocaleString()} items · {buckets.length} months
+          <div className="timeline-meta">
+            <b className="tnum">{selectedIds.size}</b> selected
           </div>
         )}
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <button
-            type="button"
-            title="Zoom out (-)"
-            onClick={() => setZoomIdx((z) => Math.max(0, z - 1))}
-            style={{ padding: '4px 10px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--ink)', cursor: 'pointer' }}
-          >
+        <div className="zoom-controls" role="group" aria-label="Zoom">
+          <button type="button" title="Zoom out (-)" onClick={() => setZoomIdx((z) => Math.max(0, z - 1))}>
             −
           </button>
           <button
             type="button"
             title="Cycle zoom (Z)"
             onClick={() => setZoomIdx((z) => (z + 1) % ZOOM_HEIGHTS.length)}
-            style={{ padding: '4px 10px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--ink)', fontSize: 12, cursor: 'pointer' }}
+            className="zoom-label"
           >
-            Zoom ({targetRowHeight}px)
+            <Icon name="layers" size={14} />
+            {targetRowHeight}px
           </button>
-          <button
-            type="button"
-            title="Zoom in (+)"
-            onClick={() => setZoomIdx((z) => Math.min(ZOOM_HEIGHTS.length - 1, z + 1))}
-            style={{ padding: '4px 10px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--ink)', cursor: 'pointer' }}
-          >
+          <button type="button" title="Zoom in (+)" onClick={() => setZoomIdx((z) => Math.min(ZOOM_HEIGHTS.length - 1, z + 1))}>
             +
           </button>
         </div>
@@ -310,37 +263,25 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
           ref={scrollRef}
           data-testid="timeline-scroll"
           onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-          style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: 12, position: 'relative' }}
+          className="timeline-scroll"
         >
-          <div style={{ height: totalHeight, position: 'relative', width: '100%' }}>
+          <div className="timeline-canvas" style={{ height: totalHeight, position: 'relative' }}>
             {visibleLayouts.map((entry) => (
               <div
                 key={entry.bucket.bucketKey}
                 data-bucket={entry.bucket.bucketKey}
-                style={{
-                  position: 'absolute',
-                  top: entry.top,
-                  left: 0,
-                  right: 0,
-                  height: entry.height,
-                }}
+                className="day-group"
+                style={{ top: entry.top, height: entry.height }}
               >
                 {entry.groups ? (
                   entry.groups.map((day, dIdx) => {
                     const dayTop = entry.groups!.slice(0, dIdx).reduce((sum, g) => sum + g.totalHeight, 0);
+                    const dayCount = day.rows.reduce((n, r) => n + r.boxes.length, 0);
                     return (
                       <div key={day.dayKey} style={{ position: 'absolute', top: dayTop, left: 0, right: 0 }}>
-                        <div
-                          style={{
-                            height: 38,
-                            display: 'flex',
-                            alignItems: 'center',
-                            fontSize: 13,
-                            fontWeight: 600,
-                            color: 'var(--ink)',
-                          }}
-                        >
-                          {day.label}
+                        <div className="day-header">
+                          <span>{day.label}</span>
+                          <span className="dh-count tnum">{dayCount} items</span>
                         </div>
                         <div style={{ position: 'relative' }}>
                           {day.rows.map((row, rIdx) => (
@@ -351,6 +292,7 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
                                   <div
                                     key={box.item.id}
                                     data-testid={`timeline-tile-${box.item.id}`}
+                                    className={`photo-tile${selected ? ' is-selected' : ''}${box.item.stackCount > 1 ? ' is-stacked' : ''}`}
                                     onClick={(e) => {
                                       if (e.metaKey || e.shiftKey || selectedIds.size > 0) {
                                         toggleSelect(box.item.id);
@@ -359,23 +301,16 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
                                       }
                                     }}
                                     style={{
-                                      position: 'absolute',
                                       left: box.x,
                                       top: box.y,
                                       width: box.width,
                                       height: box.height,
-                                      background: 'var(--surface)',
-                                      overflow: 'hidden',
-                                      borderRadius: selected ? 8 : 2,
-                                      outline: selected ? '3px solid #60a5fa' : 'none',
-                                      cursor: 'pointer',
                                     }}
                                   >
                                     <img
                                       src={box.item.thumbUrl}
                                       loading="lazy"
                                       alt=""
-                                      style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                                     />
 
                                     <button
@@ -386,69 +321,30 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
                                         e.stopPropagation();
                                         toggleSelect(box.item.id);
                                       }}
-                                      style={{
-                                        position: 'absolute',
-                                        top: 6,
-                                        left: 6,
-                                        width: 20,
-                                        height: 20,
-                                        borderRadius: 99,
-                                        border: '1.5px solid rgba(255,255,255,0.85)',
-                                        background: selected ? '#3b82f6' : 'rgba(0,0,0,0.35)',
-                                        color: '#fff',
-                                        fontSize: 11,
-                                        cursor: 'pointer',
-                                      }}
-                                    >
-                                      {selected ? '✓' : ''}
-                                    </button>
+                                      className={`tile-select${selected ? ' is-on' : ''}`}
+                                    />
 
-                                    <div
-                                      style={{
-                                        position: 'absolute',
-                                        top: 6,
-                                        right: 6,
-                                        display: 'flex',
-                                        gap: 4,
-                                        pointerEvents: 'none',
-                                      }}
-                                    >
+                                    <div className="tile-badges">
                                       {box.item.liveCompanionId && (
-                                        <span style={{ background: 'rgba(0,0,0,0.65)', color: '#fff', fontSize: 10, padding: '2px 5px', borderRadius: 4 }}>
-                                          LIVE
-                                        </span>
+                                        <span className="tile-badge live">LIVE</span>
                                       )}
                                       {box.item.stackCount > 1 && (
-                                        <span style={{ background: 'rgba(0,0,0,0.65)', color: '#fff', fontSize: 10, padding: '2px 5px', borderRadius: 4 }}>
-                                          ⧉ {box.item.stackCount}
-                                        </span>
+                                        <span className="tile-badge stack">⧉ {box.item.stackCount}</span>
                                       )}
                                       {box.item.mediaType === 'raw' && (
-                                        <span style={{ background: 'rgba(0,0,0,0.65)', color: '#fff', fontSize: 10, padding: '2px 5px', borderRadius: 4 }}>
-                                          RAW
-                                        </span>
+                                        <span className="tile-badge raw">RAW</span>
                                       )}
                                       {box.item.mediaType === 'video' && (
-                                        <span style={{ background: 'rgba(0,0,0,0.65)', color: '#fff', fontSize: 10, padding: '2px 5px', borderRadius: 4 }}>
+                                        <span className="tile-badge video">
+                                          <Icon name="play" size={9} className="play" />
                                           {formatDuration(box.item.durationMs)}
                                         </span>
                                       )}
                                     </div>
 
                                     {box.item.isOffline && (
-                                      <span
-                                        data-testid="tile-offline-badge"
-                                        style={{
-                                          position: 'absolute',
-                                          bottom: 6,
-                                          right: 6,
-                                          background: 'rgba(18, 18, 22, 0.85)',
-                                          color: '#f4a28c',
-                                          fontSize: 10,
-                                          padding: '2px 6px',
-                                          borderRadius: 99,
-                                        }}
-                                      >
+                                      <span data-testid="tile-offline-badge" className="offline-badge">
+                                        <Icon name="cloud" size={10} />
                                         Offline
                                       </span>
                                     )}
@@ -462,8 +358,8 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
                     );
                   })
                 ) : (
-                  <div style={{ paddingTop: 12, color: 'var(--ink-3)', fontSize: 13 }}>
-                    Loading {entry.bucket.label} ({entry.bucket.count} items)...
+                  <div className="muted" style={{ paddingTop: 12, fontSize: 13 }}>
+                    Loading {entry.bucket.label} ({entry.bucket.count} items)…
                   </div>
                 )}
               </div>
@@ -477,6 +373,33 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
           onJumpToBucket={handleJumpToBucket}
         />
       </div>
+
+      {selectedIds.size > 0 && (
+        <div className="selection-bar show">
+          <span className="sb-count tnum">{selectedIds.size} selected</span>
+          <button type="button" data-testid="batch-add-album-btn" onClick={() => setShowAddToAlbum(true)}>
+            <Icon name="plus" size={14} />
+            Add to Album
+          </button>
+          <span className="sb-sep" />
+          <button type="button" data-testid="batch-favorite-btn" onClick={() => void handleBatchAction('favorite')}>
+            <Icon name="heart" size={14} />
+            Favorite
+          </button>
+          <button type="button" data-testid="batch-archive-btn" onClick={() => void handleBatchAction('archive')}>
+            <Icon name="archive" size={14} />
+            {filter === 'archive' ? 'Unarchive' : 'Archive'}
+          </button>
+          <button type="button" className="danger" data-testid="batch-trash-btn" onClick={() => void handleBatchAction('trash')}>
+            <Icon name="trash" size={14} />
+            {filter === 'trash' ? 'Restore' : 'Trash'}
+          </button>
+          <span className="sb-sep" />
+          <button type="button" onClick={() => setSelectedIds(new Set())}>
+            Clear
+          </button>
+        </div>
+      )}
 
       {activeLightboxId && (
         <LightboxModal

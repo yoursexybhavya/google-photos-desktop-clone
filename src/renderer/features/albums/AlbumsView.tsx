@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { AlbumRecord } from '../../../shared/platform-bridge';
 import { AlbumDetailView } from './AlbumDetailView';
+import { Icon } from '../../icons';
 
 export function AlbumsView(): React.ReactElement {
   const [albums, setAlbums] = useState<AlbumRecord[]>([]);
@@ -38,87 +39,44 @@ export function AlbumsView(): React.ReactElement {
 
   return (
     <div data-testid="albums-view" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-      <form onSubmit={(e) => void handleCreate(e)} style={{ display: 'flex', gap: 8, maxWidth: 420 }}>
+      <form onSubmit={(e) => void handleCreate(e)} className="grid-cards" style={{ maxWidth: 560, gridTemplateColumns: '1fr auto' }}>
         <input
           type="text"
           value={newTitle}
           onChange={(e) => setNewTitle(e.target.value)}
-          placeholder="Create virtual album..."
-          style={{
-            flex: 1,
-            padding: '8px 12px',
-            borderRadius: 8,
-            border: '1px solid var(--border)',
-            background: 'var(--surface)',
-            color: 'var(--ink)',
-            fontSize: 13,
-          }}
+          placeholder="Create virtual album…"
+          className="input"
         />
         <button
           type="submit"
           disabled={!newTitle.trim()}
-          style={{
-            padding: '8px 14px',
-            borderRadius: 8,
-            border: 'none',
-            background: 'var(--accent)',
-            color: '#fff',
-            fontWeight: 600,
-            fontSize: 13,
-            cursor: 'pointer',
-          }}
+          className="btn btn-primary"
         >
-          + New Album
+          <Icon name="plus" size={15} />
+          New Album
         </button>
       </form>
 
       {albums.length === 0 ? (
-        <div
-          style={{
-            padding: 20,
-            borderRadius: 12,
-            border: '1px solid var(--border)',
-            background: 'var(--surface)',
-            color: 'var(--ink-3)',
-            fontSize: 13,
-            maxWidth: 520,
-          }}
-        >
+        <div className="empty-state">
           No virtual albums yet. Select photos in your Timeline or create one above—zero files are duplicated on disk.
         </div>
       ) : (
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))',
-            gap: 16,
-          }}
-        >
+        <div className="grid-cards stagger">
           {albums.map((a) => (
             <button
               key={a.albumId}
               type="button"
               data-testid={`album-card-${a.albumId}`}
               onClick={() => setActiveAlbumId(a.albumId)}
-              style={{
-                padding: 0,
-                border: '1px solid var(--border)',
-                borderRadius: 12,
-                background: 'var(--surface)',
-                color: 'var(--ink)',
-                textAlign: 'left',
-                overflow: 'hidden',
-                cursor: 'pointer',
-              }}
+              className="album-card"
             >
-              <div style={{ width: '100%', aspectRatio: '1 / 1', background: 'var(--hover)' }}>
-                {a.coverThumbUrl && (
-                  <img src={a.coverThumbUrl} alt={a.title} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                )}
+              <div className="album-cover">
+                {a.coverThumbUrl && <img src={a.coverThumbUrl} alt={a.title} />}
               </div>
-              <div style={{ padding: '10px 12px' }}>
-                <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 2 }}>{a.title}</div>
-                <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>{a.itemCount} items</div>
+              <div className="album-meta">
+                <div className="am-title truncate">{a.title}</div>
+                <div className="am-sub tnum">{a.itemCount} items</div>
               </div>
             </button>
           ))}

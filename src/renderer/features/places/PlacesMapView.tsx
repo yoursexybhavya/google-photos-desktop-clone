@@ -5,6 +5,7 @@ import { Protocol } from 'pmtiles';
 import type { MapBounds, MapConfig, PlaceCluster, PlacesTimelineItem } from '../../../shared/platform-bridge';
 import { LightboxModal } from '../lightbox/LightboxModal';
 import { PlacesDirectoryView } from './PlacesDirectoryView';
+import { Icon } from '../../icons';
 
 let pmtilesRegistered = false;
 function ensurePmtilesProtocol(): void {
@@ -161,7 +162,7 @@ export function PlacesMapView(): React.ReactElement {
       el.setAttribute('data-testid', 'map-cluster-marker');
       el.style.cssText =
         'width:44px;height:44px;border-radius:10px;border:2px solid #fff;overflow:hidden;position:relative;cursor:pointer;padding:0;box-shadow:0 3px 10px rgba(0,0,0,0.45);background:#1e293b;';
-      el.innerHTML = `<img src="${c.coverThumbUrl}" style="width:100%;height:100%;object-fit:cover;display:block;" /><span style="position:absolute;bottom:2px;right:2px;background:rgba(15,23,42,0.88);color:#fff;font-size:10px;font-weight:700;padding:1px 4px;border-radius:99px;">${c.count}</span>`;
+      el.innerHTML = `<img src=\"${c.coverThumbUrl}\" style=\"width:100%;height:100%;object-fit:cover;display:block;\" /><span style=\"position:absolute;bottom:2px;right:2px;background:rgba(15,23,42,0.88);color:#fff;font-size:10px;font-weight:700;padding:1px 4px;border-radius:99px;\">${c.count}</span>`;
       el.onclick = () => {
         if (c.count === 1) {
           setLightboxId(c.coverMediaId);
@@ -197,45 +198,29 @@ export function PlacesMapView(): React.ReactElement {
   };
 
   return (
-    <div data-testid="places-view" style={{ display: 'flex', flexDirection: 'column', gap: 12, height: '100%', minHeight: 0 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+    <div data-testid="places-view" className="places-view">
+      <div className="tab-row">
         <div style={{ display: 'flex', gap: 6 }}>
           <button
             type="button"
             onClick={() => setMode('map')}
-            style={{
-              padding: '6px 12px',
-              borderRadius: 8,
-              border: '1px solid var(--border)',
-              background: mode === 'map' ? 'var(--accent-tint)' : 'var(--surface)',
-              color: 'var(--ink)',
-              fontWeight: mode === 'map' ? 600 : 400,
-              cursor: 'pointer',
-              fontSize: 13,
-            }}
+            className={`pill${mode === 'map' ? ' is-active' : ''}`}
           >
+            <Icon name="map" size={15} />
             Interactive Map
           </button>
           <button
             type="button"
             data-testid="places-directory-tab"
             onClick={() => setMode('directory')}
-            style={{
-              padding: '6px 12px',
-              borderRadius: 8,
-              border: '1px solid var(--border)',
-              background: mode === 'directory' ? 'var(--accent-tint)' : 'var(--surface)',
-              color: 'var(--ink)',
-              fontWeight: mode === 'directory' ? 600 : 400,
-              cursor: 'pointer',
-              fontSize: 13,
-            }}
+            className={`pill${mode === 'directory' ? ' is-active' : ''}`}
           >
+            <Icon name="list" size={15} />
             Places Directory
           </button>
         </div>
 
-        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, cursor: 'pointer' }}>
+        <label className="provider-row" style={{ cursor: 'pointer', width: 'auto' }}>
           <input
             type="checkbox"
             data-testid="estimated-locations-toggle"
@@ -243,7 +228,7 @@ export function PlacesMapView(): React.ReactElement {
             disabled={estimating}
             onChange={(e) => void handleToggleEstimated(e.target.checked)}
           />
-          <span>{estimating ? 'Estimating...' : 'Include Estimated Locations'}</span>
+          <span>{estimating ? 'Estimating…' : 'Include Estimated Locations'}</span>
         </label>
       </div>
 
@@ -254,22 +239,15 @@ export function PlacesMapView(): React.ReactElement {
           <div
             ref={mapContainerRef}
             data-testid="places-map-container"
-            style={{ flex: 1, minHeight: 340, borderRadius: 12, overflow: 'hidden', border: '1px solid var(--border)' }}
+            className="map-shell"
           />
 
           <div
             data-testid="places-viewport-strip"
-            style={{
-              height: 112,
-              display: 'flex',
-              gap: 6,
-              overflowX: 'auto',
-              padding: '6px 0',
-              alignItems: 'center',
-            }}
+            className="viewport-strip"
           >
             {stripItems.length === 0 ? (
-              <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>
+              <div className="muted" style={{ fontSize: 12 }}>
                 No geotagged items in current map viewport. Pan/zoom out or enable Estimated Locations.
               </div>
             ) : (
@@ -277,32 +255,12 @@ export function PlacesMapView(): React.ReactElement {
                 <div
                   key={item.id}
                   onClick={() => setLightboxId(item.id)}
-                  style={{
-                    position: 'relative',
-                    height: 96,
-                    width: Math.max(64, Math.min(160, Math.round(96 * item.ar))),
-                    flexShrink: 0,
-                    borderRadius: 6,
-                    overflow: 'hidden',
-                    cursor: 'pointer',
-                    background: 'var(--surface)',
-                  }}
+                  className="strip-item"
+                  style={{ width: Math.max(64, Math.min(160, Math.round(96 * item.ar))) }}
                 >
-                  <img src={item.thumbUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                  <img src={item.thumbUrl} alt="" />
                   {item.geoSource?.startsWith('estimated_') && (
-                    <span
-                      data-testid="estimated-badge"
-                      style={{
-                        position: 'absolute',
-                        bottom: 4,
-                        left: 4,
-                        padding: '1px 5px',
-                        borderRadius: 99,
-                        background: 'rgba(12,12,15,0.85)',
-                        color: '#fbbf24',
-                        fontSize: 9,
-                      }}
-                    >
+                    <span data-testid="estimated-badge" className="strip-est">
                       Estimated
                     </span>
                   )}

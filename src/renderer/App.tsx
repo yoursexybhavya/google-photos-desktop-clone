@@ -1,6 +1,7 @@
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { AppStatusSnapshot, DesktopApi, NavSection } from '../shared/platform-bridge';
+import './styles.css';
 import { AlbumsView } from './features/albums/AlbumsView';
 import { UtilitiesView } from './features/albums/UtilitiesView';
 import { DrivesView } from './features/drives/DrivesView';
@@ -9,6 +10,7 @@ import { SearchView } from './features/search/SearchView';
 import { ExploreView } from './features/explore/ExploreView';
 import { TimelineView } from './features/timeline/TimelineView';
 import { DiagnosticsModal } from './components/DiagnosticsModal';
+import { Icon, type IconName } from './icons';
 
 const PlacesMapView = React.lazy(() =>
   import('./features/places/PlacesMapView').then((m) => ({ default: m.PlacesMapView }))
@@ -20,14 +22,22 @@ declare global {
   }
 }
 
-const NAV_ITEMS: Array<{ id: NavSection; label: string; hint: string }> = [
-  { id: 'photos', label: 'Photos', hint: 'Date-wise timeline grid & stacks' },
-  { id: 'explore', label: 'Explore', hint: 'Categories, documents & semantic discoveries' },
-  { id: 'places', label: 'Places', hint: 'Offline world map, heatmap & cities' },
-  { id: 'people', label: 'People', hint: 'On-device face & pet clustering' },
-  { id: 'albums', label: 'Albums', hint: 'Zero-copy virtual collections' },
-  { id: 'utilities', label: 'Utilities', hint: 'Duplicates, Screenshots, Archive & Trash' },
-  { id: 'drives', label: 'Drives', hint: 'External volumes & fast-reconnect status' },
+const NAV_ITEMS: Array<{ id: NavSection; label: string; hint: string; icon: IconName }> = [
+  { id: 'photos', label: 'Photos', hint: 'Date-wise timeline grid & stacks', icon: 'photos' },
+  { id: 'explore', label: 'Explore', hint: 'Categories, documents & semantic discoveries', icon: 'explore' },
+  { id: 'places', label: 'Places', hint: 'Offline world map, heatmap & cities', icon: 'places' },
+  { id: 'people', label: 'People', hint: 'On-device face & pet clustering', icon: 'people' },
+  { id: 'albums', label: 'Albums', hint: 'Zero-copy virtual collections', icon: 'albums' },
+  { id: 'utilities', label: 'Utilities', hint: 'Duplicates, Screenshots, Archive & Trash', icon: 'utilities' },
+  { id: 'drives', label: 'Drives', hint: 'External volumes & fast-reconnect status', icon: 'drives' },
+];
+
+const QUICK_FILTERS: Array<{ q: string; label: string; icon: IconName }> = [
+  { q: 'dog', label: 'Pets & animals', icon: 'people' },
+  { q: 'beach', label: 'Landscapes & nature', icon: 'places' },
+  { q: 'receipt', label: 'Receipts & documents', icon: 'utilities' },
+  { q: 'food', label: 'Food & dining', icon: 'explore' },
+  { q: 'screenshot', label: 'Screenshots', icon: 'albums' },
 ];
 
 export function App(): React.ReactElement {
@@ -36,6 +46,8 @@ export function App(): React.ReactElement {
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [status, setStatus] = useState<AppStatusSnapshot | null>(null);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [searchFocused, setSearchFocused] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -47,98 +59,107 @@ export function App(): React.ReactElement {
     return window.gphotos?.onDrivesUpdated(refreshStatus);
   }, []);
 
+  // "/" focuses search, Esc clears focus
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
+      if (e.key === '/' && !typing) {
+        e.preventDefault();
+        searchRef.current?.focus();
+      } else if (e.key === 'Escape' && document.activeElement === searchRef.current) {
+        searchRef.current?.blur();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const current = NAV_ITEMS.find((n) => n.id === section) ?? NAV_ITEMS[0];
 
+  const onlineVolumes = status ? status.onlineVolumesCount : 0;
+  const totalVolumes = status ? status.volumesCount : 0;
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-      <header
-        style={{
-          height: 56,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '0 18px',
-          borderBottom: '1px solid var(--hair)',
-          background: 'var(--surface)',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <span style={{ fontWeight: 600, fontSize: 16 }}>Photos</span>
-          <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>Local-First Desktop</span>
+    <div className="app">
+      <header className="app-header">
+        <div className="app-brand">
+          <span className="brand-mark" aria-hidden>
+            <Icon name="photos" size={18} />
+          </span>
+          <span>
+            <b>Photos</b>
+            <small>Local-First Desktop</small>
+          </span>
         </div>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            setSection('search');
-          }}
-          style={{ display: 'flex', alignItems: 'center' }}
-        >
-          <input
-            type="search"
-            data-testid="global-search-input"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search photos, places, people, OCR text (Offline CLIP+FTS)"
-            style={{
-              width: 360,
-              maxWidth: '42vw',
-              padding: '7px 12px',
-              borderRadius: 20,
-              border: '1px solid var(--border)',
-              background: 'var(--paper)',
-              color: 'var(--ink)',
-              fontSize: 13,
+
+        <div className="search-wrap">
+          <form
+            className="search-pill"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setSection('search');
             }}
-          />
-        </form>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            role="search"
+          >
+            <Icon name="search" size={17} />
+            <input
+              ref={searchRef}
+              type="search"
+              data-testid="global-search-input"
+              value={searchQuery}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => window.setTimeout(() => setSearchFocused(false), 120)}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search photos, places, people, OCR text…"
+            />
+            <span className="kbd" title="Press / to search">/</span>
+
+            <div className={`search-filters${searchFocused && !searchQuery ? ' show' : ''}`}>
+              {QUICK_FILTERS.map((f) => (
+                <button
+                  key={f.q}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    setSearchQuery(f.q);
+                    setSection('search');
+                  }}
+                >
+                  <span className="sf-ic">
+                    <Icon name={f.icon} size={15} />
+                  </span>
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </form>
+        </div>
+
+        <div className="header-actions">
           <button
             type="button"
-            data-testid="diagnostics-btn"
-            onClick={() => setShowDiagnostics(true)}
-            style={{
-              padding: '6px 12px',
-              borderRadius: 8,
-              border: '1px solid var(--border)',
-              background: 'var(--paper)',
-              color: 'var(--ink)',
-              cursor: 'pointer',
-              fontSize: 12,
-            }}
+            className="icon-btn"
+            title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            aria-label="Toggle theme"
           >
-            Diagnostics
+            <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={17} />
           </button>
           <button
             type="button"
-            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-            style={{
-              padding: '6px 12px',
-              borderRadius: 8,
-              border: '1px solid var(--border)',
-              background: 'var(--paper)',
-              color: 'var(--ink)',
-              cursor: 'pointer',
-              fontSize: 12,
-            }}
+            data-testid="diagnostics-btn"
+            className="btn btn-sm"
+            onClick={() => setShowDiagnostics(true)}
           >
-            {theme === 'dark' ? 'Light theme' : 'Dark theme'}
+            <Icon name="pulse" size={14} />
+            Diagnostics
           </button>
         </div>
       </header>
 
-      <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
-        <nav
-          aria-label="Primary navigation"
-          style={{
-            width: 224,
-            borderRight: '1px solid var(--hair)',
-            background: 'var(--surface)',
-            padding: '12px 10px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 4,
-          }}
-        >
+      <div className="app-body">
+        <nav className="app-sidebar" aria-label="Primary navigation">
           {NAV_ITEMS.map((item) => {
             const active = item.id === section;
             return (
@@ -146,94 +167,91 @@ export function App(): React.ReactElement {
                 key={item.id}
                 type="button"
                 data-testid={`nav-${item.id}`}
+                className={`nav-item${active ? ' is-active' : ''}`}
                 onClick={() => setSection(item.id)}
-                style={{
-                  textAlign: 'left',
-                  padding: '9px 12px',
-                  borderRadius: 20,
-                  border: 'none',
-                  cursor: 'pointer',
-                  fontSize: 13,
-                  fontWeight: active ? 600 : 400,
-                  background: active ? 'var(--accent-tint)' : 'transparent',
-                  color: active ? 'var(--ink)' : 'var(--ink-2)',
-                }}
+                title={item.hint}
               >
+                <span className="nav-ic">
+                  <Icon name={item.icon} size={20} />
+                </span>
                 {item.label}
               </button>
             );
           })}
+
+          <div className="sidebar-foot">
+            <div className="drive-summary">
+              <span className={`ds-dot ${onlineVolumes > 0 ? 'online' : 'offline'}${totalVolumes === 0 ? ' offline' : ''}`} />
+              <span className="ds-text">
+                <b>{onlineVolumes} online</b>
+                {totalVolumes > 0 ? ` · ${totalVolumes} total drives` : ' · no drives'}
+              </span>
+            </div>
+          </div>
         </nav>
 
-        <main style={{ flex: 1, padding: section === 'photos' ? '16px 20px 8px' : 28, overflow: section === 'photos' ? 'hidden' : 'auto', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-          {section !== 'photos' && (
-            <>
-          <h1 style={{ margin: '0 0 6px', fontSize: 22 }}>{current?.label ?? 'Search'}</h1>
-          <p style={{ margin: '0 0 20px', color: 'var(--ink-3)', fontSize: 14 }}>
-            {current?.hint ?? 'Hybrid OCR + Places + People + MobileCLIP-S2 semantic search'}
-          </p>
-            </>
-          )}
-
+        <main className="app-main">
           {section === 'photos' ? (
             <TimelineView filter="library" onGoToDrives={() => setSection('drives')} />
-          ) : section === 'explore' ? (
-            <ExploreView
-              onSearchQuery={(q) => {
-                setSearchQuery(q);
-                setSection('search');
-              }}
-            />
-          ) : section === 'search' ? (
-            <SearchView query={searchQuery} />
-          ) : section === 'places' ? (
-            <Suspense fallback={<div style={{ color: 'var(--ink-3)', fontSize: 13 }}>Loading offline map…</div>}>
-              <PlacesMapView />
-            </Suspense>
-          ) : section === 'people' ? (
-            <PeopleGridView />
-          ) : section === 'albums' ? (
-            <AlbumsView />
-          ) : section === 'utilities' ? (
-            <UtilitiesView />
-          ) : section === 'drives' ? (
-            <DrivesView />
           ) : (
-            <section
-              style={{
-                maxWidth: 680,
-                padding: 18,
-                borderRadius: 12,
-                border: '1px solid var(--border)',
-                background: 'var(--surface)',
-                fontSize: 13,
-                lineHeight: 1.6,
-              }}
-            >
-              <div style={{ fontWeight: 600, marginBottom: 8 }}>Library &amp; Helper Status</div>
-              {status ? (
+            <div className="main-scroll">
+              <div className="page-head">
                 <div>
-                  <div>Library DB Mode: <strong>{status.libraryJournalMode.toUpperCase()}</strong></div>
-                  <div>Vectors DB Mode: <strong>{status.vectorsJournalMode.toUpperCase()}</strong></div>
-                  <div>Indexed Items: <strong>{status.mediaCount}</strong></div>
-                  <div>
-                    Swift Helper:{' '}
-                    {'pong' in status.helperStatus ? (
-                      <span style={{ color: 'var(--green)' }}>
-                        Connected (XXH3 check: {status.helperStatus.xxh3Selfcheck.slice(0, 12)}...)
-                      </span>
-                    ) : (
-                      <span>{status.helperStatus.error}</span>
-                    )}
-                  </div>
+                  <h1>{current?.label ?? 'Search'}</h1>
+                  <p>{current?.hint ?? 'Hybrid OCR + Places + People + MobileCLIP-S2 semantic search'}</p>
                 </div>
+              </div>
+
+              {section === 'explore' ? (
+                <ExploreView
+                  onSearchQuery={(q) => {
+                    setSearchQuery(q);
+                    setSection('search');
+                  }}
+                />
+              ) : section === 'search' ? (
+                <SearchView query={searchQuery} />
+              ) : section === 'places' ? (
+                <Suspense fallback={<div className="muted" style={{ fontSize: 13 }}>Loading offline map…</div>}>
+                  <PlacesMapView />
+                </Suspense>
+              ) : section === 'people' ? (
+                <PeopleGridView />
+              ) : section === 'albums' ? (
+                <AlbumsView />
+              ) : section === 'utilities' ? (
+                <UtilitiesView />
+              ) : section === 'drives' ? (
+                <DrivesView />
               ) : (
-                <div style={{ color: 'var(--ink-3)' }}>Loading local database and Swift helper status...</div>
+                <section className="card" style={{ maxWidth: 680, padding: 18, fontSize: 13, lineHeight: 1.6 }}>
+                  <div className="subhead" style={{ marginBottom: 8 }}>Library &amp; Helper Status</div>
+                  {status ? (
+                    <div>
+                      <div className="kv"><span className="k">Library DB Mode</span><span className="v">{status.libraryJournalMode.toUpperCase()}</span></div>
+                      <div className="kv"><span className="k">Vectors DB Mode</span><span className="v">{status.vectorsJournalMode.toUpperCase()}</span></div>
+                      <div className="kv"><span className="k">Indexed Items</span><span className="v tnum">{status.mediaCount.toLocaleString()}</span></div>
+                      <div className="kv">
+                        <span className="k">Swift Helper</span>
+                        <span className="v">
+                          {'pong' in status.helperStatus ? (
+                            <span className="dx-ok">Connected (XXH3 {status.helperStatus.xxh3Selfcheck.slice(0, 12)}…)</span>
+                          ) : (
+                            <span>{status.helperStatus.error}</span>
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="muted">Loading local database and Swift helper status…</div>
+                  )}
+                </section>
               )}
-            </section>
+            </div>
           )}
         </main>
       </div>
+
       {showDiagnostics && <DiagnosticsModal onClose={() => setShowDiagnostics(false)} />}
     </div>
   );
