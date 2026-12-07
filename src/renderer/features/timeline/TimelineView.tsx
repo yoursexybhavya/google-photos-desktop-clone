@@ -274,10 +274,17 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
                 style={{ top: entry.top, height: entry.height }}
               >
                 {entry.groups ? (
-                  entry.groups.map((day, dIdx) => {
-                    const dayTop = entry.groups!.slice(0, dIdx).reduce((sum, g) => sum + g.totalHeight, 0);
-                    const dayCount = day.rows.reduce((n, r) => n + r.boxes.length, 0);
-                    return (
+                  (() => {
+                    const minY = scrollTop - 450;
+                    const maxY = scrollTop + viewportHeight + 450;
+                    let runningTop = 0;
+                    return entry.groups.map((day) => {
+                      const dayTop = runningTop;
+                      runningTop += day.totalHeight;
+                      const absTop = entry.top + dayTop;
+                      if (absTop + day.totalHeight < minY || absTop > maxY) return null;
+                      const dayCount = day.rows.reduce((n, r) => n + r.boxes.length, 0);
+                      return (
                       <div key={day.dayKey} style={{ position: 'absolute', top: dayTop, left: 0, right: 0 }}>
                         <div className="day-header">
                           <span>{day.label}</span>
@@ -356,7 +363,8 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
                         </div>
                       </div>
                     );
-                  })
+                  });
+                  })()
                 ) : (
                   <div className="muted" style={{ paddingTop: 12, fontSize: 13 }}>
                     Loading {entry.bucket.label} ({entry.bucket.count} items)…

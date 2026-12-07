@@ -1,6 +1,6 @@
 import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { AppStatusSnapshot, DesktopApi, NavSection } from '../shared/platform-bridge';
+import type { AppStatusSnapshot, DesktopApi, NavSection, UpdateStatus } from '../shared/platform-bridge';
 import './styles.css';
 import { AlbumsView } from './features/albums/AlbumsView';
 import { UtilitiesView } from './features/albums/UtilitiesView';
@@ -45,6 +45,7 @@ export function App(): React.ReactElement {
   const [searchQuery, setSearchQuery] = useState('');
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [status, setStatus] = useState<AppStatusSnapshot | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -57,6 +58,11 @@ export function App(): React.ReactElement {
     const refreshStatus = () => void window.gphotos?.getAppStatus().then(setStatus);
     refreshStatus();
     return window.gphotos?.onDrivesUpdated(refreshStatus);
+  }, []);
+
+  useEffect(() => {
+    void window.gphotos?.getUpdateStatus().then(setUpdateStatus);
+    return window.gphotos?.onUpdateStatus(setUpdateStatus);
   }, []);
 
   // "/" focuses search, Esc clears focus
@@ -88,7 +94,7 @@ export function App(): React.ReactElement {
             <Icon name="photos" size={18} />
           </span>
           <span>
-            <b>Photos</b>
+            <b>FOTOSK</b>
             <small>Local-First Desktop</small>
           </span>
         </div>
@@ -137,6 +143,16 @@ export function App(): React.ReactElement {
         </div>
 
         <div className="header-actions">
+          {updateStatus?.state === 'ready_to_install' && (
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => void window.gphotos?.installUpdate()}
+              title={`Install FOTOSK v${updateStatus.latestVersion} and relaunch`}
+            >
+              Update to v{updateStatus.latestVersion}
+            </button>
+          )}
           <button
             type="button"
             className="icon-btn"

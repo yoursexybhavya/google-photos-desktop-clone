@@ -867,7 +867,6 @@ select.input {
   transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.2s ease,
     border-radius 0.2s ease, opacity 0.4s ease;
   animation: tile-fade 0.45s ease both;
-  will-change: transform;
 }
 .photo-tile img {
   width: 100%;
@@ -918,7 +917,6 @@ select.input {
   opacity: 0;
   transform: scale(0.7);
   transition: opacity 0.16s ease, transform 0.16s ease, background 0.16s ease;
-  backdrop-filter: blur(2px);
 }
 .photo-tile:hover .tile-select,
 .tile-select.is-on {
@@ -956,7 +954,6 @@ select.input {
   font-weight: 700;
   line-height: 1.4;
   letter-spacing: 0.02em;
-  backdrop-filter: blur(3px);
 }
 .tile-badge.live {
   background: linear-gradient(120deg, #ff5e8a, #ff8a3d);
@@ -989,7 +986,6 @@ select.input {
   font-size: 10px;
   font-weight: 700;
   border: 1px solid rgba(253, 214, 99, 0.35);
-  backdrop-filter: blur(3px);
 }
 
 /* selection action bar (bottom, spring slide-in) */

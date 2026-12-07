@@ -44,7 +44,7 @@ function createWindow(isSmokeTest: boolean): BrowserWindow {
     height: 820,
     show: !isSmokeTest,
     title: 'FOTOSK',
-    icon: resolveAppIconPath(),
+    icon: isSmokeTest ? undefined : resolveAppIconPath(),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -106,15 +106,16 @@ function registerAppIpc(
 if (app && typeof app.whenReady === 'function') {
   app.setName('FOTOSK');
   app.whenReady().then(async () => {
-    const iconPath = resolveAppIconPath();
-    if (process.platform === 'darwin' && iconPath && app.dock) {
-      app.dock.setIcon(iconPath);
-    }
     const isSmokeTest = process.env.GPHOTOS_SMOKE_TEST === '1';
     const isBench50k = process.env.GPHOTOS_BENCH_50K === '1';
     const isPhase3E2e = process.env.GPHOTOS_E2E_PHASE3 === '1';
     const isPhase4E2e = process.env.GPHOTOS_E2E_PHASE4 === '1';
     const isPhase5E2e = process.env.GPHOTOS_E2E_PHASE5 === '1';
+    const isHeadlessRun = isSmokeTest || isBench50k || isPhase3E2e || isPhase4E2e || isPhase5E2e;
+    const iconPath = isHeadlessRun ? undefined : resolveAppIconPath();
+    if (process.platform === 'darwin' && iconPath && app.dock) {
+      app.dock.setIcon(iconPath);
+    }
     const bootT0 = performance.now();
     dbs = openDatabases();
     bridge = createPlatformBridge();
@@ -363,11 +364,15 @@ if (app && typeof app.whenReady === 'function') {
             return { tileFound, tileWaitMs, bucketsCount: buckets.length, rangeCount: range.length, clusterCount: clusters.length, timelineQueryMs, mapClusterMs };
           })()`);
           const coldReadyMs = Number((performance.now() - bootT0).toFixed(1));
+          const procMetrics = app.getAppMetrics().map((m) => ({
+            type: m.type,
+            mb: Number(((m.memory.workingSetSize ?? 0) / 1024).toFixed(1)),
+          }));
           const totalWorkingSetKb = app.getAppMetrics().reduce((sum, m) => sum + (m.memory.workingSetSize ?? 0), 0);
           const rssMb = Number((totalWorkingSetKb / 1024).toFixed(1));
           const peakKb = app.getAppMetrics().reduce((sum, m) => sum + (m.memory.peakWorkingSetSize ?? m.memory.workingSetSize ?? 0), 0);
           const peakRssMb = Number((peakKb / 1024).toFixed(1));
-          console.log(JSON.stringify({ bench50kE2e: 'PASS', afterWinMs, didFinishLoadMs, coldReadyMs, ...metrics, rssMb, peakRssMb }));
+          console.log(JSON.stringify({ bench50kE2e: 'PASS', afterWinMs, didFinishLoadMs, coldReadyMs, ...metrics, rssMb, peakRssMb, procMetrics }));
           app.exit(0);
         } catch (err) {
           console.error(err);

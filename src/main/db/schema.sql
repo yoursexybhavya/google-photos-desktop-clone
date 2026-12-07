@@ -82,7 +82,7 @@ CREATE TABLE IF NOT EXISTS media_items (
     UNIQUE(volume_id, relative_path)
 );
 
-CREATE INDEX IF NOT EXISTS idx_media_timeline ON media_items(is_trashed, is_archived, is_hidden_companion, capture_ts_utc DESC, media_id);
+CREATE INDEX IF NOT EXISTS idx_media_timeline ON media_items(is_trashed, is_archived, is_hidden_companion, capture_ts_utc DESC, tz_offset_sec, media_id);
 CREATE INDEX IF NOT EXISTS idx_media_partial_hash ON media_items(partial_hash_xxh3, size_bytes);
 CREATE INDEX IF NOT EXISTS idx_media_phash ON media_items(phash_64) WHERE phash_64 IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_media_s2_l4 ON media_items(is_trashed, is_hidden_companion, s2_l4, geo_source, gps_lat, gps_lon, media_id) WHERE s2_l4 IS NOT NULL;

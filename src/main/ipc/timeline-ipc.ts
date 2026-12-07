@@ -92,12 +92,6 @@ export function getTimelineRange(
   const safeLimit = Math.max(1, Math.min(2000, Math.floor(limit)));
   const where = buildFilterWhere(filter);
 
-  // Split dated vs undated queries so both hit idx_media_timeline directly without NULL sorting ambiguity
-  const datedCountRow = db
-    .prepare(`SELECT COUNT(*) AS cnt FROM media_items WHERE ${where} AND capture_ts_utc IS NOT NULL`)
-    .get() as { cnt: number };
-  const datedCount = datedCountRow.cnt;
-
   const selectCols = `
     m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.aspect_ratio, m.media_type,
     m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms,
@@ -121,24 +115,22 @@ export function getTimelineRange(
     stack_count: number;
   };
 
-  let rows: RawTimelineRow[] = [];
-
-  if (safeOffset < datedCount) {
-    const datedLimit = Math.min(safeLimit, datedCount - safeOffset);
-    rows = db
-      .prepare(
-        `SELECT ${selectCols}
-         FROM media_items m
-         WHERE ${where} AND m.capture_ts_utc IS NOT NULL
-         ORDER BY m.capture_ts_utc DESC, m.media_id DESC
-         LIMIT ? OFFSET ?`
-      )
-      .all(datedLimit, safeOffset) as RawTimelineRow[];
-  }
+  let rows = db
+    .prepare(
+      `SELECT ${selectCols}
+       FROM media_items m
+       WHERE ${where} AND m.capture_ts_utc IS NOT NULL
+       ORDER BY m.capture_ts_utc DESC, m.media_id DESC
+       LIMIT ? OFFSET ?`
+    )
+    .all(safeLimit, safeOffset) as RawTimelineRow[];
 
   const remaining = safeLimit - rows.length;
   if (remaining > 0) {
-    const undatedOffset = Math.max(0, safeOffset - datedCount);
+    const datedCountRow = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM media_items WHERE ${where} AND capture_ts_utc IS NOT NULL`)
+      .get() as { cnt: number };
+    const undatedOffset = Math.max(0, safeOffset - datedCountRow.cnt);
     const undatedRows = db
       .prepare(
         `SELECT ${selectCols}

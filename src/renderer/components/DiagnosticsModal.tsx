@@ -1,12 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import type { AppStatusSnapshot } from '../../shared/platform-bridge';
+import type { AppStatusSnapshot, UpdateStatus } from '../../shared/platform-bridge';
 import { Icon } from '../icons';
 
 export function DiagnosticsModal({ onClose }: { onClose: () => void }): React.ReactElement {
   const [status, setStatus] = useState<AppStatusSnapshot | null>(null);
+  const [update, setUpdate] = useState<UpdateStatus | null>(null);
 
   useEffect(() => {
     void window.gphotos?.getAppStatus().then(setStatus);
+    void window.gphotos?.getUpdateStatus().then(setUpdate);
+    return window.gphotos?.onUpdateStatus(setUpdate);
   }, []);
 
   return (
@@ -58,6 +61,33 @@ export function DiagnosticsModal({ onClose }: { onClose: () => void }): React.Re
             <div className="kv"><span className="k">PMTiles Offline Basemap</span><span className="v">{status.resources.basemapReady ? 'Ready' : 'Missing'}</span></div>
             <div className="kv"><span className="k">ArcFace Face Model</span><span className="v">{status.resources.arcFaceReady ? 'Ready' : 'Missing'}</span></div>
             <div className="kv"><span className="k">MobileCLIP-S2 Vision+Text</span><span className="v">{status.resources.mobileClipReady ? 'Ready' : 'Missing'}</span></div>
+            <div className="divider" />
+            <div className="subhead">FOTOSK Auto-Updater</div>
+            <div className="kv">
+              <span className="k">App Version</span>
+              <span className="v tnum">
+                v{update?.currentVersion ?? '0.1.0'} · {update?.state ?? 'idle'}
+                {update?.latestVersion ? ` (latest v${update.latestVersion})` : ''}
+              </span>
+            </div>
+            <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void window.gphotos?.checkForUpdates().then(setUpdate)}
+              >
+                Check for Updates
+              </button>
+              {update?.state === 'ready_to_install' && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => void window.gphotos?.installUpdate()}
+                >
+                  Install &amp; Relaunch v{update.latestVersion}
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           <div className="muted">Inspecting local databases and native helper…</div>
