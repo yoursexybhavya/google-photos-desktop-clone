@@ -11,6 +11,7 @@ import { registerPlacesIpc } from './ipc/places-ipc';
 import { registerPeopleIpc } from './ipc/people-ipc';
 import { registerSearchAndDedupeIpc } from './ipc/search-ipc';
 import { registerAiOrgIpc } from './ipc/ai-org-ipc';
+import { AutoUpdateService, registerAutoUpdateIpc } from './updater/auto-updater';
 import {
   createPlatformBridge,
   resolveHelperBinary,
@@ -25,13 +26,25 @@ let dbs: AppDatabases | null = null;
 let bridge: PlatformBridge | null = null;
 let mediaServer: LocalMediaServer | null = null;
 let closePlacesGazetteer: (() => void) | null = null;
+let autoUpdater: AutoUpdateService | null = null;
+
+function resolveAppIconPath(): string | undefined {
+  const resBase = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  const candidates = [
+    ...(resBase ? [path.join(resBase, 'icon.png')] : []),
+    path.resolve(__dirname, '../../resources/icon.png'),
+    path.resolve(process.cwd(), 'resources/icon.png'),
+  ];
+  return candidates.find((p) => fs.existsSync(p));
+}
 
 function createWindow(isSmokeTest: boolean): BrowserWindow {
   const win = new BrowserWindow({
     width: 1280,
     height: 820,
     show: !isSmokeTest,
-    title: 'Photos — Local Library',
+    title: 'FOTOSK',
+    icon: resolveAppIconPath(),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -91,7 +104,12 @@ function registerAppIpc(
 }
 
 if (app && typeof app.whenReady === 'function') {
+  app.setName('FOTOSK');
   app.whenReady().then(async () => {
+    const iconPath = resolveAppIconPath();
+    if (process.platform === 'darwin' && iconPath && app.dock) {
+      app.dock.setIcon(iconPath);
+    }
     const isSmokeTest = process.env.GPHOTOS_SMOKE_TEST === '1';
     const isBench50k = process.env.GPHOTOS_BENCH_50K === '1';
     const isPhase3E2e = process.env.GPHOTOS_E2E_PHASE3 === '1';
@@ -112,6 +130,11 @@ if (app && typeof app.whenReady === 'function') {
     registerPeopleIpc(dbs.libraryDb, bridge, mediaServer, thumbCache, dbs.appSupportDir);
     registerSearchAndDedupeIpc(dbs.libraryDb, dbs.vectorsDb, bridge, mediaServer, thumbCache, dbs.appSupportDir);
     registerAiOrgIpc(dbs.libraryDb, dbs.vectorsDb, bridge, mediaServer, thumbCache, dbs.appSupportDir);
+    autoUpdater = new AutoUpdateService(dbs.appSupportDir);
+    registerAutoUpdateIpc(autoUpdater);
+    if (!isSmokeTest && !isBench50k && !isPhase3E2e && !isPhase4E2e && !isPhase5E2e) {
+      autoUpdater.startBackgroundPolling();
+    }
 
     const win = createWindow(isSmokeTest || isBench50k || isPhase3E2e || isPhase4E2e || isPhase5E2e);
     const afterWinMs = Number((performance.now() - bootT0).toFixed(1));
@@ -358,6 +381,7 @@ if (app && typeof app.whenReady === 'function') {
   });
 
   app.on('will-quit', () => {
+    autoUpdater?.stop();
     closePlacesGazetteer?.();
     void mediaServer?.stop();
     void bridge?.dispose();

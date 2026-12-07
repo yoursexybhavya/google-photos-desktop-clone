@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DATA_DIR="${GPHOTOS_DATA_DIR:-$HOME/Library/Application Support/GooglePhotosClone}"
 OUT_DIR="$ROOT_DIR/release/mac-arm64"
-APP_DIR="$OUT_DIR/Google Photos Desktop.app"
+APP_DIR="$OUT_DIR/FOTOSK.app"
 
 echo "1/5 Building release Swift helper (gphotos-macos-helper)..."
 swift build -c release --package-path "$ROOT_DIR/native/macos"
@@ -80,10 +80,16 @@ fi
 if [ -f "$DATA_DIR/gazetteer.sqlite" ]; then
   cp "$DATA_DIR/gazetteer.sqlite" "$RES_DIR/gazetteer.sqlite"
 fi
+if [ -f "$ROOT_DIR/resources/icon.icns" ]; then
+  cp "$ROOT_DIR/resources/icon.icns" "$RES_DIR/FOTOSK.icns"
+  cp "$ROOT_DIR/resources/icon.icns" "$RES_DIR/electron.icns"
+  cp "$ROOT_DIR/resources/icon.png" "$RES_DIR/icon.png"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile FOTOSK.icns" "$APP_DIR/Contents/Info.plist"
+fi
 
-/usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Google Photos Desktop" "$APP_DIR/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleName Google Photos Desktop" "$APP_DIR/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.local.google-photos-desktop" "$APP_DIR/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName FOTOSK" "$APP_DIR/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleName FOTOSK" "$APP_DIR/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.local.fotosk" "$APP_DIR/Contents/Info.plist"
 
 echo "5/5 Ad-hoc codesigning .app..."
 codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true

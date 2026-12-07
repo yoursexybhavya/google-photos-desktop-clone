@@ -1,0 +1,49 @@
+name: FOTOSK Virtual Deployment & Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: astral-sh/setup-uv@v5
+      - run: npm ci
+      - run: npm run typecheck && npm run build
+      - run: swift build -c release --package-path native/macos
+      - name: Prepare bundle & archive
+        run: |
+          bash scripts/bundle-macos.sh
+          cd release/mac-arm64
+          ditto -c -k --sequesterRsrc --keepParent "FOTOSK.app" "FOTOSK-mac-arm64.zip"
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release/mac-arm64/FOTOSK-mac-arm64.zip
+          generate_release_notes: true
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: astral-sh/setup-uv@v5
+      - run: npm ci
+      - run: uv sync --directory native/windows/worker
+      - run: npm run build
+      - run: npx electron-builder --config electron-builder.win.yml --win
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-win/*.exe
+          generate_release_notes: true

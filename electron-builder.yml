@@ -1,12 +1,14 @@
-appId: com.local.google-photos-desktop
-productName: Google Photos Desktop
+appId: com.local.fotosk
+productName: FOTOSK
 directories:
   output: release
 files:
   - dist/**/*
   - dist-electron/**/*
+  - resources/**/*
   - package.json
 mac:
+  icon: resources/icon.icns
   category: public.app-category.photography
   target:
     - dir

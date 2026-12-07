@@ -6,6 +6,7 @@ import type {
   TierBProviderId,
   TierCProviderId,
   TimelineFilter,
+  UpdateStatus,
 } from '../shared/platform-bridge';
 
 const api: DesktopApi = {
@@ -85,6 +86,16 @@ const api: DesktopApi = {
     ipcRenderer.on('drives:updated', listener);
     return () => {
       ipcRenderer.removeListener('drives:updated', listener);
+    };
+  },
+  getUpdateStatus: () => ipcRenderer.invoke('app:get-update-status'),
+  checkForUpdates: () => ipcRenderer.invoke('app:check-updates'),
+  installUpdate: () => ipcRenderer.invoke('app:install-update'),
+  onUpdateStatus: (cb: (status: UpdateStatus) => void) => {
+    const listener = (_ev: Electron.IpcRendererEvent, status: UpdateStatus) => cb(status);
+    ipcRenderer.on('app:update-status', listener);
+    return () => {
+      ipcRenderer.removeListener('app:update-status', listener);
     };
   },
 };

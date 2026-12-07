@@ -355,6 +355,15 @@ export interface AppStatusSnapshot {
   helperStatus: PingResult | { error: string };
 }
 
+export interface UpdateStatus {
+  currentVersion: string;
+  state: 'idle' | 'checking' | 'available' | 'downloading' | 'ready_to_install' | 'up_to_date' | 'error';
+  latestVersion: string | null;
+  releaseNotes: string | null;
+  downloadUrl: string | null;
+  error: string | null;
+}
+
   export type NavSection = 'photos' | 'explore' | 'places' | 'people' | 'albums' | 'utilities' | 'drives' | 'search';
 
 export type TimelineFilter =
@@ -569,4 +578,8 @@ export interface DesktopApi {
   scanWatchRoot(rootId: string): Promise<ScanSummary>;
   removeWatchRoot(rootId: string): Promise<void>;
   onDrivesUpdated(cb: () => void): () => void;
+  getUpdateStatus(): Promise<UpdateStatus>;
+  checkForUpdates(): Promise<UpdateStatus>;
+  installUpdate(): Promise<boolean>;
+  onUpdateStatus(cb: (status: UpdateStatus) => void): () => void;
 }
