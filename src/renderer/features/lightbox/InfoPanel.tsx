@@ -45,84 +45,61 @@ export function InfoPanel({ detail }: { detail: MediaDetail }): React.ReactEleme
   if (detail.exif?.iso) specs.push(`ISO ${detail.exif.iso}`);
 
   const placeLabel = [detail.placeCity, detail.placeRegion, detail.placeCountry].filter(Boolean).join(', ');
+  const gpsLat = detail.gpsLat;
+  const gpsLon = detail.gpsLon;
+  const hasGps = gpsLat !== null && gpsLon !== null;
 
   return (
-    <aside
-      data-testid="lightbox-info-panel"
-      style={{
-        width: 340,
-        flexShrink: 0,
-        borderLeft: '1px solid var(--hair)',
-        background: 'var(--surface)',
-        color: 'var(--ink)',
-        padding: 20,
-        overflowY: 'auto',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 18,
-        fontSize: 13,
-      }}
-    >
-      <div style={{ fontSize: 16, fontWeight: 600 }}>Info</div>
-
+    <aside data-testid="lightbox-info-panel" className="info-panel">
       <div>
-        <div style={{ fontWeight: 600, marginBottom: 4 }}>
-          {formatCaptureDate(detail.captureTsUtc, detail.tzOffsetSec)}
-        </div>
-        <div style={{ color: 'var(--ink-3)', fontSize: 12 }}>Date source: {detail.dateSource}</div>
+        <h3>Info</h3>
       </div>
 
-      <div>
-        <div style={{ fontWeight: 600, marginBottom: 4 }}>{detail.filename}</div>
-        <div style={{ color: 'var(--ink-3)', fontSize: 12 }}>
+      <div className="info-block">
+        <div className="ib-title">{formatCaptureDate(detail.captureTsUtc, detail.tzOffsetSec)}</div>
+        <div className="ib-sub">Date source: {detail.dateSource}</div>
+      </div>
+
+      <div className="info-block">
+        <div className="ib-title">{detail.filename}</div>
+        <div className="ib-row tnum">
           {detail.width} × {detail.height} · {formatBytes(detail.sizeBytes)} · {detail.extension.toUpperCase().slice(1)}
         </div>
-        {detail.exif?.colorSpace && (
-          <div style={{ color: 'var(--ink-3)', fontSize: 12 }}>Color space: {detail.exif.colorSpace}</div>
-        )}
+        {detail.exif?.colorSpace && <div className="ib-sub">Color space: {detail.exif.colorSpace}</div>}
       </div>
 
       {(camera || detail.exif?.lensModel || specs.length > 0) && (
-        <div>
-          <div style={{ fontWeight: 600, marginBottom: 4 }}>{camera || 'Camera Metadata'}</div>
-          {detail.exif?.lensModel && (
-            <div style={{ color: 'var(--ink-2)', fontSize: 12, marginBottom: 2 }}>{detail.exif.lensModel}</div>
-          )}
-          {specs.length > 0 && (
-            <div style={{ color: 'var(--ink-3)', fontSize: 12 }}>{specs.join(' · ')}</div>
+        <div className="info-block">
+          <div className="ib-title">{camera || 'Camera Metadata'}</div>
+          {detail.exif?.lensModel && <div className="ib-row">{detail.exif.lensModel}</div>}
+          {specs.length > 0 && <div className="ib-sub tnum">{specs.join(' · ')}</div>}
+        </div>
+      )}
+
+      {(placeLabel || hasGps) && (
+        <div className="info-block">
+          <div className="ib-title">Location</div>
+          {placeLabel && <div className="ib-row">{placeLabel}</div>}
+          {hasGps && (
+            <>
+              <div className="ib-sub tnum">{gpsLat.toFixed(6)}, {gpsLon.toFixed(6)}</div>
+              <div className="info-map" aria-hidden>
+                <span className="pin" />
+              </div>
+            </>
           )}
         </div>
       )}
 
-      {(placeLabel || (detail.gpsLat !== null && detail.gpsLon !== null)) && (
-        <div>
-          <div style={{ fontWeight: 600, marginBottom: 4 }}>Location</div>
-          {placeLabel && <div style={{ marginBottom: 2 }}>{placeLabel}</div>}
-          {detail.gpsLat !== null && detail.gpsLon !== null && (
-            <div style={{ color: 'var(--ink-3)', fontSize: 12 }}>
-              {detail.gpsLat.toFixed(6)}, {detail.gpsLon.toFixed(6)}
-            </div>
-          )}
-        </div>
-      )}
-
-      <div>
-        <div style={{ fontWeight: 600, marginBottom: 4 }}>Source Storage</div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+      <div className="info-block">
+        <div className="ib-title">Source Storage</div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
           <span>{detail.volumeName}</span>
-          <span
-            style={{
-              fontSize: 11,
-              padding: '2px 7px',
-              borderRadius: 99,
-              background: detail.presenceState === 'online' ? 'var(--green-tint)' : 'var(--hover)',
-              color: detail.presenceState === 'online' ? 'var(--green)' : '#f4a28c',
-            }}
-          >
+          <span className={`info-pill ${detail.presenceState === 'online' ? 'online' : 'offline'}`}>
             {detail.presenceState === 'online' ? 'Online' : 'Drive Offline (Cached)'}
           </span>
         </div>
-        <div style={{ color: 'var(--ink-3)', fontSize: 11, wordBreak: 'break-all' }}>{detail.relativePath}</div>
+        <div className="ib-sub code">{detail.relativePath}</div>
       </div>
     </aside>
   );

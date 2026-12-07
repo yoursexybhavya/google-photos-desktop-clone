@@ -6,40 +6,126 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:*; connect-src 'self' http://127.0.0.1:*;" />
     <title>Photos — Local Library</title>
     <style>
-      /* Shared cool neutral token scale adapted from claude-photo-sorter/dashboard/tokens.css */
+      /*
+        Design tokens — warm, crisp light/dark surface system for a refined
+        macOS-desktop / Google-Photos craft. All values are local CSS vars; no
+        external CDNs, fonts, or network assets (CSP-safe). Theme is switched by
+        setting `data-theme="light|dark"` on <html>.
+      */
       :root {
         color-scheme: dark;
-        --paper: rgb(12 12 15);
-        --surface: rgb(19 19 24);
-        --hover: rgb(23 23 29);
-        --hair: rgb(31 31 38);
-        --border: rgb(38 38 46);
-        --ink: rgb(232 232 238);
-        --ink-2: rgb(180 180 191);
-        --ink-3: rgb(154 154 166);
-        --accent: #94a7c4;
-        --accent-tint: #20283a;
-        --green: #5fb387;
-        --green-tint: #17251d;
-        --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", Inter, "Segoe UI", system-ui, sans-serif;
+
+        /* Surfaces (dark default) */
+        --paper: #0e0f13;
+        --surface: #16171c;
+        --surface-2: #1d1f26;
+        --elevated: #20222a;
+        --hover: #23252e;
+        --hair: #2a2c36;
+        --border: #343744;
+        --border-strong: #44475a;
+
+        /* Ink */
+        --ink: #eef0f5;
+        --ink-2: #aab0c0;
+        --ink-3: #7b8194;
+        --ink-12: rgba(255, 255, 255, 0.12);
+
+        /* Accent (Google-blue) */
+        --accent: #8ab4f8;
+        --accent-strong: #669df6;
+        --accent-tint: rgba(138, 180, 248, 0.16);
+        --accent-tint-strong: rgba(138, 180, 248, 0.28);
+        --accent-ink: #cfe2ff;
+        --accent-glow: rgba(138, 180, 248, 0.4);
+        --on-accent: #0b1220;
+
+        /* Semantic */
+        --green: #81c995;
+        --green-tint: rgba(129, 201, 149, 0.16);
+        --amber: #fdd663;
+        --amber-tint: rgba(253, 214, 99, 0.18);
+        --danger: #f28b82;
+        --danger-tint: rgba(242, 139, 130, 0.16);
+
+        /* App shell */
+        --header-bg: rgba(20, 21, 27, 0.82);
+        --sidebar-bg: #121319;
+        --search-bg: #1c1e25;
+        --backdrop: rgba(6, 6, 9, 0.6);
+        --lb-bg: rgba(6, 6, 8, 0.96);
+
+        /* Elevation */
+        --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4), 0 2px 8px rgba(0, 0, 0, 0.32);
+        --shadow-2: 0 6px 18px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.34);
+        --shadow-3: 0 18px 50px rgba(0, 0, 0, 0.55), 0 6px 16px rgba(0, 0, 0, 0.45);
+
+        /* Scrollbars */
+        --scroll-thumb: rgba(255, 255, 255, 0.16);
+        --scroll-thumb-hover: rgba(255, 255, 255, 0.3);
+
+        --dot-halo: rgba(129, 201, 149, 0.2);
+        --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", Inter,
+          "Segoe UI", system-ui, sans-serif;
       }
+
       :root[data-theme="light"] {
         color-scheme: light;
-        --paper: rgb(255 255 255);
-        --surface: rgb(247 247 248);
-        --hover: rgb(236 236 238);
-        --hair: rgb(228 228 231);
-        --border: rgb(217 217 222);
-        --ink: rgb(27 27 31);
-        --ink-2: rgb(69 69 76);
-        --ink-3: rgb(94 94 102);
-        --accent: #334155;
-        --accent-tint: #f1f5f9;
-        --green: #3f7f5a;
-        --green-tint: #e9efe8;
+
+        --paper: #ffffff;
+        --surface: #f6f8fc;
+        --surface-2: #eef1f7;
+        --elevated: #ffffff;
+        --hover: #eaeef5;
+        --hair: #e6e9f0;
+        --border: #d9dee8;
+        --border-strong: #c4ccda;
+
+        --ink: #1b1d23;
+        --ink-2: #4a4f5c;
+        --ink-3: #80868f;
+        --ink-12: rgba(0, 0, 0, 0.08);
+
+        --accent: #1a73e8;
+        --accent-strong: #1967d2;
+        --accent-tint: rgba(26, 115, 232, 0.1);
+        --accent-tint-strong: rgba(26, 115, 232, 0.18);
+        --accent-ink: #1a56c4;
+        --accent-glow: rgba(26, 115, 232, 0.25);
+        --on-accent: #ffffff;
+
+        --green: #188038;
+        --green-tint: rgba(24, 128, 56, 0.1);
+        --amber: #b06000;
+        --amber-tint: rgba(176, 96, 0, 0.12);
+        --danger: #c5221f;
+        --danger-tint: rgba(197, 34, 31, 0.1);
+
+        --header-bg: rgba(255, 255, 255, 0.8);
+        --sidebar-bg: #fbfcfe;
+        --search-bg: #eef1f7;
+        --backdrop: rgba(20, 24, 33, 0.32);
+        --lb-bg: rgba(12, 13, 16, 0.95);
+
+        --shadow-1: 0 1px 2px rgba(20, 24, 33, 0.1), 0 2px 8px rgba(20, 24, 33, 0.08);
+        --shadow-2: 0 6px 18px rgba(20, 24, 33, 0.12), 0 2px 6px rgba(20, 24, 33, 0.08);
+        --shadow-3: 0 18px 50px rgba(20, 24, 33, 0.18), 0 6px 16px rgba(20, 24, 33, 0.12);
+
+        --scroll-thumb: rgba(0, 0, 0, 0.18);
+        --scroll-thumb-hover: rgba(0, 0, 0, 0.32);
+
+        --dot-halo: rgba(24, 128, 56, 0.18);
       }
+
       * { box-sizing: border-box; }
-      html, body, #root { height: 100%; margin: 0; background: var(--paper); color: var(--ink); font-family: var(--font); }
+      html, body, #root { height: 100%; margin: 0; }
+      body {
+        background: var(--paper);
+        color: var(--ink);
+        font-family: var(--font);
+        -webkit-font-smoothing: antialiased;
+        text-rendering: optimizeLegibility;
+      }
     </style>
   </head>
   <body>

@@ -6,6 +6,7 @@ import type {
   TierCProviderId,
   TierEnrichmentResult,
 } from '../../../shared/platform-bridge';
+import { Icon } from '../../icons';
 
 export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React.ReactElement {
   const [snap, setSnap] = useState<AiProvidersSnapshot | null>(null);
@@ -77,47 +78,31 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 760 }}>
       {snap && (
         <>
-          <section style={{ padding: 14, borderRadius: 12, border: '1px solid var(--border)', background: 'var(--surface)' }}>
-            <div style={{ fontWeight: 600, marginBottom: 6 }}>Tier A — Always-On On-Device (Zero API Key)</div>
-            <div style={{ fontSize: 13, color: 'var(--ink-2)' }}>
-              Apple Vision OCR &amp; Classify: <strong>{snap.tierA.visionAvailable ? 'Ready' : 'Unavailable'}</strong> ·
-              MobileCLIP-S2 Vision: <strong>{snap.tierA.mobileClipVisionReady ? 'CoreML Ready' : 'Missing'}</strong> ·
-              Text Encoder: <strong>{snap.tierA.mobileClipTextReady ? 'CoreML Ready' : 'Missing'}</strong> ·
-              Indexed Items: <strong>{snap.tierA.annotatedCount}</strong>
+          <section className="ai-section">
+            <div className="sec-h">Tier A — Always-On On-Device (Zero API Key)</div>
+            <div style={{ fontSize: 13, color: 'var(--ink-2)', lineHeight: 1.7 }}>
+              Apple Vision OCR &amp; Classify: <b>{snap.tierA.visionAvailable ? 'Ready' : 'Unavailable'}</b> ·{' '}
+              MobileCLIP-S2 Vision: <b>{snap.tierA.mobileClipVisionReady ? 'CoreML Ready' : 'Missing'}</b> ·{' '}
+              Text Encoder: <b>{snap.tierA.mobileClipTextReady ? 'CoreML Ready' : 'Missing'}</b> ·{' '}
+              Indexed Items: <b className="tnum">{snap.tierA.annotatedCount}</b>
             </div>
           </section>
 
-          <section style={{ padding: 14, borderRadius: 12, border: '1px solid var(--border)', background: 'var(--surface)' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-              <div style={{ fontWeight: 600 }}>Tier B — Local AI Subscriptions &amp; Ollama (\$0 API Cost)</div>
-              <button
-                type="button"
-                onClick={() => void refresh()}
-                style={{ padding: '4px 10px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--paper)', color: 'var(--ink)', fontSize: 12, cursor: 'pointer' }}
-              >
+          <section className="ai-section">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div className="sec-h">Tier B — Local AI Subscriptions &amp; Ollama ($0 API Cost)</div>
+              <button type="button" onClick={() => void refresh()} className="btn btn-sm btn-ghost">
+                <Icon name="refresh" size={14} />
                 Re-check Auth
               </button>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 12 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {snap.tierB.map((p) => (
-                <label
-                  key={p.id}
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    padding: '8px 10px',
-                    borderRadius: 8,
-                    border: '1px solid var(--border)',
-                    background: 'var(--paper)',
-                    fontSize: 13,
-                    cursor: 'pointer',
-                  }}
-                >
-                  <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <label key={p.id} className="provider-row">
+                  <span className="pr-label">
                     <input
                       type="radio"
                       name="tierB"
@@ -126,7 +111,7 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
                     />
                     <strong>{p.label}</strong>
                   </span>
-                  <span style={{ fontSize: 12, color: p.authenticated ? 'var(--green)' : 'var(--ink-3)' }}>
+                  <span className={`pr-auth ${p.authenticated ? '' : 'no'}`}>
                     {p.authenticated ? 'Authenticated' : 'Not logged in'} ({p.detail}, {p.latencyMs}ms)
                   </span>
                 </label>
@@ -136,31 +121,24 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
               type="button"
               disabled={busy}
               onClick={() => void handleRunTierB()}
-              style={{
-                padding: '7px 14px',
-                borderRadius: 8,
-                border: 'none',
-                background: 'var(--accent)',
-                color: '#fff',
-                fontWeight: 600,
-                cursor: 'pointer',
-                fontSize: 12,
-              }}
+              className="btn btn-primary"
+              style={{ alignSelf: 'flex-start' }}
             >
               {busy ? 'Running Batch…' : 'Enrich 30 Photos via 6×5 Contact Sheet'}
             </button>
           </section>
 
-          <section style={{ padding: 14, borderRadius: 12, border: '1px solid var(--border)', background: 'var(--surface)' }}>
-            <div style={{ fontWeight: 600, marginBottom: 8 }}>Tier C — Optional API Key (macOS Keychain + Cost Gate)</div>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+          <section className="ai-section">
+            <div className="sec-h">Tier C — Optional API Key (macOS Keychain + Cost Gate)</div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <select
                 value={selectedTierC}
                 onChange={(e) => {
                   setSelectedTierC(e.target.value as TierCProviderId);
                   setEstimate(null);
                 }}
-                style={{ padding: '6px 10px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--paper)', color: 'var(--ink)', fontSize: 12 }}
+                className="input"
+                style={{ width: 'auto', padding: '6px 28px 6px 10px' }}
               >
                 {snap.tierC.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -173,20 +151,13 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
                 value={apiKeyInput}
                 onChange={(e) => setApiKeyInput(e.target.value)}
                 placeholder="Paste API key (stored in Keychain, never SQLite)"
-                style={{ flex: 1, minWidth: 220, padding: '6px 10px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--paper)', color: 'var(--ink)', fontSize: 12 }}
+                className="input"
+                style={{ flex: 1, minWidth: 220 }}
               />
-              <button
-                type="button"
-                onClick={() => void handleSaveKey()}
-                style={{ padding: '6px 12px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--paper)', color: 'var(--ink)', fontSize: 12, cursor: 'pointer' }}
-              >
+              <button type="button" onClick={() => void handleSaveKey()} className="btn btn-sm">
                 Save to Keychain
               </button>
-              <button
-                type="button"
-                onClick={() => void window.gphotos?.deletePaidApiKey(selectedTierC).then(refresh)}
-                style={{ padding: '6px 12px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--paper)', color: 'var(--ink-3)', fontSize: 12, cursor: 'pointer' }}
-              >
+              <button type="button" onClick={() => void window.gphotos?.deletePaidApiKey(selectedTierC).then(refresh)} className="btn btn-sm btn-ghost">
                 Remove Key
               </button>
             </div>
@@ -194,30 +165,22 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
               type="button"
               disabled={busy}
               onClick={() => void handleEstimateTierC()}
-              style={{ padding: '7px 12px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--paper)', color: 'var(--ink)', fontSize: 12, cursor: 'pointer' }}
+              className="btn btn-sm"
+              style={{ alignSelf: 'flex-start' }}
             >
               Estimate Cost for Next 30 Photos
             </button>
 
             {estimate && (
-              <div style={{ marginTop: 10, padding: 10, borderRadius: 8, background: 'var(--paper)', border: '1px solid var(--border)', fontSize: 12 }}>
+              <div className="note">
                 <div>
-                  Provider: <strong>{estimate.provider}</strong> ({estimate.model}) · {estimate.sheetCount} sheet(s) · ~{estimate.estimatedInputTokens} in / {estimate.estimatedOutputTokens} out tokens · Estimated Cost: <strong>\${estimate.estimatedUsd}</strong>
+                  Provider: <b>{estimate.provider}</b> ({estimate.model}) · {estimate.sheetCount} sheet(s) · ~{estimate.estimatedInputTokens} in / {estimate.estimatedOutputTokens} out tokens · Estimated Cost: <b>${estimate.estimatedUsd}</b>
                 </div>
                 <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleConfirmTierC()}
-                    style={{ padding: '6px 12px', borderRadius: 6, border: 'none', background: 'var(--accent)', color: '#fff', fontWeight: 600, fontSize: 12, cursor: 'pointer' }}
-                  >
+                  <button type="button" disabled={busy} onClick={() => void handleConfirmTierC()} className="btn btn-primary btn-sm">
                     Confirm &amp; Run Tier C
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setEstimate(null)}
-                    style={{ padding: '6px 12px', borderRadius: 6, border: '1px solid var(--border)', background: 'transparent', color: 'var(--ink-2)', fontSize: 12, cursor: 'pointer' }}
-                  >
+                  <button type="button" onClick={() => setEstimate(null)} className="btn btn-sm btn-ghost">
                     Cancel
                   </button>
                 </div>
@@ -227,11 +190,7 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
         </>
       )}
 
-      {runStatus && (
-        <div style={{ padding: 10, borderRadius: 8, background: 'var(--accent-tint)', fontSize: 12, color: 'var(--ink)' }}>
-          {runStatus}
-        </div>
-      )}
+      {runStatus && <div className="note accent">{runStatus}</div>}
     </div>
   );
 }

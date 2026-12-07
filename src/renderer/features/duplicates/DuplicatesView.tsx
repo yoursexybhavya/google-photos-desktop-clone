@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { DuplicateGroupRecord } from '../../../shared/platform-bridge';
+import { Icon } from '../../icons';
 
 export function DuplicatesView(): React.ReactElement {
   const [groups, setGroups] = useState<DuplicateGroupRecord[]>([]);
@@ -46,68 +47,37 @@ export function DuplicatesView(): React.ReactElement {
           type="button"
           disabled={scanning}
           onClick={() => void handleScan()}
-          style={{
-            padding: '7px 14px',
-            borderRadius: 8,
-            border: '1px solid var(--border)',
-            background: 'var(--accent-tint)',
-            color: 'var(--ink)',
-            fontWeight: 600,
-            fontSize: 12,
-            cursor: scanning ? 'wait' : 'pointer',
-          }}
+          className="btn btn-accent-ghost"
         >
-          {scanning ? 'Scanning BK-Tree...' : 'Scan Duplicates & Bursts'}
+          <Icon name="scan" size={15} />
+          {scanning ? 'Scanning BK-Tree…' : 'Scan Duplicates & Bursts'}
         </button>
       </div>
 
-      {summary && <div style={{ padding: 10, borderRadius: 8, background: 'var(--green-tint)', fontSize: 12 }}>{summary}</div>}
+      {summary && <div className="note good">{summary}</div>}
 
       {groups.length === 0 ? (
-        <div style={{ padding: 18, borderRadius: 12, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--ink-3)', fontSize: 13 }}>
-          No duplicate stacks flagged. Click &ldquo;Scan Duplicates &amp; Bursts&rdquo; to inspect perceptual matches.
+        <div className="empty-state">
+          No duplicate stacks flagged. Click <strong>“Scan Duplicates &amp; Bursts”</strong> to inspect perceptual matches.
         </div>
       ) : (
         groups.map((g) => (
-          <div
-            key={g.stackId}
-            style={{
-              padding: 14,
-              borderRadius: 12,
-              border: '1px solid var(--border)',
-              background: 'var(--surface)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 10,
-            }}
-          >
-            <div style={{ fontSize: 12, fontWeight: 600 }}>
-              {g.stackType.replace('_', ' ').toUpperCase()} · {g.members.length} items
-            </div>
-            <div style={{ display: 'flex', gap: 10, overflowX: 'auto' }}>
+          <div key={g.stackId} className="dup-card">
+            <div className="dup-type">{g.stackType.replace('_', ' ').toUpperCase()} · {g.members.length} items</div>
+            <div className="dup-strip">
               {g.members.map((m) => {
                 const isKeeper = m.mediaId === g.topPickMediaId;
                 return (
-                  <div key={m.mediaId} style={{ width: 132, flexShrink: 0 }}>
-                    <div
-                      style={{
-                        width: 132,
-                        height: 132,
-                        borderRadius: 8,
-                        overflow: 'hidden',
-                        border: isKeeper ? '3px solid var(--green)' : '1px solid var(--border)',
-                      }}
-                    >
+                  <div key={m.mediaId} className="dup-member">
+                    <div className={`dup-thumb${isKeeper ? ' is-keeper' : ''}`}>
                       <img src={m.thumbUrl} alt={m.filename} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                     </div>
-                    <div style={{ fontSize: 11, marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {m.filename}
-                    </div>
+                    <div className="dup-name truncate">{m.filename}</div>
                     <button
                       type="button"
                       disabled={isKeeper}
                       onClick={() => void handleSetKeeper(g.stackId, m.mediaId)}
-                      style={{ marginTop: 4, fontSize: 11, padding: '3px 7px', cursor: isKeeper ? 'default' : 'pointer' }}
+                      className={`dup-pick${isKeeper ? ' is-keeper' : ''}`}
                     >
                       {isKeeper ? 'Top Pick' : 'Set Top Pick'}
                     </button>

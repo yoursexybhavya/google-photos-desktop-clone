@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { AlbumRecord } from '../../../shared/platform-bridge';
+import { Icon } from '../../icons';
 
 interface AddToAlbumModalProps {
   mediaIds: string[];
@@ -42,37 +43,18 @@ export function AddToAlbumModal({ mediaIds, onClose, onAdded }: AddToAlbumModalP
   return (
     <div
       data-testid="add-to-album-modal"
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 60,
-        background: 'rgba(0,0,0,0.65)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-      }}
+      className="modal-backdrop"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        style={{
-          width: 380,
-          maxHeight: '75vh',
-          overflowY: 'auto',
-          borderRadius: 14,
-          border: '1px solid var(--border)',
-          background: 'var(--surface)',
-          color: 'var(--ink)',
-          padding: 20,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 14,
-        }}
+        className="modal"
+        style={{ width: 380, maxHeight: '75vh', overflowY: 'auto' }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div className="modal-head">
           <strong style={{ fontSize: 16 }}>Add {mediaIds.length} item(s) to Album</strong>
-          <button type="button" onClick={onClose} style={{ background: 'transparent', border: 'none', color: 'var(--ink-3)', cursor: 'pointer' }}>
-            ✕
+          <button type="button" className="btn btn-sm btn-ghost" onClick={onClose} aria-label="Close">
+            <Icon name="x" size={14} />
           </button>
         </div>
 
@@ -82,31 +64,14 @@ export function AddToAlbumModal({ mediaIds, onClose, onAdded }: AddToAlbumModalP
             data-testid="new-album-title-input"
             value={newTitle}
             onChange={(e) => setNewTitle(e.target.value)}
-            placeholder="New album title..."
-            style={{
-              flex: 1,
-              padding: '8px 10px',
-              borderRadius: 8,
-              border: '1px solid var(--border)',
-              background: 'var(--paper)',
-              color: 'var(--ink)',
-              fontSize: 13,
-            }}
+            placeholder="New album title…"
+            className="input"
           />
           <button
             type="submit"
             data-testid="create-album-submit"
             disabled={busy || !newTitle.trim()}
-            style={{
-              padding: '8px 12px',
-              borderRadius: 8,
-              border: 'none',
-              background: 'var(--accent)',
-              color: '#fff',
-              fontSize: 13,
-              fontWeight: 600,
-              cursor: 'pointer',
-            }}
+            className="btn btn-primary"
           >
             Create
           </button>
@@ -120,26 +85,18 @@ export function AddToAlbumModal({ mediaIds, onClose, onAdded }: AddToAlbumModalP
               disabled={busy}
               data-testid={`pick-album-${a.albumId}`}
               onClick={() => void handleAddExisting(a.albumId)}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 10,
-                padding: 8,
-                borderRadius: 8,
-                border: '1px solid var(--hair)',
-                background: 'var(--paper)',
-                color: 'var(--ink)',
-                cursor: 'pointer',
-                textAlign: 'left',
-              }}
+              className="provider-row"
+              style={{ padding: 8 }}
             >
-              <div style={{ width: 42, height: 42, borderRadius: 6, overflow: 'hidden', background: 'var(--hover)', flexShrink: 0 }}>
-                {a.coverThumbUrl && <img src={a.coverThumbUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />}
-              </div>
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontWeight: 600, fontSize: 13 }}>{a.title}</div>
-                <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>{a.itemCount} items</div>
-              </div>
+              <span className="pr-label" style={{ gap: 10 }}>
+                <span style={{ width: 42, height: 42, borderRadius: 8, overflow: 'hidden', background: 'var(--hover)', flexShrink: 0, display: 'block' }}>
+                  {a.coverThumbUrl && <img src={a.coverThumbUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />}
+                </span>
+                <span style={{ minWidth: 0 }}>
+                  <span style={{ display: 'block', fontWeight: 600, fontSize: 13 }}>{a.title}</span>
+                  <span className="muted tnum" style={{ fontSize: 11 }}>{a.itemCount} items</span>
+                </span>
+              </span>
             </button>
           ))}
         </div>

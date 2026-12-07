@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import type { AskPhotosResult, TierBProviderId, TierCProviderId } from '../../../shared/platform-bridge';
 import { LightboxModal } from '../lightbox/LightboxModal';
+import { Icon } from '../../icons';
 
 export function AskPhotosView(): React.ReactElement {
   const [question, setQuestion] = useState('');
@@ -30,28 +31,14 @@ export function AskPhotosView(): React.ReactElement {
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
           placeholder='Ask about your library (e.g. "receipts from Mumbai", "temple trip photos")'
-          style={{
-            flex: 1,
-            minWidth: 260,
-            padding: '8px 12px',
-            borderRadius: 8,
-            border: '1px solid var(--border)',
-            background: 'var(--surface)',
-            color: 'var(--ink)',
-            fontSize: 13,
-          }}
+          className="input"
+          style={{ flex: 1, minWidth: 260 }}
         />
         <select
           value={provider}
           onChange={(e) => setProvider(e.target.value as typeof provider)}
-          style={{
-            padding: '8px 10px',
-            borderRadius: 8,
-            border: '1px solid var(--border)',
-            background: 'var(--surface)',
-            color: 'var(--ink)',
-            fontSize: 12,
-          }}
+          className="input"
+          style={{ width: 'auto', padding: '8px 28px 8px 12px' }}
         >
           <option value="auto">Auto (Offline RAG / Local CLI)</option>
           <option value="offline">100% Offline RAG</option>
@@ -63,80 +50,48 @@ export function AskPhotosView(): React.ReactElement {
           type="submit"
           data-testid="ask-photos-submit"
           disabled={loading}
-          style={{
-            padding: '8px 16px',
-            borderRadius: 8,
-            border: 'none',
-            background: 'var(--accent)',
-            color: '#fff',
-            fontWeight: 600,
-            cursor: 'pointer',
-            fontSize: 13,
-          }}
+          className="btn btn-primary"
         >
-          {loading ? 'Searching…' : 'Ask Photos'}
+          {loading ? (
+            <>
+              <span className="loading-spin" /> Searching…
+            </>
+          ) : (
+            <>
+              <Icon name="send" size={15} />
+              Ask Photos
+            </>
+          )}
         </button>
       </form>
 
       {result && (
-        <div
-          style={{
-            padding: 16,
-            borderRadius: 12,
-            border: '1px solid var(--border)',
-            background: 'var(--surface)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 12,
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontWeight: 600, fontSize: 14 }}>{result.question}</span>
-            <span
-              style={{
-                fontSize: 11,
-                padding: '2px 8px',
-                borderRadius: 999,
-                background: 'var(--accent-tint)',
-                color: 'var(--ink)',
-              }}
-            >
+        <div className="ask-bubble">
+          <span className="ask-avatar">AI</span>
+          <div className="ask-body">
+            <span className="ask-mode">
+              <Icon name="sparkles" size={11} />
               Mode: {result.mode}
             </span>
-          </div>
-          <div data-testid="ask-photos-answer" style={{ fontSize: 13, lineHeight: 1.55, color: 'var(--ink)' }}>
-            {result.answer}
-          </div>
+            <div className="ab-q">{result.question}</div>
+            <div data-testid="ask-photos-answer" className="ab-a">{result.answer}</div>
 
-          {result.citations.length > 0 && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(120px, 1fr))', gap: 8 }}>
-              {result.citations.map((hit) => (
-                <button
-                  key={hit.id}
-                  type="button"
-                  onClick={() => setLightboxId(hit.id)}
-                  style={{
-                    padding: 0,
-                    border: '1px solid var(--border)',
-                    borderRadius: 8,
-                    overflow: 'hidden',
-                    background: 'var(--paper)',
-                    cursor: 'pointer',
-                    textAlign: 'left',
-                  }}
-                >
-                  <img
-                    src={hit.thumbUrl}
-                    alt={hit.snippet ?? hit.id}
-                    style={{ width: '100%', height: 96, objectFit: 'cover', display: 'block' }}
-                  />
-                  <div style={{ padding: '4px 6px', fontSize: 11, color: 'var(--ink-2)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {hit.snippet ?? hit.matchKind}
-                  </div>
-                </button>
-              ))}
-            </div>
-          )}
+            {result.citations.length > 0 && (
+              <div className="cite-grid">
+                {result.citations.map((hit) => (
+                  <button
+                    key={hit.id}
+                    type="button"
+                    onClick={() => setLightboxId(hit.id)}
+                    className="cite-card"
+                  >
+                    <img className="cite-thumb" src={hit.thumbUrl} alt={hit.snippet ?? hit.id} />
+                    <div className="cite-cap">{hit.snippet ?? hit.matchKind}</div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

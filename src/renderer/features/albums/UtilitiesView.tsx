@@ -2,6 +2,17 @@ import React, { useCallback, useEffect, useState } from 'react';
 import type { SmartCollectionCounts, TimelineFilter } from '../../../shared/platform-bridge';
 import { DuplicatesView } from '../duplicates/DuplicatesView';
 import { TimelineView } from '../timeline/TimelineView';
+import { Icon, type IconName } from '../../icons';
+
+const CARD_ICON: Record<string, IconName> = {
+  favorites: 'heart',
+  videos: 'video',
+  screenshots: 'stack',
+  documents: 'utilities',
+  recently_added: 'sparkles',
+  archive: 'archive',
+  trash: 'trash',
+};
 
 const COLLECTION_CARDS: Array<{ id: TimelineFilter; title: string; countKey: keyof SmartCollectionCounts; desc: string }> = [
   { id: 'favorites', title: 'Favorites', countKey: 'favorites', desc: 'Starred photos & videos' },
@@ -32,12 +43,9 @@ export function UtilitiesView(): React.ReactElement {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div>
-          <button
-            type="button"
-            onClick={() => setShowDuplicates(false)}
-            style={{ padding: '6px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--ink)', cursor: 'pointer', fontSize: 12 }}
-          >
-            ← Collections
+          <button type="button" className="back-link" onClick={() => setShowDuplicates(false)}>
+            <Icon name="chevronLeft" size={15} />
+            Collections
           </button>
         </div>
         <DuplicatesView />
@@ -52,21 +60,14 @@ export function UtilitiesView(): React.ReactElement {
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <button
             type="button"
+            className="back-link"
             onClick={() => {
               setActiveFilter(null);
               void loadCounts();
             }}
-            style={{
-              padding: '6px 10px',
-              borderRadius: 8,
-              border: '1px solid var(--border)',
-              background: 'var(--surface)',
-              color: 'var(--ink)',
-              cursor: 'pointer',
-              fontSize: 12,
-            }}
           >
-            ← Collections
+            <Icon name="chevronLeft" size={15} />
+            Collections
           </button>
           <strong style={{ fontSize: 16 }}>{meta?.title}</strong>
         </div>
@@ -79,54 +80,40 @@ export function UtilitiesView(): React.ReactElement {
 
   return (
     <div data-testid="utilities-view" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 14, maxWidth: 860 }}>
+      <div className="collection-grid">
         <button
           type="button"
           onClick={() => setShowDuplicates(true)}
-          style={{
-            padding: 16,
-            borderRadius: 12,
-            border: '1px solid var(--border)',
-            background: 'var(--accent-tint)',
-            color: 'var(--ink)',
-            textAlign: 'left',
-            cursor: 'pointer',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 6,
-          }}
+          className="collection-card feature"
         >
-          <strong style={{ fontSize: 15 }}>Duplicates &amp; Stacks</strong>
-          <div style={{ fontSize: 12, color: 'var(--ink-2)' }}>BK-Tree perceptual &amp; exact duplicate review</div>
-        </button>
-      {COLLECTION_CARDS.map((card) => (
-        <button
-          key={card.id}
-          type="button"
-          data-testid={`collection-card-${card.id}`}
-          onClick={() => setActiveFilter(card.id)}
-          style={{
-            padding: 16,
-            borderRadius: 12,
-            border: '1px solid var(--border)',
-            background: 'var(--surface)',
-            color: 'var(--ink)',
-            textAlign: 'left',
-            cursor: 'pointer',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 6,
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <strong style={{ fontSize: 15 }}>{card.title}</strong>
-            <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--accent)' }}>
-              {counts ? counts[card.countKey] : '—'}
+          <div className="cc-row">
+            <span className="cc-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Icon name="layers" size={17} />
+              Duplicates &amp; Stacks
             </span>
           </div>
-          <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>{card.desc}</div>
+          <div className="cc-desc">BK-Tree perceptual &amp; exact duplicate review</div>
         </button>
-      ))}
+        {COLLECTION_CARDS.map((card) => (
+          <button
+            key={card.id}
+            type="button"
+            data-testid={`collection-card-${card.id}`}
+            onClick={() => setActiveFilter(card.id)}
+            className="collection-card"
+          >
+            <div className="cc-row">
+              <span className="cc-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Icon name={CARD_ICON[card.id]} size={17} />
+                {card.title}
+              </span>
+              <span className="cc-count tnum">
+                {counts ? counts[card.countKey] : '—'}
+              </span>
+            </div>
+            <div className="cc-desc">{card.desc}</div>
+          </button>
+        ))}
       </div>
     </div>
   );

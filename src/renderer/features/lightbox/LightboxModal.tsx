@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { MediaDetail } from '../../../shared/platform-bridge';
 import { InfoPanel } from './InfoPanel';
+import { Icon } from '../../icons';
 
 interface LightboxModalProps {
   mediaId: string;
@@ -80,54 +81,23 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated }: Light
       data-testid="lightbox-modal"
       role="dialog"
       aria-modal="true"
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 50,
-        background: 'rgba(6, 6, 8, 0.96)',
-        display: 'flex',
-        flexDirection: 'column',
-      }}
+      className="lightbox"
     >
-      <header
-        style={{
-          height: 56,
-          padding: '0 16px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          color: '#f2f2f6',
-          borderBottom: '1px solid rgba(255,255,255,0.08)',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+      <header className="lightbox-header">
+        <div className="lb-group">
           <button
             type="button"
             data-testid="lightbox-close"
+            className="lb-btn"
             onClick={onClose}
-            style={{
-              background: 'rgba(255,255,255,0.08)',
-              color: '#fff',
-              border: 'none',
-              borderRadius: 8,
-              padding: '6px 12px',
-              cursor: 'pointer',
-            }}
           >
-            Back (Esc)
+            <Icon name="chevronLeft" size={15} />
+            Back <span style={{ opacity: 0.6 }}>(Esc)</span>
           </button>
-          <span style={{ fontSize: 13, color: '#b4b4bf' }}>{detail?.filename ?? 'Loading...'}</span>
+          <span className="lb-filename">{detail?.filename ?? 'Loading…'}</span>
           {detail && detail.presenceState !== 'online' && (
-            <span
-              data-testid="lightbox-offline-badge"
-              style={{
-                fontSize: 11,
-                padding: '3px 8px',
-                borderRadius: 99,
-                background: 'rgba(244, 162, 140, 0.16)',
-                color: '#f4a28c',
-              }}
-            >
+            <span data-testid="lightbox-offline-badge" className="info-pill offline">
+              <Icon name="cloud" size={12} />
               Drive Offline · Cached Preview
             </span>
           )}
@@ -135,28 +105,20 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated }: Light
             <button
               type="button"
               data-testid="lightbox-live-toggle"
+              className={`lb-live-toggle${playLive ? ' is-on' : ''}`}
               onMouseEnter={() => setPlayLive(true)}
               onMouseLeave={() => setPlayLive(false)}
               onClick={() => setPlayLive((v) => !v)}
-              style={{
-                padding: '4px 10px',
-                borderRadius: 99,
-                border: '1px solid rgba(255,255,255,0.28)',
-                background: playLive ? '#3b82f6' : 'rgba(255,255,255,0.1)',
-                color: '#fff',
-                fontSize: 11,
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
             >
+              <Icon name="live" size={11} />
               {playLive ? 'LIVE · Playing' : 'LIVE'}
             </button>
           )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div className="lb-toolbar">
           {detail && detail.stackMembers.length > 1 && (
-            <div data-testid="lightbox-stack-switcher" style={{ display: 'flex', gap: 4, marginRight: 8 }}>
+            <div data-testid="lightbox-stack-switcher" className="stack-switcher">
               {detail.stackMembers.map((m) => {
                 const active = m.mediaId === (activeMember?.mediaId ?? detail.mediaId);
                 const chipLabel = m.mediaType === 'raw' ? `${m.extension.slice(1).toUpperCase()} RAW` : m.isTopPick ? 'Edited / Top' : m.filename;
@@ -165,19 +127,10 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated }: Light
                     key={m.mediaId}
                     type="button"
                     data-testid={`stack-chip-${m.mediaId}`}
+                    className={`stack-chip${active ? ' is-active' : ''}`}
                     onClick={() => {
                       setActiveMemberId(m.mediaId);
                       setPlayLive(false);
-                    }}
-                    style={{
-                      padding: '4px 9px',
-                      borderRadius: 6,
-                      border: '1px solid rgba(255,255,255,0.2)',
-                      background: active ? '#e2e8f0' : 'transparent',
-                      color: active ? '#111' : '#e2e8f0',
-                      fontSize: 11,
-                      fontWeight: active ? 600 : 400,
-                      cursor: 'pointer',
                     }}
                   >
                     {chipLabel}
@@ -189,96 +142,48 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated }: Light
 
           <button
             type="button"
+            className={`lb-btn fav${detail?.isFavorite ? ' is-on' : ''}`}
             onClick={() => void handleToggleFavorite()}
-            style={{
-              padding: '6px 10px',
-              borderRadius: 8,
-              border: '1px solid rgba(255,255,255,0.16)',
-              background: detail?.isFavorite ? '#78350f' : 'transparent',
-              color: '#fff',
-              cursor: 'pointer',
-              fontSize: 12,
-            }}
           >
-            {detail?.isFavorite ? '★ Favorited (F)' : '☆ Favorite (F)'}
+            <Icon name="star" size={14} />
+            {detail?.isFavorite ? 'Favorited' : 'Favorite'}
           </button>
           <button
             type="button"
             data-testid="lightbox-info-btn"
+            className={`lb-btn${showInfo ? ' is-on' : ''}`}
             onClick={() => setShowInfo((v) => !v)}
-            style={{
-              padding: '6px 10px',
-              borderRadius: 8,
-              border: '1px solid rgba(255,255,255,0.16)',
-              background: showInfo ? '#334155' : 'transparent',
-              color: '#fff',
-              cursor: 'pointer',
-              fontSize: 12,
-            }}
           >
-            Info (I)
+            <Icon name="info" size={14} />
+            Info
           </button>
           <button
             type="button"
+            className="lb-btn"
             onClick={() => void handleArchive()}
-            style={{
-              padding: '6px 10px',
-              borderRadius: 8,
-              border: '1px solid rgba(255,255,255,0.16)',
-              background: 'transparent',
-              color: '#fff',
-              cursor: 'pointer',
-              fontSize: 12,
-            }}
           >
             {detail?.isArchived ? 'Unarchive' : 'Archive'}
           </button>
           <button
             type="button"
+            className="lb-btn danger"
             onClick={() => void handleTrash()}
-            style={{
-              padding: '6px 10px',
-              borderRadius: 8,
-              border: '1px solid rgba(255,255,255,0.16)',
-              background: 'transparent',
-              color: '#f4a28c',
-              cursor: 'pointer',
-              fontSize: 12,
-            }}
           >
-            Trash (#)
+            <Icon name="trash" size={14} />
+            Trash
           </button>
         </div>
       </header>
 
-      <div style={{ flex: 1, minHeight: 0, display: 'flex', position: 'relative' }}>
-        <div
-          style={{
-            flex: 1,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            position: 'relative',
-            padding: 20,
-          }}
-        >
+      <div className="lb-stage">
+        <div className="lb-viewport">
           <button
             type="button"
             aria-label="Previous photo"
+            className="lb-nav prev"
             onClick={() => onNavigate(-1)}
-            style={{
-              position: 'absolute',
-              left: 16,
-              padding: '12px 14px',
-              borderRadius: 99,
-              border: 'none',
-              background: 'rgba(255,255,255,0.12)',
-              color: '#fff',
-              cursor: 'pointer',
-              fontSize: 16,
-            }}
           >
-            ‹
+            <Icon name="chevronLeft" size={22} />
           </button>
 
           {detail && displayMimeType === 'video' ? (
@@ -289,7 +194,7 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated }: Light
               controls
               autoPlay
               playsInline
-              style={{ maxWidth: '100%', maxHeight: '100%', borderRadius: 6 }}
+              className="lb-media"
             />
           ) : playLive && detail?.liveVideoUrl ? (
             <video
@@ -300,7 +205,7 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated }: Light
               loop
               muted
               playsInline
-              style={{ maxWidth: '100%', maxHeight: '100%', borderRadius: 6 }}
+              className="lb-media"
             />
           ) : (
             displayPreviewUrl && (
@@ -308,7 +213,8 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated }: Light
                 data-testid="lightbox-image"
                 src={displayPreviewUrl}
                 alt={activeMember?.filename ?? detail?.filename ?? ''}
-                style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: 4 }}
+                className="lb-media"
+                key={displayPreviewUrl}
               />
             )
           )}
@@ -316,56 +222,26 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated }: Light
           <button
             type="button"
             aria-label="Next photo"
+            className="lb-nav next"
             onClick={() => onNavigate(1)}
-            style={{
-              position: 'absolute',
-              right: 16,
-              padding: '12px 14px',
-              borderRadius: 99,
-              border: 'none',
-              background: 'rgba(255,255,255,0.12)',
-              color: '#fff',
-              cursor: 'pointer',
-              fontSize: 16,
-            }}
           >
-            ›
+            <Icon name="chevronRight" size={22} />
           </button>
         </div>
 
         {showInfo && detail && <InfoPanel detail={detail} />}
 
         {showHelp && (
-          <div
-            style={{
-              position: 'absolute',
-              inset: 0,
-              background: 'rgba(0,0,0,0.75)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-            onClick={() => setShowHelp(false)}
-          >
-            <div
-              style={{
-                background: 'var(--surface)',
-                color: 'var(--ink)',
-                padding: 22,
-                borderRadius: 12,
-                border: '1px solid var(--border)',
-                width: 340,
-                fontSize: 13,
-                lineHeight: 1.8,
-              }}
-            >
-              <div style={{ fontWeight: 700, marginBottom: 8 }}>Keyboard Shortcuts</div>
+          <div className="kb-help" onClick={() => setShowHelp(false)}>
+            <div className="kb-card" onClick={(e) => e.stopPropagation()}>
+              <h4>Keyboard Shortcuts</h4>
               <div><code>← / →</code> Previous / Next photo</div>
               <div><code>I</code> Toggle EXIF &amp; Location Info</div>
               <div><code>F</code> Favorite / Unfavorite</div>
               <div><code>Shift + A</code> Archive</div>
               <div><code>#</code> Move to Trash</div>
               <div><code>Esc</code> Close Lightbox</div>
+              <div><code>?</code> This help</div>
             </div>
           </div>
         )}

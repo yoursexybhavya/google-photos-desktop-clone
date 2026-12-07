@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AlbumRecord, AlbumSortMode, ExportResult, TimelineItemDescriptor } from '../../../shared/platform-bridge';
 import { packJustifiedRows } from '../timeline/justified-layout';
 import { LightboxModal } from '../lightbox/LightboxModal';
+import { Icon } from '../../icons';
 
 interface AlbumDetailViewProps {
   album: AlbumRecord;
@@ -84,38 +85,30 @@ export function AlbumDetailView({ album, onBack, onChanged }: AlbumDetailViewPro
   };
 
   return (
-    <div data-testid="album-detail-view" style={{ display: 'flex', flexDirection: 'column', gap: 14, height: '100%' }}>
+    <div data-testid="album-detail-view" ref={containerRef} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <button
-            type="button"
-            onClick={onBack}
-            style={{ padding: '6px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--ink)', cursor: 'pointer' }}
-          >
-            ← Albums
+          <button type="button" className="back-link" onClick={onBack}>
+            <Icon name="chevronLeft" size={15} />
+            Albums
           </button>
           <input
             type="text"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             onBlur={() => void handleRename()}
-            style={{
-              fontSize: 18,
-              fontWeight: 700,
-              background: 'transparent',
-              border: '1px solid transparent',
-              color: 'var(--ink)',
-              padding: '4px 6px',
-            }}
+            className="input"
+            style={{ fontSize: 18, fontWeight: 700, maxWidth: 280 }}
           />
-          <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>{items.length} items</span>
+          <span className="muted tnum" style={{ fontSize: 12 }}>{items.length} items</span>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <select
             value={sortMode}
             onChange={(e) => void handleSortChange(e.target.value as AlbumSortMode)}
-            style={{ padding: '6px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--ink)', fontSize: 12 }}
+            className="input"
+            style={{ width: 'auto', padding: '6px 28px 6px 10px' }}
           >
             <option value="date_asc">Oldest first</option>
             <option value="date_desc">Newest first</option>
@@ -124,115 +117,94 @@ export function AlbumDetailView({ album, onBack, onChanged }: AlbumDetailViewPro
           <button
             type="button"
             data-testid="album-export-btn"
+            className="btn btn-accent-ghost btn-sm"
             onClick={() => void handleExport()}
-            style={{ padding: '6px 12px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--accent-tint)', color: 'var(--ink)', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
           >
+            <Icon name="download" size={14} />
             Export to Folder
           </button>
           <button
             type="button"
+            className="btn btn-danger btn-sm"
             onClick={() => void handleDeleteAlbum()}
-            style={{ padding: '6px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'transparent', color: '#f4a28c', fontSize: 12, cursor: 'pointer' }}
           >
-            Delete Album
+            <Icon name="trash" size={14} />
+            Delete
           </button>
         </div>
       </div>
 
       {selectedIds.size > 0 && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', borderRadius: 8, background: 'var(--surface)', fontSize: 12 }}>
-          <strong>{selectedIds.size} selected</strong>
+        <div className="selection-bar is-inline show">
+          <span className="sb-count tnum">{selectedIds.size} selected</span>
           {selectedIds.size === 1 && (
-            <button
-              type="button"
-              data-testid="album-set-cover-btn"
-              onClick={() => void handleSetCover(Array.from(selectedIds)[0])}
-            >
+            <button type="button" data-testid="album-set-cover-btn" onClick={() => void handleSetCover(Array.from(selectedIds)[0])}>
               Set as Album Cover
             </button>
           )}
+          <span className="sb-sep" />
           <button type="button" onClick={() => void handleRemoveSelected()}>Remove from Album</button>
           <button type="button" onClick={() => setSelectedIds(new Set())}>Clear</button>
         </div>
       )}
 
       {exportSummary && (
-        <div style={{ padding: 10, borderRadius: 8, background: 'var(--green-tint)', fontSize: 12 }}>
-          Exported <strong>{exportSummary.exportedCount}</strong> item(s) to <code>{exportSummary.destDir}</code> ·{' '}
+        <div className="note good">
+          Exported <b>{exportSummary.exportedCount}</b> item(s) to <code className="code">{exportSummary.destDir}</code> ·{' '}
           {exportSummary.apfsClonedCount} zero-byte APFS clones · {exportSummary.copiedCount} copies
         </div>
       )}
 
-      <div ref={containerRef} style={{ flex: 1, overflowY: 'auto' }}>
-        <div style={{ position: 'relative', height: packed.totalHeight, width: '100%' }}>
-          {packed.rows.map((row, idx) => (
-            <React.Fragment key={idx}>
-              {row.boxes.map((box) => {
-                const selected = selectedIds.has(box.item.id);
-                return (
-                  <div
-                    key={box.item.id}
-                    data-testid={`album-tile-${box.item.id}`}
-                    onClick={() => {
-                      if (selectedIds.size > 0) {
-                        setSelectedIds((prev) => {
-                          const next = new Set(prev);
-                          if (next.has(box.item.id)) next.delete(box.item.id);
-                          else next.add(box.item.id);
-                          return next;
-                        });
-                      } else {
-                        setLightboxId(box.item.id);
-                      }
+      <div className="justified-canvas" style={{ position: 'relative', height: packed.totalHeight, width: '100%' }}>
+        {packed.rows.map((row, idx) => (
+          <React.Fragment key={idx}>
+            {row.boxes.map((box) => {
+              const selected = selectedIds.has(box.item.id);
+              return (
+                <div
+                  key={box.item.id}
+                  data-testid={`album-tile-${box.item.id}`}
+                  className={`photo-tile${selected ? ' is-selected' : ''}`}
+                  onClick={() => {
+                    if (selectedIds.size > 0) {
+                      setSelectedIds((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(box.item.id)) next.delete(box.item.id);
+                        else next.add(box.item.id);
+                        return next;
+                      });
+                    } else {
+                      setLightboxId(box.item.id);
+                    }
+                  }}
+                  style={{
+                    left: box.x,
+                    top: box.y,
+                    width: box.width,
+                    height: box.height,
+                  }}
+                >
+                  <img src={box.item.thumbUrl} loading="lazy" alt="" />
+                  <button
+                    type="button"
+                    aria-label="Select album photo"
+                    data-testid={`album-select-${box.item.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedIds((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(box.item.id)) next.delete(box.item.id);
+                        else next.add(box.item.id);
+                        return next;
+                      });
                     }}
-                    style={{
-                      position: 'absolute',
-                      left: box.x,
-                      top: box.y,
-                      width: box.width,
-                      height: box.height,
-                      overflow: 'hidden',
-                      borderRadius: selected ? 8 : 2,
-                      outline: selected ? '3px solid #60a5fa' : 'none',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <img src={box.item.thumbUrl} loading="lazy" alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                    <button
-                      type="button"
-                      aria-label="Select album photo"
-                      data-testid={`album-select-${box.item.id}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSelectedIds((prev) => {
-                          const next = new Set(prev);
-                          if (next.has(box.item.id)) next.delete(box.item.id);
-                          else next.add(box.item.id);
-                          return next;
-                        });
-                      }}
-                      style={{
-                        position: 'absolute',
-                        top: 6,
-                        left: 6,
-                        width: 20,
-                        height: 20,
-                        borderRadius: 99,
-                        border: '1.5px solid rgba(255,255,255,0.85)',
-                        background: selected ? '#3b82f6' : 'rgba(0,0,0,0.35)',
-                        color: '#fff',
-                        fontSize: 11,
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {selected ? '✓' : ''}
-                    </button>
-                  </div>
-                );
-              })}
-            </React.Fragment>
-          ))}
-        </div>
+                    className={`tile-select${selected ? ' is-on' : ''}`}
+                  />
+                </div>
+              );
+            })}
+          </React.Fragment>
+        ))}
       </div>
 
       {lightboxId && (

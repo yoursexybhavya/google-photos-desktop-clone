@@ -3,6 +3,7 @@ import type { PersonClusterRecord, PersonFaceSample, TimelineItemDescriptor } fr
 import { packJustifiedRows } from '../timeline/justified-layout';
 import { LightboxModal } from '../lightbox/LightboxModal';
 import { MergeConfirmModal } from './MergeConfirmModal';
+import { Icon } from '../../icons';
 
 interface PersonDetailViewProps {
   cluster: PersonClusterRecord;
@@ -82,38 +83,26 @@ export function PersonDetailView({ cluster, onBack, onUpdated }: PersonDetailVie
   };
 
   return (
-    <div data-testid="person-detail-view" style={{ display: 'flex', flexDirection: 'column', gap: 14, height: '100%' }}>
+    <div data-testid="person-detail-view" ref={containerRef} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <button
-            type="button"
-            onClick={onBack}
-            style={{ padding: '6px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--ink)', cursor: 'pointer' }}
-          >
-            ← People
+          <button type="button" className="back-link" onClick={onBack}>
+            <Icon name="chevronLeft" size={15} />
+            People
           </button>
-          <div style={{ width: 42, height: 42, borderRadius: '50%', overflow: 'hidden', background: 'var(--hover)' }}>
-            {cluster.coverFaceUrl && <img src={cluster.coverFaceUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />}
+          <div className="face-avatar" style={{ width: 42, height: 42 }}>
+            {cluster.coverFaceUrl && <img src={cluster.coverFaceUrl} alt="" />}
           </div>
           <form onSubmit={(e) => void handleRenameSubmit(e)} style={{ display: 'flex', gap: 6 }}>
             <input
               type="text"
               value={nameInput}
               onChange={(e) => setNameInput(e.target.value)}
-              placeholder="Add a name..."
-              style={{
-                padding: '6px 10px',
-                borderRadius: 8,
-                border: '1px solid var(--border)',
-                background: 'var(--surface)',
-                color: 'var(--ink)',
-                fontSize: 15,
-                fontWeight: 600,
-              }}
+              placeholder="Add a name…"
+              className="input"
+              style={{ fontSize: 15, fontWeight: 600, maxWidth: 240 }}
             />
-            <button type="submit" style={{ padding: '6px 10px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--accent-tint)', color: 'var(--ink)', fontSize: 12, cursor: 'pointer' }}>
-              Save
-            </button>
+            <button type="submit" className="btn btn-accent-ghost btn-sm">Save</button>
           </form>
         </div>
 
@@ -121,37 +110,22 @@ export function PersonDetailView({ cluster, onBack, onUpdated }: PersonDetailVie
           <button
             type="button"
             onClick={() => setTab('photos')}
-            style={{
-              padding: '6px 10px',
-              borderRadius: 8,
-              border: '1px solid var(--border)',
-              background: tab === 'photos' ? 'var(--accent-tint)' : 'var(--surface)',
-              color: 'var(--ink)',
-              fontSize: 12,
-              cursor: 'pointer',
-            }}
+            className={`pill${tab === 'photos' ? ' is-active' : ''}`}
           >
             Photos ({items.length})
           </button>
           <button
             type="button"
             onClick={() => setTab('faces')}
-            style={{
-              padding: '6px 10px',
-              borderRadius: 8,
-              border: '1px solid var(--border)',
-              background: tab === 'faces' ? 'var(--accent-tint)' : 'var(--surface)',
-              color: 'var(--ink)',
-              fontSize: 12,
-              cursor: 'pointer',
-            }}
+            className={`pill${tab === 'faces' ? ' is-active' : ''}`}
           >
-            Review Faces / Remove results ({faces.length})
+            Review Faces ({faces.length})
           </button>
           <select
             value={cluster.hideMode}
             onChange={(e) => void handleHideChange(e.target.value as 'none' | 'show_less' | 'blocked')}
-            style={{ padding: '6px 8px', borderRadius: 8, border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--ink)', fontSize: 12 }}
+            className="input"
+            style={{ width: 'auto', padding: '6px 28px 6px 10px' }}
           >
             <option value="none">Visible</option>
             <option value="show_less">Show less</option>
@@ -163,15 +137,15 @@ export function PersonDetailView({ cluster, onBack, onUpdated }: PersonDetailVie
       {tab === 'faces' ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           {selectedFaceIds.size > 0 && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 12px', borderRadius: 8, background: 'var(--surface)', fontSize: 12 }}>
-              <strong>{selectedFaceIds.size} selected</strong>
+            <div className="selection-bar is-inline show">
+              <span className="sb-count tnum">{selectedFaceIds.size} selected</span>
               <button type="button" onClick={() => void handleRemoveSelectedFaces()}>
                 Remove results (split into separate person)
               </button>
               <button type="button" onClick={() => setSelectedFaceIds(new Set())}>Clear</button>
             </div>
           )}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(110px, 1fr))', gap: 10 }}>
+          <div className="face-grid">
             {faces.map((f) => {
               const sel = selectedFaceIds.has(f.faceId);
               return (
@@ -186,48 +160,36 @@ export function PersonDetailView({ cluster, onBack, onUpdated }: PersonDetailVie
                       return next;
                     })
                   }
-                  style={{
-                    padding: 0,
-                    aspectRatio: '1 / 1',
-                    borderRadius: 10,
-                    overflow: 'hidden',
-                    border: sel ? '3px solid #60a5fa' : '1px solid var(--border)',
-                    cursor: 'pointer',
-                    background: 'var(--surface)',
-                  }}
+                  className={`face-tile${sel ? ' is-selected' : ''}`}
                 >
-                  <img src={f.faceUrl} alt={f.filename} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                  <img src={f.faceUrl} alt={f.filename} />
                 </button>
               );
             })}
           </div>
         </div>
       ) : (
-        <div ref={containerRef} style={{ flex: 1, overflowY: 'auto' }}>
-          <div style={{ position: 'relative', height: packed.totalHeight, width: '100%' }}>
-            {packed.rows.map((row, idx) => (
-              <React.Fragment key={idx}>
-                {row.boxes.map((box) => (
-                  <div
-                    key={box.item.id}
-                    onClick={() => setLightboxId(box.item.id)}
-                    style={{
-                      position: 'absolute',
-                      left: box.x,
-                      top: box.y,
-                      width: box.width,
-                      height: box.height,
-                      overflow: 'hidden',
-                      borderRadius: 2,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <img src={box.item.thumbUrl} loading="lazy" alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                  </div>
-                ))}
-              </React.Fragment>
-            ))}
-          </div>
+        <div className="justified-canvas" style={{ position: 'relative', height: packed.totalHeight, width: '100%' }}>
+          {packed.rows.map((row, idx) => (
+            <React.Fragment key={idx}>
+              {row.boxes.map((box) => (
+                <div
+                  key={box.item.id}
+                  onClick={() => setLightboxId(box.item.id)}
+                  className="photo-tile"
+                  style={{
+                    left: box.x,
+                    top: box.y,
+                    width: box.width,
+                    height: box.height,
+                    borderRadius: 8,
+                  }}
+                >
+                  <img src={box.item.thumbUrl} loading="lazy" alt="" />
+                </div>
+              ))}
+            </React.Fragment>
+          ))}
         </div>
       )}
 

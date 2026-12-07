@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { SearchHit } from '../../../shared/platform-bridge';
 import { LightboxModal } from '../lightbox/LightboxModal';
+import { Icon } from '../../icons';
 
 interface SearchViewProps {
   query: string;
@@ -42,70 +43,38 @@ export function SearchView({ query }: SearchViewProps): React.ReactElement {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
         <div style={{ fontSize: 13, color: 'var(--ink-2)' }}>
           {query.trim()
-            ? `${hits.length} offline hybrid matches for "${query}"`
+            ? <><b className="tnum">{hits.length}</b> offline hybrid matches for “{query}”</>
             : 'Type a natural-language query or text from receipts/screenshots above'}
         </div>
         <button
           type="button"
           disabled={indexing}
           onClick={() => void handleRunTierA()}
-          style={{
-            padding: '7px 12px',
-            borderRadius: 8,
-            border: '1px solid var(--border)',
-            background: 'var(--accent-tint)',
-            color: 'var(--ink)',
-            fontWeight: 600,
-            fontSize: 12,
-            cursor: indexing ? 'wait' : 'pointer',
-          }}
+          className="btn btn-accent-ghost btn-sm"
         >
-          {indexing ? 'Indexing On-Device...' : 'Index OCR & MobileCLIP-S2 (Offline)'}
+          <Icon name="sparkles" size={14} />
+          {indexing ? 'Indexing On-Device…' : 'Index OCR & MobileCLIP-S2'}
         </button>
       </div>
 
-      {indexNote && (
-        <div style={{ padding: 10, borderRadius: 8, background: 'var(--green-tint)', fontSize: 12 }}>{indexNote}</div>
-      )}
+      {indexNote && <div className="note good">{indexNote}</div>}
 
       {hits.length > 0 && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(175px, 1fr))', gap: 10 }}>
+        <div className="cite-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(175px, 1fr))' }}>
           {hits.map((h) => (
             <div
               key={h.id}
               data-testid={`search-hit-${h.id}`}
               onClick={() => setLightboxId(h.id)}
-              style={{
-                borderRadius: 10,
-                border: '1px solid var(--border)',
-                background: 'var(--surface)',
-                overflow: 'hidden',
-                cursor: 'pointer',
-              }}
+              className="cite-card"
             >
-              <div style={{ position: 'relative', aspectRatio: '1 / 1', background: 'var(--hover)' }}>
-                <img src={h.thumbUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                <span
-                  style={{
-                    position: 'absolute',
-                    top: 6,
-                    right: 6,
-                    padding: '2px 6px',
-                    borderRadius: 99,
-                    background: 'rgba(12,12,15,0.8)',
-                    color: '#93c5fd',
-                    fontSize: 10,
-                    textTransform: 'uppercase',
-                  }}
-                >
+              <div style={{ position: 'relative' }}>
+                <img className="cite-thumb" src={h.thumbUrl} alt="" />
+                <span className="tile-badge" style={{ position: 'absolute', top: 6, right: 6, textTransform: 'uppercase' }}>
                   {h.matchKind}
                 </span>
               </div>
-              {h.snippet && (
-                <div style={{ padding: '6px 8px', fontSize: 11, color: 'var(--ink-3)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {h.snippet}
-                </div>
-              )}
+              {h.snippet && <div className="cite-cap">{h.snippet}</div>}
             </div>
           ))}
         </div>

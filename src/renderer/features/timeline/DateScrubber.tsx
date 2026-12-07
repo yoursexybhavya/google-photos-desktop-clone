@@ -41,6 +41,7 @@ export function DateScrubber({ buckets, activeBucketKey, onJumpToBucket }: DateS
   return (
     <div
       ref={railRef}
+      className="date-scrubber"
       role="slider"
       aria-label="Date scrubber"
       aria-valuetext={hoverBucket?.label ?? activeBucketKey ?? ''}
@@ -57,34 +58,14 @@ export function DateScrubber({ buckets, activeBucketKey, onJumpToBucket }: DateS
       onPointerLeave={() => {
         if (!dragging) setHoverBucket(null);
       }}
-      style={{
-        position: 'relative',
-        width: 44,
-        flexShrink: 0,
-        userSelect: 'none',
-        cursor: 'ns-resize',
-        display: 'flex',
-        flexDirection: 'column',
-        justifyContent: 'space-between',
-        padding: '12px 6px',
-        borderLeft: '1px solid var(--hair)',
-        background: 'var(--paper)',
-      }}
     >
       {yearMarkers.map(({ bucket, year, showYear }) => {
         const active = bucket.bucketKey === activeBucketKey;
         return (
           <div
             key={bucket.bucketKey}
+            className={`scrub-tick${active ? ' is-active' : ''}`}
             onClick={() => onJumpToBucket(bucket.bucketKey)}
-            style={{
-              fontSize: 10,
-              lineHeight: '12px',
-              textAlign: 'right',
-              color: active ? 'var(--accent)' : 'var(--ink-3)',
-              fontWeight: active ? 700 : 400,
-              whiteSpace: 'nowrap',
-            }}
           >
             {showYear ? year : '·'}
           </div>
@@ -92,23 +73,7 @@ export function DateScrubber({ buckets, activeBucketKey, onJumpToBucket }: DateS
       })}
 
       {hoverBucket && (
-        <div
-          style={{
-            position: 'absolute',
-            right: 52,
-            top: hoverBucket.y - 12,
-            padding: '4px 10px',
-            borderRadius: 99,
-            background: 'var(--surface)',
-            border: '1px solid var(--border)',
-            color: 'var(--ink)',
-            fontSize: 12,
-            fontWeight: 600,
-            whiteSpace: 'nowrap',
-            boxShadow: '0 4px 14px #0006',
-            pointerEvents: 'none',
-          }}
-        >
+        <div className="scrub-tooltip" style={{ top: hoverBucket.y - 12 }}>
           {hoverBucket.label}
         </div>
       )}
