@@ -59,6 +59,8 @@ const api: DesktopApi = {
   runEstimatedLocations: () => ipcRenderer.invoke('places:run-estimated'),
   listPersonClusters: (showPets = false, includeHidden = false) =>
     ipcRenderer.invoke('people:list-clusters', showPets, includeHidden),
+  getMergeCandidates: (clusterId: string) => ipcRenderer.invoke('people:get-merge-candidates', clusterId),
+  reclusterFaces: () => ipcRenderer.invoke('people:recluster'),
   getPersonMedia: (clusterId: string) => ipcRenderer.invoke('people:get-media', clusterId),
   getPersonFaces: (clusterId: string) => ipcRenderer.invoke('people:get-faces', clusterId),
   renamePersonCluster: (clusterId: string, name: string, confirmMerge = false) =>

@@ -67,7 +67,8 @@ final class FaceEngine {
                 let box = obs.boundingBox
                 let pixW = box.width * imgW
                 let pixH = box.height * imgH
-                if max(pixW, pixH) < 24.0 || quality < 0.06 {
+                let hasEyes = (obs.landmarks?.leftEye != nil) && (obs.landmarks?.rightEye != nil)
+                if min(pixW, pixH) < 30.0 || quality < 0.24 || (!hasEyes && quality < 0.35) {
                     continue
                 }
 
@@ -271,9 +272,17 @@ final class FaceEngine {
     private static func renderPaddedSquareCrop(cgImage: CGImage, normBox: CGRect, padScale: CGFloat, outputSize: Int) -> CGImage? {
         let w = CGFloat(cgImage.width)
         let h = CGFloat(cgImage.height)
-        let side = max(normBox.width * w, normBox.height * h) * padScale
-        let cx = (normBox.origin.x + normBox.size.width * 0.5) * w
-        let cy = (normBox.origin.y + normBox.size.height * 0.5) * h
+        let rawSide = max(normBox.width * w, normBox.height * h) * padScale
+        let side = min(rawSide, min(w, h))
+        var cx = (normBox.origin.x + normBox.size.width * 0.5) * w
+        var cy = (normBox.origin.y + normBox.size.height * 0.5) * h
+        let half = side * 0.5
+        if w >= side {
+            cx = min(max(cx, half), w - half)
+        }
+        if h >= side {
+            cy = min(max(cy, half), h - half)
+        }
 
         guard let ctx = CGContext(
             data: nil,
@@ -282,11 +291,13 @@ final class FaceEngine {
             bitsPerComponent: 8,
             bytesPerRow: outputSize * 4,
             space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         ) else {
             return nil
         }
         ctx.interpolationQuality = .high
+        ctx.setFillColor(red: 0.08, green: 0.09, blue: 0.12, alpha: 1.0)
+        ctx.fill(CGRect(x: 0, y: 0, width: outputSize, height: outputSize))
         let scale = CGFloat(outputSize) / max(1, side)
         ctx.translateBy(x: CGFloat(outputSize) / 2, y: CGFloat(outputSize) / 2)
         ctx.scaleBy(x: scale, y: scale)

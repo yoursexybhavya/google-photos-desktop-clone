@@ -29,8 +29,13 @@ export function MergeConfirmModal({
       >
         <div style={{ fontSize: 17, fontWeight: 700 }}>Is this the same person?</div>
         <div style={{ fontSize: 13, color: 'var(--ink-2)', lineHeight: 1.5 }}>
-          You already have a face group named <strong>{proposedName}</strong>. Merging combines all faces and photos
-          from both groups.
+          {targetCluster.name ? (
+            <>
+              Merging combines all faces and photos into <strong>{proposedName}</strong>.
+            </>
+          ) : (
+            <>Merging combines all faces and photos from both groups into one person.</>
+          )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 18 }}>

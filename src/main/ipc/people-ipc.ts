@@ -6,6 +6,7 @@ import type Database from 'better-sqlite3';
 import {
   FaceScanStatus,
   MediaType,
+  MergeCandidateRecord,
   PersonClusterRecord,
   PersonFaceSample,
   PlatformBridge,
@@ -20,16 +21,30 @@ import {
   assignIncrementalFaces,
   blobToFloat32Array,
   canonicalPair,
+  CLUSTERING_MIN_QUALITY,
   clusterAllFaces,
   computeNormalizedCentroid,
+  cosineSimilarity,
   float32ArrayToBlob,
 } from '../faces/clusterer';
+
+export function ensureCleanFaceClustersIfPolluted(db: Database.Database): void {
+  const dirtyRow = db
+    .prepare(
+      'SELECT 1 AS has_dirty FROM faces WHERE cluster_id IS NOT NULL AND is_manual_override = 0 AND quality_score < ? LIMIT 1'
+    )
+    .get(CLUSTERING_MIN_QUALITY) as { has_dirty: number } | undefined;
+  if (dirtyRow) {
+    clusterAllFaces(db);
+  }
+}
 
 export function listPersonClusters(
   db: Database.Database,
   mediaServer: Pick<LocalMediaServer, 'getFaceUrl'>,
   options: { showPets?: boolean; includeHidden?: boolean } = {}
 ): PersonClusterRecord[] {
+  ensureCleanFaceClustersIfPolluted(db);
   const showPets = Boolean(options.showPets);
   const includeHidden = Boolean(options.includeHidden);
 
@@ -140,6 +155,65 @@ function refreshClusterSummaryAndFts(db: Database.Database, clusterId: string, t
   for (const mid of new Set(touchedMediaIds)) {
     rebuildFtsRow(db, mid);
   }
+}
+
+export function getMergeCandidates(
+  db: Database.Database,
+  mediaServer: Pick<LocalMediaServer, 'getFaceUrl'>,
+  sourceClusterId: string
+): MergeCandidateRecord[] {
+  const src = db
+    .prepare('SELECT cluster_id, entity_type, centroid_blob FROM person_clusters WHERE cluster_id = ?')
+    .get(sourceClusterId) as { cluster_id: string; entity_type: 'human' | 'pet'; centroid_blob: Buffer | null } | undefined;
+  if (!src) return [];
+
+  const srcVec = src.centroid_blob ? blobToFloat32Array(src.centroid_blob) : null;
+  const rows = db
+    .prepare(
+      `SELECT cluster_id, name, cover_face_id, entity_type, hide_mode, face_count, centroid_blob
+       FROM person_clusters
+       WHERE entity_type = ? AND cluster_id != ? AND hide_mode != 'blocked' AND face_count > 0`
+    )
+    .all(src.entity_type, sourceClusterId) as Array<{
+    cluster_id: string;
+    name: string | null;
+    cover_face_id: string | null;
+    entity_type: 'human' | 'pet';
+    hide_mode: 'none' | 'show_less' | 'blocked';
+    face_count: number;
+    centroid_blob: Buffer | null;
+  }>;
+
+  const candidates: MergeCandidateRecord[] = rows.map((r) => {
+    let sim = 0;
+    if (srcVec && r.centroid_blob && src.entity_type === 'human') {
+      sim = Math.max(0, Math.min(1, cosineSimilarity(srcVec, blobToFloat32Array(r.centroid_blob))));
+    }
+    return {
+      clusterId: r.cluster_id,
+      name: r.name,
+      coverFaceId: r.cover_face_id,
+      coverFaceUrl: r.cover_face_id ? mediaServer.getFaceUrl(r.cover_face_id) : null,
+      entityType: r.entity_type,
+      hideMode: r.hide_mode,
+      faceCount: r.face_count,
+      similarity: sim,
+    };
+  });
+
+  // Sort high-similarity cross-age/angle candidates first, then named people, then largest face groups
+  candidates.sort((a, b) => {
+    const aLikely = a.similarity >= 0.4 ? 1 : 0;
+    const bLikely = b.similarity >= 0.4 ? 1 : 0;
+    if (aLikely !== bLikely) return bLikely - aLikely;
+    if (aLikely && Math.abs(b.similarity - a.similarity) > 0.02) return b.similarity - a.similarity;
+    const aNamed = a.name ? 1 : 0;
+    const bNamed = b.name ? 1 : 0;
+    if (aNamed !== bNamed) return bNamed - aNamed;
+    return b.faceCount - a.faceCount;
+  });
+
+  return candidates;
 }
 
 export function mergePersonClusters(db: Database.Database, sourceClusterId: string, targetClusterId: string): void {
@@ -459,6 +533,10 @@ export function registerPeopleIpc(
   ipcMain.handle('people:list-clusters', (_ev, showPets = false, includeHidden = false) =>
     listPersonClusters(db, mediaServer, { showPets, includeHidden })
   );
+  ipcMain.handle('people:get-merge-candidates', (_ev, clusterId: string) =>
+    getMergeCandidates(db, mediaServer, clusterId)
+  );
+  ipcMain.handle('people:recluster', () => clusterAllFaces(db));
   ipcMain.handle('people:get-media', (_ev, clusterId: string) => getPersonMedia(db, mediaServer, clusterId));
   ipcMain.handle('people:get-faces', (_ev, clusterId: string) => getPersonFaces(db, mediaServer, clusterId));
   ipcMain.handle('people:rename', (_ev, clusterId: string, name: string, confirmMerge = false) =>

@@ -148,20 +148,24 @@ export function getPlacesDirectory(
               COALESCE(m.place_region, '') AS region,
               COALESCE(m.place_city, 'Unknown City') AS city,
               COUNT(*) AS cnt,
+              AVG(m.gps_lat) AS avg_lat,
+              AVG(m.gps_lon) AS avg_lon,
               MIN(m.media_id) AS cover_media_id
        FROM media_items m
        WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0
-         AND m.gps_lat IS NOT NULL AND ${geoWhere}
+         AND m.gps_lat IS NOT NULL AND m.gps_lon IS NOT NULL AND ${geoWhere}
        GROUP BY country, region, city
        ORDER BY cnt DESC, country ASC, city ASC`
     )
-    .all() as Array<{ country: string; region: string; city: string; cnt: number; cover_media_id: string }>;
+    .all() as Array<{ country: string; region: string; city: string; cnt: number; avg_lat: number; avg_lon: number; cover_media_id: string }>;
 
   return rows.map((r) => ({
     country: r.country,
     region: r.region,
     city: r.city,
     count: r.cnt,
+    lat: r.avg_lat,
+    lon: r.avg_lon,
     coverThumbUrl: mediaServer.getMediaUrl(r.cover_media_id, 'grid'),
   }));
 }

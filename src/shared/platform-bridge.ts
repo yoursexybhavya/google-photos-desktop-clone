@@ -153,6 +153,10 @@ export interface PersonClusterRecord {
   faceCount: number;
 }
 
+export interface MergeCandidateRecord extends PersonClusterRecord {
+  similarity: number;
+}
+
 export interface PersonFaceSample {
   faceId: string;
   mediaId: string;
@@ -454,6 +458,8 @@ export interface PlaceDirectoryEntry {
   region: string;
   city: string;
   count: number;
+  lat: number;
+  lon: number;
   coverThumbUrl: string;
 }
 
@@ -629,6 +635,8 @@ export interface DesktopApi {
   getCityItems(country: string, city: string, includeEstimated: boolean): Promise<PlacesTimelineItem[]>;
   runEstimatedLocations(): Promise<{ temporalCount: number; folderCount: number }>;
   listPersonClusters(showPets?: boolean, includeHidden?: boolean): Promise<PersonClusterRecord[]>;
+  getMergeCandidates(clusterId: string): Promise<MergeCandidateRecord[]>;
+  reclusterFaces(): Promise<{ clustersCount: number; facesAssigned: number }>;
   getPersonMedia(clusterId: string): Promise<TimelineItemDescriptor[]>;
   getPersonFaces(clusterId: string): Promise<PersonFaceSample[]>;
   renamePersonCluster(clusterId: string, name: string, confirmMerge?: boolean): Promise<RenameClusterResult>;

@@ -27,6 +27,8 @@ let bridge: PlatformBridge | null = null;
 let mediaServer: LocalMediaServer | null = null;
 let closePlacesGazetteer: (() => void) | null = null;
 let autoUpdater: AutoUpdateService | null = null;
+let mainWindow: BrowserWindow | null = null;
+let mainInitDone = false;
 
 function resolveAppIconPath(): string | undefined {
   const resBase = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
@@ -53,6 +55,12 @@ function createWindow(isSmokeTest: boolean): BrowserWindow {
     },
   });
 
+  win.on('closed', () => {
+    if (mainWindow === win) {
+      mainWindow = null;
+    }
+  });
+
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   if (devUrl) {
     void win.loadURL(devUrl);
@@ -60,6 +68,20 @@ function createWindow(isSmokeTest: boolean): BrowserWindow {
     void win.loadFile(path.resolve(__dirname, '../../dist/index.html'));
   }
   return win;
+}
+
+function showOrCreateMainWindow(): void {
+  if (!mainInitDone) return;
+  const existing = mainWindow && !mainWindow.isDestroyed() ? mainWindow : BrowserWindow.getAllWindows().find((w) => !w.isDestroyed()) ?? null;
+  if (existing) {
+    if (existing.isMinimized()) existing.restore();
+    existing.show();
+    existing.focus();
+    mainWindow = existing;
+  } else {
+    mainWindow = createWindow(false);
+    mainWindow.focus();
+  }
 }
 
 function registerAppIpc(
@@ -105,6 +127,24 @@ function registerAppIpc(
 
 if (app && typeof app.whenReady === 'function') {
   app.setName('FOTOSK');
+  const isHeadlessBoot =
+    process.env.GPHOTOS_SMOKE_TEST === '1' ||
+    process.env.GPHOTOS_BENCH_50K === '1' ||
+    process.env.GPHOTOS_E2E_PHASE3 === '1' ||
+    process.env.GPHOTOS_E2E_PHASE4 === '1' ||
+    process.env.GPHOTOS_E2E_PHASE5 === '1';
+
+  if (!isHeadlessBoot && typeof app.requestSingleInstanceLock === 'function') {
+    const gotLock = app.requestSingleInstanceLock();
+    if (!gotLock) {
+      app.quit();
+    } else {
+      app.on('second-instance', () => {
+        showOrCreateMainWindow();
+      });
+    }
+  }
+
   app.whenReady().then(async () => {
     const isSmokeTest = process.env.GPHOTOS_SMOKE_TEST === '1';
     const isBench50k = process.env.GPHOTOS_BENCH_50K === '1';
@@ -137,7 +177,9 @@ if (app && typeof app.whenReady === 'function') {
       autoUpdater.startBackgroundPolling();
     }
 
+    mainInitDone = true;
     const win = createWindow(isSmokeTest || isBench50k || isPhase3E2e || isPhase4E2e || isPhase5E2e);
+    mainWindow = win;
     const afterWinMs = Number((performance.now() - bootT0).toFixed(1));
     if (isSmokeTest) {
       win.webContents.once('did-finish-load', async () => {
@@ -395,6 +437,10 @@ if (app && typeof app.whenReady === 'function') {
     void mediaServer?.stop();
     void bridge?.dispose();
     dbs?.close();
+  });
+
+  app.on('activate', () => {
+    showOrCreateMainWindow();
   });
 
   app.on('window-all-closed', () => {

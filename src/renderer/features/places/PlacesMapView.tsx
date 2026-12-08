@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import maplibreWorkerSource from 'maplibre-gl/dist/maplibre-gl-worker.mjs?raw';
 import {
   addProtocol,
@@ -15,6 +15,7 @@ import type {
   MapBounds,
   MapConfig,
   PlaceCluster,
+  PlaceDirectoryEntry,
   PlacesTimelineItem,
 } from '../../../shared/platform-bridge';
 import { LightboxModal } from '../lightbox/LightboxModal';
@@ -201,11 +202,72 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchResults, setSearchResults] = useState<LocationSearchHit[]>([]);
 
+  const [byPlaceOpen, setByPlaceOpen] = useState(false);
+  const [placeSort, setPlaceSort] = useState<'name' | 'count'>('name');
+  const [placeFilter, setPlaceFilter] = useState('');
+  const [placeDirectory, setPlaceDirectory] = useState<PlaceDirectoryEntry[]>([]);
+  const [selectedPlace, setSelectedPlace] = useState<PlaceDirectoryEntry | null>(null);
+  const [selectedPlaceItems, setSelectedPlaceItems] = useState<PlacesTimelineItem[]>([]);
+  const [loadingPlaceItems, setLoadingPlaceItems] = useState(false);
+
   const [lightboxState, setLightboxState] = useState<{ items: PlacesTimelineItem[]; activeId: string } | null>(null);
 
   useEffect(() => {
     void window.gphotos?.getMapConfig().then(setMapConfig);
   }, []);
+
+  const refreshDirectory = useCallback(async () => {
+    if (!window.gphotos) return;
+    try {
+      const list = await window.gphotos.getPlacesDirectory(false);
+      setPlaceDirectory(list);
+    } catch {
+      // ignore directory errors cleanly
+    }
+  }, []);
+
+  useEffect(() => {
+    if (byPlaceOpen && placeDirectory.length === 0) {
+      void refreshDirectory();
+    }
+  }, [byPlaceOpen, placeDirectory.length, refreshDirectory]);
+
+  const sortedPlaces = useMemo(() => {
+    const q = placeFilter.trim().toLowerCase();
+    const filtered = q
+      ? placeDirectory.filter(
+          (p) =>
+            p.city.toLowerCase().includes(q) ||
+            p.region.toLowerCase().includes(q) ||
+            p.country.toLowerCase().includes(q)
+        )
+      : placeDirectory;
+    return [...filtered].sort((a, b) => {
+      if (placeSort === 'name') {
+        const cmp = a.city.localeCompare(b.city, undefined, { sensitivity: 'base' });
+        if (cmp !== 0) return cmp;
+        return a.country.localeCompare(b.country, undefined, { sensitivity: 'base' });
+      }
+      if (b.count !== a.count) return b.count - a.count;
+      return a.city.localeCompare(b.city, undefined, { sensitivity: 'base' });
+    });
+  }, [placeDirectory, placeFilter, placeSort]);
+
+  const handleOpenPlaceEntry = async (entry: PlaceDirectoryEntry) => {
+    setSelectedPlace(entry);
+    setLoadingPlaceItems(true);
+    if (Number.isFinite(entry.lat) && Number.isFinite(entry.lon)) {
+      mapRef.current?.flyTo({ center: [entry.lon, entry.lat], zoom: 12.2, duration: 900 });
+    }
+    try {
+      if (window.gphotos) {
+        const list = await window.gphotos.getCityItems(entry.country, entry.city, false);
+        setSelectedPlaceItems(list);
+      }
+    } finally {
+      setLoadingPlaceItems(false);
+    }
+  };
 
   const refreshClusters = useCallback(async () => {
     const map = mapRef.current;
@@ -419,7 +481,7 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
       {/* Full-bleed MapLibre 3D Globe + HD Apple/Google Satellite canvas */}
       <div ref={mapContainerRef} data-testid="places-map-container" className="map-shell-full" />
 
-      {/* 1. Top-Left Floating Glass Back (<) */}
+      {/* 1. Top-Left Floating Glass Back (<) + By Place Name Switcher */}
       <button
         type="button"
         data-testid="map-back-btn"
@@ -430,6 +492,119 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
       >
         <Icon name="chevronLeft" size={16} />
       </button>
+
+      <button
+        type="button"
+        data-testid="map-by-place-btn"
+        className={`apple-glass-pill apple-by-place-btn${byPlaceOpen ? ' is-open' : ''}`}
+        onClick={() => setByPlaceOpen((v) => !v)}
+        title="Sort & browse photos by place name"
+      >
+        <Icon name="places" size={14} />
+        <span>By Place</span>
+      </button>
+
+      {byPlaceOpen && (
+        <aside className="apple-by-place-drawer" data-testid="places-by-name-drawer" aria-label="Photos by Place Name">
+          {selectedPlace ? (
+            <>
+              <div className="abp-head">
+                <button
+                  type="button"
+                  className="abp-back"
+                  onClick={() => {
+                    setSelectedPlace(null);
+                    setSelectedPlaceItems([]);
+                  }}
+                >
+                  <Icon name="chevronLeft" size={14} />
+                  All Places
+                </button>
+                <div className="abp-place-meta">
+                  <strong>{selectedPlace.city}</strong>
+                  <small>
+                    {[selectedPlace.region, selectedPlace.country].filter(Boolean).join(', ')} · {selectedPlace.count.toLocaleString()}
+                  </small>
+                </div>
+              </div>
+              <div className="abp-photos-grid">
+                {loadingPlaceItems ? (
+                  <div className="abp-empty">Loading photos…</div>
+                ) : selectedPlaceItems.length === 0 ? (
+                  <div className="abp-empty">No photos found for this place.</div>
+                ) : (
+                  selectedPlaceItems.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="abp-photo-tile"
+                      onClick={() => setLightboxState({ items: selectedPlaceItems, activeId: item.id })}
+                    >
+                      <img src={item.thumbUrl} loading="lazy" alt="" />
+                      {item.mediaType === 'video' && (
+                        <span className="abp-video-badge">▶</span>
+                      )}
+                    </button>
+                  ))
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="abp-controls">
+                <input
+                  type="search"
+                  data-testid="by-place-filter"
+                  value={placeFilter}
+                  onChange={(e) => setPlaceFilter(e.target.value)}
+                  placeholder="Filter place names…"
+                  className="abp-filter"
+                />
+                <div className="abp-sort-tabs">
+                  <button
+                    type="button"
+                    data-testid="by-place-sort-name"
+                    className={placeSort === 'name' ? 'is-active' : ''}
+                    onClick={() => setPlaceSort('name')}
+                  >
+                    Name A–Z
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="by-place-sort-count"
+                    className={placeSort === 'count' ? 'is-active' : ''}
+                    onClick={() => setPlaceSort('count')}
+                  >
+                    Most Photos
+                  </button>
+                </div>
+              </div>
+              <div className="abp-list">
+                {sortedPlaces.length === 0 ? (
+                  <div className="abp-empty">No geotagged places match.</div>
+                ) : (
+                  sortedPlaces.map((p, idx) => (
+                    <button
+                      key={`${p.country}-${p.region}-${p.city}-${idx}`}
+                      type="button"
+                      data-testid="by-place-row"
+                      className="abp-row"
+                      onClick={() => void handleOpenPlaceEntry(p)}
+                    >
+                      <img className="abp-thumb" src={p.coverThumbUrl} loading="lazy" alt="" />
+                      <div className="abp-row-text">
+                        <strong>{p.city}</strong>
+                        <small>{[p.region, p.country].filter(Boolean).join(', ')}</small>
+                      </div>
+                      <span className="abp-count tnum">{p.count.toLocaleString()}</span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </>
+          )}
+        </aside>
+      )}
 
       {/* 2. Top-Right Floating Glass Search */}
       <div ref={searchWrapRef} className="apple-search-anchor">

@@ -1,8 +1,50 @@
 import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
 
-export const FACE_COSINE_THRESHOLD = 0.5;
+export const FACE_COSINE_THRESHOLD = 0.58;
+export const CLUSTERING_MIN_QUALITY = 0.28;
+const CORE_CENTROID_MIN_QUALITY = 0.38;
 const LARGE_FACE_CLUSTER_SWITCH = 800;
+
+interface ParsedBboxCenter {
+  cx: number;
+  cy: number;
+}
+
+function parseBboxCenter(json: string | null | undefined): ParsedBboxCenter | null {
+  if (!json) return null;
+  try {
+    const parsed = JSON.parse(json) as { x?: number; y?: number; w?: number; h?: number };
+    if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
+      return {
+        cx: parsed.x + (typeof parsed.w === 'number' ? parsed.w * 0.5 : 0),
+        cy: parsed.y + (typeof parsed.h === 'number' ? parsed.h * 0.5 : 0),
+      };
+    }
+  } catch {
+    // ignore malformed bbox
+  }
+  return null;
+}
+
+function samePhotoDistinctFaceConflict(
+  existingBoxes: Map<string, ParsedBboxCenter[]>,
+  mediaId: string,
+  candidateBox: ParsedBboxCenter | null,
+  sim: number
+): boolean {
+  if (sim >= 0.78 || !candidateBox) return false;
+  const arr = existingBoxes.get(mediaId);
+  if (!arr || arr.length === 0) return false;
+  for (const b of arr) {
+    const dx = b.cx - candidateBox.cx;
+    const dy = b.cy - candidateBox.cy;
+    if (dx * dx + dy * dy > 0.08 * 0.08) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function float32ArrayToBlob(vec: number[]): Buffer {
   const f32 = new Float32Array(vec.length);
@@ -46,9 +88,9 @@ export function canonicalPair(a: string, b: string): [string, string] {
  * (`must_not_link`, `must_link` with canonical face_id_a < face_id_b).
  */
 export function clusterAllFaces(db: Database.Database, threshold = FACE_COSINE_THRESHOLD): { clustersCount: number; facesAssigned: number } {
-  const faces = db
+  const allFaces = db
     .prepare(
-      `SELECT face_id, media_id, cluster_id, quality_score, embedding_blob, is_manual_override
+      `SELECT face_id, media_id, cluster_id, quality_score, bbox_norm_json, embedding_blob, is_manual_override
        FROM faces
        ORDER BY created_at ASC`
     )
@@ -57,11 +99,12 @@ export function clusterAllFaces(db: Database.Database, threshold = FACE_COSINE_T
     media_id: string;
     cluster_id: string | null;
     quality_score: number;
+    bbox_norm_json: string;
     embedding_blob: Buffer;
     is_manual_override: number;
   }>;
 
-  if (faces.length === 0) return { clustersCount: 0, facesAssigned: 0 };
+  if (allFaces.length === 0) return { clustersCount: 0, facesAssigned: 0 };
 
   const constraints = db
     .prepare('SELECT face_id_a, face_id_b, constraint_type FROM face_constraints')
@@ -69,12 +112,15 @@ export function clusterAllFaces(db: Database.Database, threshold = FACE_COSINE_T
 
   const mustNotLink = new Set<string>();
   const mustLinkPairs: Array<[string, string]> = [];
+  const mustLinkIds = new Set<string>();
   for (const c of constraints) {
     const [a, b] = canonicalPair(c.face_id_a, c.face_id_b);
     if (c.constraint_type === 'must_not_link') {
       mustNotLink.add(`${a}\0${b}`);
     } else {
       mustLinkPairs.push([a, b]);
+      mustLinkIds.add(a);
+      mustLinkIds.add(b);
     }
   }
 
@@ -83,6 +129,23 @@ export function clusterAllFaces(db: Database.Database, threshold = FACE_COSINE_T
     .all() as Array<{ cluster_id: string; name: string | null; hide_mode: string }>;
   const preservedClusterIds = new Set(existingNamed.filter((c) => c.name !== null || c.hide_mode !== 'none').map((c) => c.cluster_id));
   const namedClusterIds = new Set(existingNamed.filter((c) => c.name !== null).map((c) => c.cluster_id));
+
+  // Filter out noisy / occluded / non-face detections unless explicitly preserved or linked by the user
+  const faces = allFaces.filter(
+    (f) =>
+      f.quality_score >= CLUSTERING_MIN_QUALITY ||
+      f.is_manual_override === 1 ||
+      mustLinkIds.has(f.face_id) ||
+      (f.cluster_id !== null && preservedClusterIds.has(f.cluster_id))
+  );
+
+  if (faces.length === 0) {
+    db.transaction(() => {
+      db.prepare('UPDATE faces SET cluster_id = NULL').run();
+      db.prepare("DELETE FROM person_clusters WHERE entity_type = 'human' AND name IS NULL AND hide_mode = 'none'").run();
+    })();
+    return { clustersCount: 0, facesAssigned: 0 };
+  }
 
   const vectors = new Map<string, Float32Array>();
   for (const f of faces) vectors.set(f.face_id, blobToFloat32Array(f.embedding_blob));
@@ -262,8 +325,11 @@ interface CentroidGroup {
   faces: string[];
   faceSet: Set<string>;
   namedClusterId: string | null;
+  seedVec: Float32Array;
   sumVec: Float32Array;
   centroid: Float32Array;
+  coreCount: number;
+  mediaBoxes: Map<string, ParsedBboxCenter[]>;
 }
 
 function normalizeSumVector(sumVec: Float32Array): Float32Array {
@@ -277,11 +343,26 @@ function normalizeSumVector(sumVec: Float32Array): Float32Array {
   return out;
 }
 
-function addVecIntoGroup(g: CentroidGroup, fid: string, vec: Float32Array): void {
+function addVecIntoGroup(
+  g: CentroidGroup,
+  fid: string,
+  vec: Float32Array,
+  qualityScore: number,
+  mediaId: string,
+  bboxCenter: ParsedBboxCenter | null
+): void {
   g.faces.push(fid);
   g.faceSet.add(fid);
-  for (let i = 0; i < vec.length; i++) g.sumVec[i] += vec[i];
-  g.centroid = normalizeSumVector(g.sumVec);
+  if (bboxCenter) {
+    const arr = g.mediaBoxes.get(mediaId) ?? [];
+    arr.push(bboxCenter);
+    g.mediaBoxes.set(mediaId, arr);
+  }
+  if (qualityScore >= CORE_CENTROID_MIN_QUALITY || g.coreCount < 4) {
+    for (let i = 0; i < vec.length; i++) g.sumVec[i] += vec[i];
+    g.centroid = normalizeSumVector(g.sumVec);
+    g.coreCount += 1;
+  }
 }
 
 function groupConflictsWithFace(g: CentroidGroup, fid: string, mustNotMap: Map<string, Set<string>>): boolean {
@@ -293,8 +374,21 @@ function groupConflictsWithFace(g: CentroidGroup, fid: string, mustNotMap: Map<s
   return false;
 }
 
-function groupsConflict(a: CentroidGroup, b: CentroidGroup, mustNotMap: Map<string, Set<string>>): boolean {
+function groupsConflict(a: CentroidGroup, b: CentroidGroup, mustNotMap: Map<string, Set<string>>, pairSim: number): boolean {
   if (a.namedClusterId && b.namedClusterId && a.namedClusterId !== b.namedClusterId) return true;
+  if (pairSim < 0.78) {
+    for (const [mid, boxesA] of a.mediaBoxes) {
+      const boxesB = b.mediaBoxes.get(mid);
+      if (!boxesB) continue;
+      for (const ba of boxesA) {
+        for (const bb of boxesB) {
+          const dx = ba.cx - bb.cx;
+          const dy = ba.cy - bb.cy;
+          if (dx * dx + dy * dy > 0.08 * 0.08) return true;
+        }
+      }
+    }
+  }
   const [smaller, larger] = a.faces.length <= b.faces.length ? [a, b] : [b, a];
   for (const fid of smaller.faces) {
     if (groupConflictsWithFace(larger, fid, mustNotMap)) return true;
@@ -303,7 +397,7 @@ function groupsConflict(a: CentroidGroup, b: CentroidGroup, mustNotMap: Map<stri
 }
 
 function clusterLargeFacesCentroid(
-  faces: Array<{ face_id: string; cluster_id: string | null; quality_score: number; is_manual_override: number }>,
+  faces: Array<{ face_id: string; media_id: string; cluster_id: string | null; quality_score: number; bbox_norm_json: string; is_manual_override: number }>,
   vectors: Map<string, Float32Array>,
   mustNotLink: Set<string>,
   mustLinkPairs: Array<[string, string]>,
@@ -320,40 +414,56 @@ function clusterLargeFacesCentroid(
     mustNotMap.get(b)!.add(a);
   }
 
+  const bboxMap = new Map<string, ParsedBboxCenter | null>();
+  const faceMeta = new Map<string, { mediaId: string; qualityScore: number }>();
+  for (const f of faces) {
+    bboxMap.set(f.face_id, parseBboxCenter(f.bbox_norm_json));
+    faceMeta.set(f.face_id, { mediaId: f.media_id, qualityScore: f.quality_score });
+  }
+
   const assigned = new Set<string>();
   const groups: CentroidGroup[] = [];
 
   const createGroup = (seedId: string, namedClusterId: string | null = null): CentroidGroup => {
     const vec = vectors.get(seedId)!;
     const sumVec = new Float32Array(vec);
+    const meta = faceMeta.get(seedId)!;
+    const mediaBoxes = new Map<string, ParsedBboxCenter[]>();
+    const bc = bboxMap.get(seedId);
+    if (bc) mediaBoxes.set(meta.mediaId, [bc]);
     const g: CentroidGroup = {
       faces: [seedId],
       faceSet: new Set([seedId]),
       namedClusterId,
+      seedVec: vec,
       sumVec,
       centroid: normalizeSumVector(sumVec),
+      coreCount: 1,
+      mediaBoxes,
     };
     groups.push(g);
     assigned.add(seedId);
     return g;
   };
 
-  // Seed preserved (named / manual / hidden) groups first
-  const preservedBuckets = new Map<string, string[]>();
+  // Seed preserved (named / manual / hidden) groups first, ordered by best quality for strong exemplar
+  const preservedBuckets = new Map<string, typeof faces>();
   for (const f of faces) {
     if (f.cluster_id && (f.is_manual_override === 1 || preservedClusterIds.has(f.cluster_id))) {
       const arr = preservedBuckets.get(f.cluster_id) ?? [];
-      arr.push(f.face_id);
+      arr.push(f);
       preservedBuckets.set(f.cluster_id, arr);
     }
   }
-  for (const [cid, fids] of preservedBuckets) {
+  for (const [cid, bucketFaces] of preservedBuckets) {
+    bucketFaces.sort((a, b) => b.quality_score - a.quality_score);
     const namedId = namedClusterIds.has(cid) ? cid : null;
-    const g = createGroup(fids[0], namedId);
-    for (let i = 1; i < fids.length; i++) {
-      if (!groupConflictsWithFace(g, fids[i], mustNotMap)) {
-        addVecIntoGroup(g, fids[i], vectors.get(fids[i])!);
-        assigned.add(fids[i]);
+    const g = createGroup(bucketFaces[0].face_id, namedId);
+    for (let i = 1; i < bucketFaces.length; i++) {
+      const f = bucketFaces[i];
+      if (!groupConflictsWithFace(g, f.face_id, mustNotMap)) {
+        addVecIntoGroup(g, f.face_id, vectors.get(f.face_id)!, f.quality_score, f.media_id, bboxMap.get(f.face_id) ?? null);
+        assigned.add(f.face_id);
       }
     }
   }
@@ -367,23 +477,26 @@ function clusterLargeFacesCentroid(
     if (!vectors.has(a) || !vectors.has(b)) continue;
     const ga = faceToGroup.get(a);
     const gb = faceToGroup.get(b);
+    const ma = faceMeta.get(a)!;
+    const mb = faceMeta.get(b)!;
     if (!ga && !gb) {
       const g = createGroup(a, null);
-      addVecIntoGroup(g, b, vectors.get(b)!);
+      addVecIntoGroup(g, b, vectors.get(b)!, mb.qualityScore, mb.mediaId, bboxMap.get(b) ?? null);
       assigned.add(b);
       faceToGroup.set(a, g);
       faceToGroup.set(b, g);
     } else if (ga && !gb) {
-      addVecIntoGroup(ga, b, vectors.get(b)!);
+      addVecIntoGroup(ga, b, vectors.get(b)!, mb.qualityScore, mb.mediaId, bboxMap.get(b) ?? null);
       assigned.add(b);
       faceToGroup.set(b, ga);
     } else if (!ga && gb) {
-      addVecIntoGroup(gb, a, vectors.get(a)!);
+      addVecIntoGroup(gb, a, vectors.get(a)!, ma.qualityScore, ma.mediaId, bboxMap.get(a) ?? null);
       assigned.add(a);
       faceToGroup.set(a, gb);
     } else if (ga && gb && ga !== gb) {
       for (const fid of gb.faces) {
-        addVecIntoGroup(ga, fid, vectors.get(fid)!);
+        const mf = faceMeta.get(fid)!;
+        addVecIntoGroup(ga, fid, vectors.get(fid)!, mf.qualityScore, mf.mediaId, bboxMap.get(fid) ?? null);
         faceToGroup.set(fid, ga);
       }
       gb.faces = [];
@@ -392,32 +505,39 @@ function clusterLargeFacesCentroid(
   }
 
   // Assign remaining faces sorted by highest quality_score so crisp frontal faces anchor centroids
+  const seedGuard = Math.max(0.46, threshold - 0.1);
   const remaining = faces
     .filter((f) => !assigned.has(f.face_id))
     .sort((a, b) => b.quality_score - a.quality_score);
 
   for (const f of remaining) {
     const vec = vectors.get(f.face_id)!;
+    const fBox = bboxMap.get(f.face_id) ?? null;
     let bestGroup: CentroidGroup | null = null;
     let bestSim = threshold;
     for (const g of groups) {
       if (g.faces.length === 0) continue;
       const sim = cosineSimilarity(vec, g.centroid);
-      if (sim >= bestSim && !groupConflictsWithFace(g, f.face_id, mustNotMap)) {
+      if (
+        sim >= bestSim &&
+        cosineSimilarity(vec, g.seedVec) >= seedGuard &&
+        !samePhotoDistinctFaceConflict(g.mediaBoxes, f.media_id, fBox, sim) &&
+        !groupConflictsWithFace(g, f.face_id, mustNotMap)
+      ) {
         bestSim = sim;
         bestGroup = g;
       }
     }
     if (bestGroup) {
-      addVecIntoGroup(bestGroup, f.face_id, vec);
+      addVecIntoGroup(bestGroup, f.face_id, vec, f.quality_score, f.media_id, fBox);
       assigned.add(f.face_id);
     } else {
       createGroup(f.face_id, null);
     }
   }
 
-  // Merge compatible centroids in O(K^2)
-  const mergeThresh = Math.max(threshold, 0.52);
+  // Merge strictly compatible centroids in O(K^2) with reciprocal seed check
+  const mergeThresh = Math.max(threshold + 0.06, 0.64);
   let activeGroups = groups.filter((g) => g.faces.length > 0).sort((a, b) => b.faces.length - a.faces.length);
   for (let i = 0; i < activeGroups.length; i++) {
     const gi = activeGroups[i];
@@ -425,8 +545,17 @@ function clusterLargeFacesCentroid(
     for (let j = i + 1; j < activeGroups.length; j++) {
       const gj = activeGroups[j];
       if (gj.faces.length === 0) continue;
-      if (cosineSimilarity(gi.centroid, gj.centroid) >= mergeThresh && !groupsConflict(gi, gj, mustNotMap)) {
-        for (const fid of gj.faces) addVecIntoGroup(gi, fid, vectors.get(fid)!);
+      const sim = cosineSimilarity(gi.centroid, gj.centroid);
+      if (
+        sim >= mergeThresh &&
+        cosineSimilarity(gi.seedVec, gj.centroid) >= 0.56 &&
+        cosineSimilarity(gj.seedVec, gi.centroid) >= 0.56 &&
+        !groupsConflict(gi, gj, mustNotMap, sim)
+      ) {
+        for (const fid of gj.faces) {
+          const mf = faceMeta.get(fid)!;
+          addVecIntoGroup(gi, fid, vectors.get(fid)!, mf.qualityScore, mf.mediaId, bboxMap.get(fid) ?? null);
+        }
         gi.namedClusterId = gi.namedClusterId ?? gj.namedClusterId;
         gj.faces = [];
         gj.faceSet.clear();
@@ -477,19 +606,21 @@ export function assignIncrementalFaces(
   }
 
   const placeholdersNew = newFaceIds.map(() => '?').join(',');
-  const newFaces = db
-    .prepare(
-      `SELECT face_id, media_id, quality_score, embedding_blob
-       FROM faces
-       WHERE face_id IN (${placeholdersNew})
-       ORDER BY quality_score DESC`
-    )
-    .all(...newFaceIds) as Array<{
-    face_id: string;
-    media_id: string;
-    quality_score: number;
-    embedding_blob: Buffer;
-  }>;
+  const newFaces = (
+    db
+      .prepare(
+        `SELECT face_id, media_id, quality_score, embedding_blob
+         FROM faces
+         WHERE face_id IN (${placeholdersNew})
+         ORDER BY quality_score DESC`
+      )
+      .all(...newFaceIds) as Array<{
+      face_id: string;
+      media_id: string;
+      quality_score: number;
+      embedding_blob: Buffer;
+    }>
+  ).filter((f) => f.quality_score >= CLUSTERING_MIN_QUALITY);
 
   interface LiveCluster {
     clusterId: string;
@@ -534,8 +665,10 @@ export function assignIncrementalFaces(
 
     if (best) {
       best.faceCount += 1;
-      for (let i = 0; i < vec.length; i++) best.sumVec[i] += vec[i];
-      best.centroid = normalizeSumVector(best.sumVec);
+      if (f.quality_score >= CORE_CENTROID_MIN_QUALITY || best.faceCount <= 4) {
+        for (let i = 0; i < vec.length; i++) best.sumVec[i] += vec[i];
+        best.centroid = normalizeSumVector(best.sumVec);
+      }
       if (f.quality_score > best.coverQuality || !best.coverFaceId) {
         best.coverFaceId = f.face_id;
         best.coverQuality = f.quality_score;

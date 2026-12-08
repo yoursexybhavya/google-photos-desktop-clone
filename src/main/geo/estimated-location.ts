@@ -7,7 +7,9 @@ const STOPWORDS = new Set([
   'photos', 'photo', 'videos', 'video', 'documents', 'document', 'screenshots', 'screenshot',
   'downloads', 'saved', 'undated', 'google', 'organized', 'trip', 'gathering', 'album',
   'img', 'jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec',
-  'users', 'pictures', 'iphone', 'volumes',
+  'users', 'pictures', 'iphone', 'volumes', 'wedding', 'weddings', 'home', 'wall', 'drop',
+  'papa', 'mama', 'dada', 'nana', 'studio', 'camera', 'whatsapp', 'untitled', 'mount',
+  'pics', 'family', 'memories', 'backup', 'new', 'old', 'all', 'edited', 'export',
 ]);
 
 const TEMPORAL_WINDOW_MS = 30 * 60 * 1000;

@@ -102,21 +102,31 @@ export async function resolvePlayableVideo(
     const ffmpegBin = findBinary('ffmpeg');
 
     try {
-      await execFileAsync(ffmpegBin, [
-        '-y',
-        '-v', 'error',
-        '-i', sourcePath,
-        '-map', '0:v:0',
-        '-map', '0:a:0?',
-        '-c:v', 'libx264',
-        '-preset', 'veryfast',
-        '-crf', '22',
-        '-pix_fmt', 'yuv420p',
-        '-c:a', 'aac',
-        '-b:a', '128k',
-        '-movflags', '+faststart',
-        tmpPath,
-      ]);
+      const commonHead = ['-y', '-nostdin', '-v', 'error', '-i', sourcePath, '-map', '0:v:0', '-map', '0:a:0?'];
+      const tailAudio = ['-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', tmpPath];
+
+      let transcodedOk = false;
+      if (process.platform === 'darwin') {
+        try {
+          await execFileAsync(
+            ffmpegBin,
+            [...commonHead, '-c:v', 'h264_videotoolbox', '-b:v', '6M', '-pix_fmt', 'yuv420p', ...tailAudio],
+            { maxBuffer: 8 * 1024 * 1024 }
+          );
+          transcodedOk = fs.existsSync(tmpPath) && fs.statSync(tmpPath).size > 0;
+        } catch {
+          if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+        }
+      }
+
+      if (!transcodedOk) {
+        await execFileAsync(
+          ffmpegBin,
+          [...commonHead, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p', ...tailAudio],
+          { maxBuffer: 8 * 1024 * 1024 }
+        );
+      }
+
       fs.renameSync(tmpPath, transcodeOutPath);
       return { filePath: transcodeOutPath, mimeType: 'video/mp4', transcoded: true };
     } catch (err) {

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { PersonClusterRecord, PersonFaceSample, TimelineItemDescriptor } from '../../../shared/platform-bridge';
+import { createPortal } from 'react-dom';
+import type { MergeCandidateRecord, PersonClusterRecord, PersonFaceSample, TimelineItemDescriptor } from '../../../shared/platform-bridge';
 import { packJustifiedRows } from '../timeline/justified-layout';
 import { LightboxModal } from '../lightbox/LightboxModal';
 import { MergeConfirmModal } from './MergeConfirmModal';
@@ -20,7 +21,11 @@ export function PersonDetailView({ cluster, allClusters = [], onBack, onUpdated 
   const [faces, setFaces] = useState<PersonFaceSample[]>([]);
   const [selectedFaceIds, setSelectedFaceIds] = useState<Set<string>>(new Set());
   const [nameInput, setNameInput] = useState(cluster.name ?? '');
-  const [mergePrompt, setMergePrompt] = useState<{ target: PersonClusterRecord; name: string } | null>(null);
+  const [mergePrompt, setMergePrompt] = useState<{ target: PersonClusterRecord; name: string; viaRename: boolean } | null>(null);
+  const [mergePickerOpen, setMergePickerOpen] = useState(false);
+  const [mergeCandidates, setMergeCandidates] = useState<MergeCandidateRecord[]>([]);
+  const [mergeSearch, setMergeSearch] = useState('');
+  const [mergeLoading, setMergeLoading] = useState(false);
   const [lightboxId, setLightboxId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -58,19 +63,50 @@ export function PersonDetailView({ cluster, allClusters = [], onBack, onUpdated 
     if (!window.gphotos || !nameInput.trim()) return;
     const res = await window.gphotos.renamePersonCluster(cluster.clusterId, nameInput.trim(), false);
     if (res.status === 'merge_required') {
-      setMergePrompt({ target: res.targetCluster, name: nameInput.trim() });
+      setMergePrompt({ target: res.targetCluster, name: nameInput.trim(), viaRename: true });
     } else {
       onUpdated();
     }
   };
 
+  const handleOpenMergePicker = async () => {
+    setMergePickerOpen(true);
+    setMergeSearch('');
+    if (!window.gphotos) return;
+    setMergeLoading(true);
+    try {
+      const list = await window.gphotos.getMergeCandidates(cluster.clusterId);
+      setMergeCandidates(list);
+    } catch {
+      setMergeCandidates(
+        allClusters
+          .filter((c) => c.clusterId !== cluster.clusterId && c.entityType === cluster.entityType)
+          .map((c) => ({ ...c, similarity: 0 }))
+      );
+    } finally {
+      setMergeLoading(false);
+    }
+  };
+
   const handleConfirmMerge = async () => {
     if (!window.gphotos || !mergePrompt) return;
-    await window.gphotos.renamePersonCluster(cluster.clusterId, mergePrompt.name, true);
+    if (mergePrompt.viaRename) {
+      await window.gphotos.renamePersonCluster(cluster.clusterId, mergePrompt.name, true);
+    } else {
+      await window.gphotos.mergePersonClusters(cluster.clusterId, mergePrompt.target.clusterId);
+    }
     setMergePrompt(null);
     onUpdated();
     onBack();
   };
+
+  const filteredMergeCandidates = useMemo(() => {
+    const q = mergeSearch.trim().toLowerCase();
+    const list = q
+      ? mergeCandidates.filter((c) => (c.name ?? 'unnamed').toLowerCase().includes(q))
+      : mergeCandidates;
+    return list.slice(0, 120);
+  }, [mergeCandidates, mergeSearch]);
 
   const handleRemoveSelectedFaces = async () => {
     if (!window.gphotos || selectedFaceIds.size === 0) return;
@@ -127,28 +163,16 @@ export function PersonDetailView({ cluster, allClusters = [], onBack, onUpdated 
             Review Faces ({faces.length})
           </button>
           {allClusters.filter((c) => c.clusterId !== cluster.clusterId && c.entityType === cluster.entityType).length > 0 && (
-            <select
-              value=""
-              onChange={(e) => {
-                const targetId = e.target.value;
-                const target = allClusters.find((c) => c.clusterId === targetId);
-                if (target) {
-                  setMergePrompt({ target, name: target.name ?? cluster.name ?? 'Same person' });
-                }
-              }}
-              className="input"
-              style={{ width: 'auto', padding: '6px 28px 6px 10px' }}
-              title="Merge this group into another person"
+            <button
+              type="button"
+              data-testid="open-merge-picker-btn"
+              onClick={() => void handleOpenMergePicker()}
+              className="btn btn-sm"
+              title="Browse people by face photo and merge into the same person (across ages or angles)"
             >
-              <option value="">Merge into…</option>
-              {allClusters
-                .filter((c) => c.clusterId !== cluster.clusterId && c.entityType === cluster.entityType)
-                .map((c) => (
-                  <option key={c.clusterId} value={c.clusterId}>
-                    {c.name || `Unnamed (${c.faceCount} faces)`}
-                  </option>
-                ))}
-            </select>
+              <Icon name="people" size={14} />
+              Merge into…
+            </button>
           )}
           <select
             value={cluster.hideMode}
@@ -226,6 +250,98 @@ export function PersonDetailView({ cluster, allClusters = [], onBack, onUpdated 
           ))}
         </div>
       )}
+
+      {mergePickerOpen &&
+        createPortal(
+          <div className="modal-backdrop" onClick={() => setMergePickerOpen(false)}>
+            <div
+              className="modal merge-picker-modal"
+              data-testid="merge-picker-modal"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="mp-head">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <div className="face-avatar" style={{ width: 42, height: 42, margin: 0 }}>
+                    {cluster.coverFaceUrl && <img src={cluster.coverFaceUrl} alt="" />}
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 15, fontWeight: 700 }}>Merge {cluster.name || 'this person'} into…</div>
+                    <div className="muted" style={{ fontSize: 12 }}>
+                      Pick by face photo (closest matches &amp; different-age candidates shown first)
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setMergePickerOpen(false)}
+                  aria-label="Close merge picker"
+                >
+                  <Icon name="x" size={14} />
+                </button>
+              </div>
+
+              <input
+                type="search"
+                data-testid="merge-picker-search"
+                value={mergeSearch}
+                onChange={(e) => setMergeSearch(e.target.value)}
+                placeholder="Filter by person name…"
+                className="input"
+                autoFocus
+              />
+
+              {mergeLoading ? (
+                <div className="muted" style={{ padding: 24, textAlign: 'center', fontSize: 13 }}>
+                  Finding visual face matches…
+                </div>
+              ) : filteredMergeCandidates.length === 0 ? (
+                <div className="muted" style={{ padding: 24, textAlign: 'center', fontSize: 13 }}>
+                  No matching people groups found.
+                </div>
+              ) : (
+                <div className="mp-grid">
+                  {filteredMergeCandidates.map((c) => {
+                    const pct = Math.round(c.similarity * 100);
+                    const isLikely = c.similarity >= 0.4;
+                    return (
+                      <button
+                        key={c.clusterId}
+                        type="button"
+                        data-testid={`merge-candidate-${c.clusterId}`}
+                        className={`mp-card${isLikely ? ' is-suggested' : ''}`}
+                        onClick={() => {
+                          setMergePickerOpen(false);
+                          setMergePrompt({
+                            target: c,
+                            name: c.name || cluster.name || 'this person',
+                            viaRename: false,
+                          });
+                        }}
+                      >
+                        <div className="face-avatar mp-avatar">
+                          {c.coverFaceUrl ? (
+                            <img src={c.coverFaceUrl} loading="lazy" alt={c.name ?? ''} />
+                          ) : (
+                            <span className="face-avatar-fallback">{(c.name?.[0] ?? '?').toUpperCase()}</span>
+                          )}
+                        </div>
+                        <div className="mp-name truncate">{c.name || 'Unnamed'}</div>
+                        <div className="mp-meta tnum">{c.faceCount.toLocaleString()} faces</div>
+                        {isLikely && (
+                          <span className="mp-badge tnum" title="Strong visual similarity (same person at different age or angle)">
+                            {pct}% look match
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
 
       {mergePrompt && (
         <MergeConfirmModal

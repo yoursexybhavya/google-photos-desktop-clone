@@ -11,6 +11,7 @@ export function PeopleGridView(): React.ReactElement {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
+  const [reclustering, setReclustering] = useState(false);
 
   const refresh = useCallback(async () => {
     if (!window.gphotos) return;
@@ -64,6 +65,21 @@ export function PeopleGridView(): React.ReactElement {
     setScanStatus(st);
   };
 
+  const handleRecluster = async () => {
+    if (!window.gphotos || reclustering) return;
+    setReclustering(true);
+    setStatusMsg(null);
+    try {
+      const res = await window.gphotos.reclusterFaces();
+      await refresh();
+      setStatusMsg(
+        `Re-clustered ${res.facesAssigned.toLocaleString()} quality-verified faces into ${res.clustersCount.toLocaleString()} clean people groups (zero drive rescan needed).`
+      );
+    } finally {
+      setReclustering(false);
+    }
+  };
+
   const handleResetScan = async () => {
     if (!window.gphotos || resetting) return;
     setResetting(true);
@@ -106,16 +122,29 @@ export function PeopleGridView(): React.ReactElement {
 
         <div className="people-actions">
           {(scanStatus?.facesTotal ?? 0) > 0 && !scanning && (
-            <button
-              type="button"
-              disabled={resetting}
-              onClick={() => void handleResetScan()}
-              className="btn btn-sm"
-              title="Clear old auto-detected faces (keeps manual splits) and prepare a clean rescan"
-            >
-              <Icon name="refresh" size={14} />
-              {resetting ? 'Resetting…' : 'Rebuild Faces'}
-            </button>
+            <>
+              <button
+                type="button"
+                data-testid="people-recluster-btn"
+                disabled={reclustering || resetting}
+                onClick={() => void handleRecluster()}
+                className="btn btn-sm"
+                title="Refine people groups cleanly from locally cached face embeddings without rescanning drives"
+              >
+                <Icon name="people" size={14} />
+                {reclustering ? 'Grouping…' : 'Re-cluster'}
+              </button>
+              <button
+                type="button"
+                disabled={resetting || reclustering}
+                onClick={() => void handleResetScan()}
+                className="btn btn-sm"
+                title="Clear old auto-detected faces (keeps manual splits) and prepare a clean rescan"
+              >
+                <Icon name="refresh" size={14} />
+                {resetting ? 'Resetting…' : 'Rebuild Faces'}
+              </button>
+            </>
           )}
           {scanning ? (
             <button type="button" onClick={() => void handleStopScan()} className="btn btn-danger btn-sm">

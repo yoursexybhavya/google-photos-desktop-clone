@@ -20,6 +20,7 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
   const [showInfo, setShowInfo] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [playLive, setPlayLive] = useState(false);
+  const [videoLoading, setVideoLoading] = useState(false);
   const [activeMemberId, setActiveMemberId] = useState<string>(mediaId);
 
   useEffect(() => {
@@ -170,7 +171,8 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
 
   useEffect(() => {
     setMediaError(null);
-  }, [mediaId, activeMemberId, playLive, activeUrl]);
+    setVideoLoading(displayMimeType === 'video' && !isOffline);
+  }, [mediaId, activeMemberId, playLive, activeUrl, displayMimeType, isOffline]);
 
   return (
     <div
@@ -336,16 +338,31 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
               </div>
             </>
           ) : displayMimeType === 'video' ? (
-            <video
-              key={displayOriginalUrl}
-              src={displayOriginalUrl}
-              poster={displayPreviewUrl}
-              controls
-              autoPlay
-              playsInline
-              className="lb-media"
-              onError={() => setMediaError('Unable to play video file.')}
-            />
+            <>
+              <video
+                data-testid="lightbox-video"
+                key={displayOriginalUrl}
+                src={displayOriginalUrl}
+                poster={displayPreviewUrl}
+                controls
+                autoPlay
+                playsInline
+                className="lb-media"
+                onCanPlay={() => setVideoLoading(false)}
+                onPlaying={() => setVideoLoading(false)}
+                onWaiting={() => setVideoLoading(true)}
+                onError={() => {
+                  setVideoLoading(false);
+                  setMediaError('Unable to play video file.');
+                }}
+              />
+              {videoLoading && (
+                <div className="lb-offline-notice" data-testid="lightbox-video-loading">
+                  <span className="loading-spin" />
+                  <span>Preparing video playback…</span>
+                </div>
+              )}
+            </>
           ) : !isOffline && playLive && detail.liveVideoUrl ? (
             <video
               data-testid="lightbox-live-video"
