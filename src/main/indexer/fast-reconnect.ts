@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import type Database from 'better-sqlite3';
 import {
   ExtractedFileMetadata,
@@ -143,6 +144,28 @@ export async function scanWatchRoot(
     throw new Error(`Volume ${root.volume_id} has no known mount path`);
   }
 
+  const watchRootAbs =
+    mountPath === '/'
+      ? `/${root.relative_root_path}`
+      : root.relative_root_path
+        ? `${mountPath}/${root.relative_root_path}`
+        : mountPath;
+
+  // Guard: if volume/watch root is unmounted right now, mark drive_offline WITHOUT wiping or marking items 'missing'
+  if (!fs.existsSync(mountPath) || !fs.existsSync(watchRootAbs)) {
+    markVolumeOffline(db, root.volume_id);
+    return {
+      rootId: root.root_id,
+      volumeId: root.volume_id,
+      totalScanned: 0,
+      statMatched: 0,
+      movedMatched: 0,
+      newlyIndexed: 0,
+      markedMissing: 0,
+      elapsedMs: Date.now() - startedAt,
+    };
+  }
+
   // Step 1: Update mount status & snapshot existing items into RAM
   const now = Date.now();
   db.prepare('UPDATE volumes SET is_online = 1, last_mount_path = ?, last_seen_at = ? WHERE volume_id = ?').run(
@@ -170,13 +193,6 @@ export async function scanWatchRoot(
     list.push(row);
     byHashSize.set(key, list);
   }
-
-  const watchRootAbs =
-    mountPath === '/'
-      ? `/${root.relative_root_path}`
-      : root.relative_root_path
-        ? `${mountPath}/${root.relative_root_path}`
-        : mountPath;
 
   const walked = walkWatchRoot(watchRootAbs, mountPath);
 

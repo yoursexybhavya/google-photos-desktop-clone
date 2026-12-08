@@ -16,9 +16,140 @@ interface MediaServeRow {
   is_online: number;
 }
 
+const TRANSPARENT_TILE_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+  'base64'
+);
+
+type MapTileLayer = 'satellite';
+
+interface AppleSatelliteSession {
+  domain: string;
+  pathTemplate: string;
+  fetchedAt: number;
+}
+
+class AppleMapKitTileClient {
+  private session: AppleSatelliteSession | null = null;
+  private refreshing: Promise<AppleSatelliteSession | null> | null = null;
+  private cooldownUntil = 0;
+
+  private static readonly USER_AGENT =
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15';
+
+  private async refreshSession(force = false): Promise<AppleSatelliteSession | null> {
+    if (!force && this.session && Date.now() - this.session.fetchedAt < 20 * 60 * 1000) {
+      return this.session;
+    }
+    if (!force && Date.now() < this.cooldownUntil) {
+      return this.session;
+    }
+    if (this.refreshing) return this.refreshing;
+
+    this.refreshing = (async () => {
+      try {
+        const tokRes = await fetch('https://duckduckgo.com/local.js?get_mk_token=1', {
+          signal: AbortSignal.timeout(4000),
+          headers: { 'User-Agent': AppleMapKitTileClient.USER_AGENT },
+        });
+        if (!tokRes.ok) {
+          this.cooldownUntil = Date.now() + 60_000;
+          return null;
+        }
+        const token = (await tokRes.text()).trim();
+        if (!token || token.length < 40) {
+          this.cooldownUntil = Date.now() + 60_000;
+          return null;
+        }
+
+        const bootRes = await fetch(
+          'https://cdn.apple-mapkit.com/ma/bootstrap?apiVersion=2&mkjsVersion=5.78.1&poi=1',
+          {
+            signal: AbortSignal.timeout(4500),
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Origin: 'https://duckduckgo.com',
+              Referer: 'https://duckduckgo.com/',
+              'User-Agent': AppleMapKitTileClient.USER_AGENT,
+            },
+          }
+        );
+        if (!bootRes.ok) {
+          this.cooldownUntil = Date.now() + 60_000;
+          return null;
+        }
+        const boot = (await bootRes.json()) as {
+          tileSources?: Array<{
+            tileSource?: string;
+            domains?: string[];
+            path?: string;
+          }>;
+        };
+        const sat = boot.tileSources?.find((t) => t.tileSource === 'satellite');
+        const domain = sat?.domains?.[0];
+        const pathTemplate = sat?.path;
+        if (!domain || !pathTemplate) {
+          this.cooldownUntil = Date.now() + 60_000;
+          return null;
+        }
+
+        this.session = { domain, pathTemplate, fetchedAt: Date.now() };
+        return this.session;
+      } catch {
+        this.cooldownUntil = Date.now() + 60_000;
+        return null;
+      } finally {
+        this.refreshing = null;
+      }
+    })();
+
+    return this.refreshing;
+  }
+
+  private buildTileUrl(s: AppleSatelliteSession, z: number, x: number, y: number): string {
+    const cleanPath = s.pathTemplate
+      .replace(/\{\{?tileSizeIndex\}?\}/g, '2') // size=2 -> 512x512 HD Retina tiles
+      .replace(/\{\{?resolution\}?\}/g, '1')
+      .replace(/\{\{?z\}?\}/g, String(z))
+      .replace(/\{\{?x\}?\}/g, String(x))
+      .replace(/\{\{?y\}?\}/g, String(y));
+    return `https://${s.domain}${cleanPath}`;
+  }
+
+  async fetchSatelliteTile(z: number, x: number, y: number): Promise<Buffer | null> {
+    let sess = await this.refreshSession(false);
+    if (!sess) return null;
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const url = this.buildTileUrl(sess, z, x, y);
+        const res = await fetch(url, {
+          signal: AbortSignal.timeout(4500),
+          headers: { 'User-Agent': AppleMapKitTileClient.USER_AGENT },
+        });
+        if ((res.status === 401 || res.status === 403) && attempt === 0) {
+          sess = await this.refreshSession(true);
+          if (!sess) return null;
+          continue;
+        }
+        if (!res.ok) return null;
+        const buf = Buffer.from(await res.arrayBuffer());
+        // Valid JPEG starts with FF D8
+        if (buf.length < 300 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
+        return buf;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
 export class LocalMediaServer {
   private readonly server: http.Server;
   private readonly token: string;
+  private readonly tileInFlight = new Map<string, Promise<Buffer | null>>();
+  private readonly appleMapKit = new AppleMapKitTileClient();
   private port = 0;
 
   constructor(
@@ -64,6 +195,10 @@ export class LocalMediaServer {
 
   getFaceUrl(faceId: string): string {
     return `http://127.0.0.1:${this.port}/faces/${encodeURIComponent(faceId)}?token=${this.token}`;
+  }
+
+  getMapTileTemplate(layer: MapTileLayer): string {
+    return `http://127.0.0.1:${this.port}/maptile/${layer}/{z}/{x}/{y}?token=${this.token}`;
   }
 
   private verifyToken(provided: string | null): boolean {
@@ -125,6 +260,11 @@ export class LocalMediaServer {
         return;
       }
 
+      if (url.pathname.startsWith('/maptile/')) {
+        await this.handleMapTileRequest(url.pathname, res);
+        return;
+      }
+
       if (url.pathname.startsWith('/faces/')) {
         const faceId = decodeURIComponent(url.pathname.slice('/faces/'.length)).replace(/[^a-zA-Z0-9_-]/g, '');
         const shard = faceId.slice(0, 2).toLowerCase();
@@ -178,11 +318,16 @@ export class LocalMediaServer {
           return;
         }
 
-        // Offline graceful fallback: serve cached 1600px preview when original drive is disconnected
+        // Offline graceful fallback: serve cached 1600px preview or 384px grid thumb when original drive is disconnected
         if (!row.is_online || !row.last_mount_path) {
           const cachedPreview = this.thumbCache.getCachedPath(mediaId, 'preview');
           if (fs.existsSync(cachedPreview)) {
             this.streamFile(req, res, cachedPreview, 'image/jpeg', 'no-cache');
+            return;
+          }
+          const cachedGrid = this.thumbCache.getCachedPath(mediaId, 'grid');
+          if (fs.existsSync(cachedGrid)) {
+            this.streamFile(req, res, cachedGrid, 'image/jpeg', 'no-cache');
             return;
           }
           res.writeHead(404, { 'Content-Type': 'application/json' });
@@ -288,5 +433,112 @@ export class LocalMediaServer {
       'Cache-Control': cacheControl,
     });
     fs.createReadStream(filePath).pipe(res);
+  }
+
+  private writeTileAtomic(filePath: string, buf: Buffer): void {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, buf);
+    fs.renameSync(tmp, filePath);
+  }
+
+  private async handleMapTileRequest(pathname: string, res: http.ServerResponse): Promise<void> {
+    const m = pathname.match(/^\/maptile\/satellite\/(\d+)\/(\d+)\/(\d+)$/);
+    if (!m) {
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
+      res.end(TRANSPARENT_TILE_PNG);
+      return;
+    }
+
+    const z = Number(m[1]);
+    const x = Number(m[2]);
+    const y = Number(m[3]);
+    const maxCoord = 1 << Math.min(21, z);
+    if (z < 0 || z > 20 || x < 0 || y < 0 || x >= maxCoord || y >= maxCoord) {
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
+      res.end(TRANSPARENT_TILE_PNG);
+      return;
+    }
+
+    const appleCache = path.join(this.appSupportDir, 'cache', 'maptiles-v5', 'apple_sat', String(z), String(x), `${y}.jpg`);
+    if (fs.existsSync(appleCache)) {
+      const buf = fs.readFileSync(appleCache);
+      res.writeHead(200, {
+        'Content-Type': 'image/jpeg',
+        'Content-Length': buf.length,
+        'Cache-Control': 'public, max-age=2592000',
+      });
+      res.end(buf);
+      return;
+    }
+
+    const googleCache = path.join(this.appSupportDir, 'cache', 'maptiles-v5', 'google_sat_2x', String(z), String(x), `${y}.jpg`);
+    if (process.env.FOTOSK_OFFLINE_ONLY === '1') {
+      if (fs.existsSync(googleCache)) {
+        const buf = fs.readFileSync(googleCache);
+        res.writeHead(200, {
+          'Content-Type': 'image/jpeg',
+          'Content-Length': buf.length,
+          'Cache-Control': 'public, max-age=604800',
+        });
+        res.end(buf);
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
+      res.end(TRANSPARENT_TILE_PNG);
+      return;
+    }
+
+    const key = `sat/${z}/${x}/${y}`;
+    let pending = this.tileInFlight.get(key);
+    if (!pending) {
+      pending = (async () => {
+        try {
+          // 1. Primary: Apple MapKit 512x512 HD Retina satellite imagery
+          const appleBuf = await this.appleMapKit.fetchSatelliteTile(z, x, y);
+          if (appleBuf) {
+            this.writeTileAtomic(appleCache, appleBuf);
+            return appleBuf;
+          }
+
+          // 2. Fallback: Cached Google @2x 512x512 or live Google @2x 512x512 fetch
+          if (fs.existsSync(googleCache)) {
+            return fs.readFileSync(googleCache);
+          }
+          const shard = (x + y) % 4;
+          const googleUrl = `https://mt${shard}.google.com/vt/lyrs=s&x=${x}&y=${y}&z=${z}&scale=2`;
+          const resp = await fetch(googleUrl, {
+            signal: AbortSignal.timeout(4000),
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            },
+          });
+          if (!resp.ok) return null;
+          const arr = Buffer.from(await resp.arrayBuffer());
+          if (arr.length < 300) return null;
+          this.writeTileAtomic(googleCache, arr);
+          return arr;
+        } catch {
+          return null;
+        } finally {
+          this.tileInFlight.delete(key);
+        }
+      })();
+      this.tileInFlight.set(key, pending);
+    }
+
+    const fetched = await pending;
+    if (!fetched) {
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
+      res.end(TRANSPARENT_TILE_PNG);
+      return;
+    }
+
+    res.writeHead(200, {
+      'Content-Type': 'image/jpeg',
+      'Content-Length': fetched.length,
+      'Cache-Control': 'public, max-age=2592000',
+    });
+    res.end(fetched);
   }
 }

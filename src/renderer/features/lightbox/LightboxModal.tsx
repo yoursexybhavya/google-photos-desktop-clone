@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { MediaDetail } from '../../../shared/platform-bridge';
 import { InfoPanel } from './InfoPanel';
 import { Icon } from '../../icons';
@@ -8,73 +8,169 @@ interface LightboxModalProps {
   onClose: () => void;
   onNavigate: (delta: -1 | 1) => void;
   onMutated: () => void;
+  onOpenOnMap?: (target: { lat: number; lon: number; zoom?: number; mediaId?: string }) => void;
 }
 
-export function LightboxModal({ mediaId, onClose, onNavigate, onMutated }: LightboxModalProps): React.ReactElement {
+export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenOnMap }: LightboxModalProps): React.ReactElement {
   const [detail, setDetail] = useState<MediaDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [showInfo, setShowInfo] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [playLive, setPlayLive] = useState(false);
   const [activeMemberId, setActiveMemberId] = useState<string>(mediaId);
 
   useEffect(() => {
+    let cancelled = false;
     setActiveMemberId(mediaId);
     setPlayLive(false);
-    void window.gphotos?.getMediaDetail(mediaId).then(setDetail);
+    setDetail(null);
+    setLoading(true);
+    setLoadError(null);
+    setMediaError(null);
+    setActionError(null);
+
+    if (!window.gphotos) {
+      setLoading(false);
+      setLoadError('Desktop API unavailable.');
+      return;
+    }
+
+    window.gphotos
+      .getMediaDetail(mediaId)
+      .then((res) => {
+        if (cancelled) return;
+        if (!res) {
+          setLoadError('Media item not found.');
+        } else {
+          setDetail(res);
+        }
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setLoadError(err instanceof Error ? err.message : 'Failed to load media details.');
+        setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [mediaId]);
 
-  const handleToggleFavorite = async () => {
+  const handleToggleFavorite = useCallback(async () => {
     if (!detail || !window.gphotos) return;
     const next = !detail.isFavorite;
-    await window.gphotos.setFavorite([detail.mediaId], next);
-    setDetail({ ...detail, isFavorite: next });
-    onMutated();
-  };
+    setActionError(null);
+    try {
+      await window.gphotos.setFavorite([detail.mediaId], next);
+      setDetail((prev) => (prev ? { ...prev, isFavorite: next } : prev));
+      onMutated();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to update favorite status.');
+    }
+  }, [detail, onMutated]);
 
-  const handleArchive = async () => {
+  const handleArchive = useCallback(async () => {
     if (!detail || !window.gphotos) return;
-    await window.gphotos.setArchived([detail.mediaId], !detail.isArchived);
-    onMutated();
-    onClose();
-  };
+    setActionError(null);
+    try {
+      await window.gphotos.setArchived([detail.mediaId], !detail.isArchived);
+      onMutated();
+      onClose();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to update archive status.');
+    }
+  }, [detail, onMutated, onClose]);
 
-  const handleTrash = async () => {
+  const handleTrash = useCallback(async () => {
     if (!detail || !window.gphotos) return;
-    await window.gphotos.setTrashed([detail.mediaId], !detail.isTrashed);
-    onMutated();
-    onClose();
+    setActionError(null);
+    try {
+      await window.gphotos.setTrashed([detail.mediaId], !detail.isTrashed);
+      onMutated();
+      onClose();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to move item to Trash.');
+    }
+  }, [detail, onMutated, onClose]);
+
+  const actionsRef = useRef({
+    showHelp,
+    onClose,
+    onNavigate,
+    handleToggleFavorite,
+    handleArchive,
+    handleTrash,
+  });
+  actionsRef.current = {
+    showHelp,
+    onClose,
+    onNavigate,
+    handleToggleFavorite,
+    handleArchive,
+    handleTrash,
   };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      const t = e.target as HTMLElement | null;
+      if (
+        t &&
+        (t instanceof HTMLInputElement ||
+          t instanceof HTMLTextAreaElement ||
+          t instanceof HTMLSelectElement ||
+          t.isContentEditable)
+      ) {
+        return;
+      }
+      const cur = actionsRef.current;
       if (e.key === 'Escape') {
-        if (showHelp) setShowHelp(false);
-        else onClose();
-      } else if (e.key === 'ArrowLeft') {
-        onNavigate(-1);
+        if (cur.showHelp) setShowHelp(false);
+        else cur.onClose();
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === 'ArrowLeft') {
+        cur.onNavigate(-1);
       } else if (e.key === 'ArrowRight') {
-        onNavigate(1);
+        cur.onNavigate(1);
       } else if (e.key.toLowerCase() === 'i') {
         setShowInfo((v) => !v);
       } else if (e.key.toLowerCase() === 'f') {
-        void handleToggleFavorite();
+        void cur.handleToggleFavorite();
       } else if (e.shiftKey && e.key.toUpperCase() === 'A') {
-        void handleArchive();
+        void cur.handleArchive();
       } else if (e.key === '#') {
-        void handleTrash();
+        void cur.handleTrash();
       } else if (e.key === '?') {
         setShowHelp((v) => !v);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, []);
 
   const activeMember = detail?.stackMembers.find((m) => m.mediaId === activeMemberId) ?? detail?.stackMembers[0];
   const displayMimeType = activeMember?.mediaType ?? detail?.mediaType ?? 'photo';
   const displayPreviewUrl = activeMember?.previewUrl ?? detail?.previewUrl ?? '';
   const displayOriginalUrl = activeMember?.originalUrl ?? detail?.originalUrl ?? '';
+  const isOffline = Boolean(detail && detail.presenceState !== 'online');
+  const activeUrl = !detail
+    ? ''
+    : displayMimeType === 'video'
+      ? isOffline
+        ? displayPreviewUrl
+        : displayOriginalUrl
+      : !isOffline && playLive && detail.liveVideoUrl
+        ? detail.liveVideoUrl
+        : displayPreviewUrl;
+
+  useEffect(() => {
+    setMediaError(null);
+  }, [mediaId, activeMemberId, playLive, activeUrl]);
 
   return (
     <div
@@ -94,24 +190,30 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated }: Light
             <Icon name="chevronLeft" size={15} />
             Back <span style={{ opacity: 0.6 }}>(Esc)</span>
           </button>
-          <span className="lb-filename">{detail?.filename ?? 'Loading…'}</span>
-          {detail && detail.presenceState !== 'online' && (
+          <span className="lb-filename">{detail?.filename ?? (loading ? 'Loading…' : 'Unavailable')}</span>
+          {detail && isOffline && (
             <span data-testid="lightbox-offline-badge" className="info-pill offline">
               <Icon name="cloud" size={12} />
-              Drive Offline · Cached Preview
+              {detail.presenceState === 'missing' ? 'File Missing · Cached Preview' : 'Drive Offline · Cached Preview'}
             </span>
           )}
           {detail?.liveVideoUrl && activeMemberId === detail.mediaId && (
             <button
               type="button"
               data-testid="lightbox-live-toggle"
-              className={`lb-live-toggle${playLive ? ' is-on' : ''}`}
-              onMouseEnter={() => setPlayLive(true)}
+              disabled={isOffline}
+              title={isOffline ? 'Live video unavailable while offline' : undefined}
+              className={`lb-live-toggle${playLive && !isOffline ? ' is-on' : ''}`}
+              onMouseEnter={() => {
+                if (!isOffline) setPlayLive(true);
+              }}
               onMouseLeave={() => setPlayLive(false)}
-              onClick={() => setPlayLive((v) => !v)}
+              onClick={() => {
+                if (!isOffline) setPlayLive((v) => !v);
+              }}
             >
               <Icon name="live" size={11} />
-              {playLive ? 'LIVE · Playing' : 'LIVE'}
+              {isOffline ? 'LIVE · Offline' : playLive ? 'LIVE · Playing' : 'LIVE'}
             </button>
           )}
         </div>
@@ -121,7 +223,12 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated }: Light
             <div data-testid="lightbox-stack-switcher" className="stack-switcher">
               {detail.stackMembers.map((m) => {
                 const active = m.mediaId === (activeMember?.mediaId ?? detail.mediaId);
-                const chipLabel = m.mediaType === 'raw' ? `${m.extension.slice(1).toUpperCase()} RAW` : m.isTopPick ? 'Edited / Top' : m.filename;
+                const chipLabel =
+                  m.mediaType === 'raw'
+                    ? `${m.extension.replace(/^\./, '').toUpperCase()} RAW`
+                    : m.isTopPick
+                      ? 'Edited / Top'
+                      : m.filename;
                 return (
                   <button
                     key={m.mediaId}
@@ -142,6 +249,7 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated }: Light
 
           <button
             type="button"
+            disabled={!detail}
             className={`lb-btn fav${detail?.isFavorite ? ' is-on' : ''}`}
             onClick={() => void handleToggleFavorite()}
           >
@@ -159,6 +267,7 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated }: Light
           </button>
           <button
             type="button"
+            disabled={!detail}
             className="lb-btn"
             onClick={() => void handleArchive()}
           >
@@ -166,6 +275,7 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated }: Light
           </button>
           <button
             type="button"
+            disabled={!detail}
             className="lb-btn danger"
             onClick={() => void handleTrash()}
           >
@@ -177,6 +287,12 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated }: Light
 
       <div className="lb-stage">
         <div className="lb-viewport">
+          {actionError && (
+            <div className="note error lb-action-error" role="alert">
+              {actionError}
+            </div>
+          )}
+
           <button
             type="button"
             aria-label="Previous photo"
@@ -186,7 +302,40 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated }: Light
             <Icon name="chevronLeft" size={22} />
           </button>
 
-          {detail && displayMimeType === 'video' ? (
+          {loading && !detail ? (
+            <div className="muted" style={{ fontSize: 13 }}>Loading media…</div>
+          ) : loadError || !detail || mediaError || !activeUrl ? (
+            <div data-testid="lightbox-media-fallback" className="lb-fallback">
+              <Icon name={isOffline ? 'cloud' : 'info'} size={28} />
+              {detail?.filename && <div style={{ fontWeight: 700, fontSize: 14 }}>{detail.filename}</div>}
+              <div className="muted" style={{ fontSize: 13 }}>
+                {loadError ??
+                  mediaError ??
+                  (isOffline
+                    ? 'Original drive is offline and no cached preview exists.'
+                    : 'Media preview unavailable.')}
+              </div>
+            </div>
+          ) : displayMimeType === 'video' && isOffline ? (
+            <>
+              <img
+                data-testid="lightbox-image"
+                key={displayPreviewUrl}
+                src={displayPreviewUrl}
+                alt={activeMember?.filename ?? detail.filename}
+                className="lb-media"
+                onError={() => setMediaError('Cached preview unavailable while drive is offline.')}
+              />
+              <div data-testid="lightbox-offline-video-notice" className="lb-offline-notice">
+                <Icon name="cloud" size={14} />
+                <span>
+                  {detail.presenceState === 'missing'
+                    ? 'Video file missing · Showing cached preview'
+                    : 'Video playback unavailable while offline · Showing cached preview'}
+                </span>
+              </div>
+            </>
+          ) : displayMimeType === 'video' ? (
             <video
               key={displayOriginalUrl}
               src={displayOriginalUrl}
@@ -195,8 +344,9 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated }: Light
               autoPlay
               playsInline
               className="lb-media"
+              onError={() => setMediaError('Unable to play video file.')}
             />
-          ) : playLive && detail?.liveVideoUrl ? (
+          ) : !isOffline && playLive && detail.liveVideoUrl ? (
             <video
               data-testid="lightbox-live-video"
               src={detail.liveVideoUrl}
@@ -206,17 +356,19 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated }: Light
               muted
               playsInline
               className="lb-media"
+              onError={() => {
+                setActionError('Live Photo video unavailable.');
+              }}
             />
           ) : (
-            displayPreviewUrl && (
-              <img
-                data-testid="lightbox-image"
-                src={displayPreviewUrl}
-                alt={activeMember?.filename ?? detail?.filename ?? ''}
-                className="lb-media"
-                key={displayPreviewUrl}
-              />
-            )
+            <img
+              data-testid="lightbox-image"
+              src={displayPreviewUrl}
+              alt={activeMember?.filename ?? detail.filename}
+              className="lb-media"
+              key={displayPreviewUrl}
+              onError={() => setMediaError('Failed to load preview image.')}
+            />
           )}
 
           <button
@@ -229,7 +381,20 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated }: Light
           </button>
         </div>
 
-        {showInfo && detail && <InfoPanel detail={detail} />}
+        {showInfo && detail && (
+          <InfoPanel
+            detail={detail}
+            onDetailUpdated={(updated) => {
+              setDetail(updated);
+              onMutated();
+            }}
+            onOpenOnMap={(target) => {
+              onClose();
+              onOpenOnMap?.(target);
+              window.dispatchEvent(new CustomEvent('fotosk:jump-to-map', { detail: target }));
+            }}
+          />
+        )}
 
         {showHelp && (
           <div className="kb-help" onClick={() => setShowHelp(false)}>

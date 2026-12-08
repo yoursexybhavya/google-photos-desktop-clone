@@ -70,6 +70,14 @@ export function openDatabases(appSupportDir = getDefaultAppSupportDir()): AppDat
   const schemaSql = fs.readFileSync(schemaPath, 'utf8');
   libraryDb.exec(schemaSql);
 
+  const cols = libraryDb.prepare('PRAGMA table_info(media_items)').all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === 'face_scanned_at')) {
+    libraryDb.exec('ALTER TABLE media_items ADD COLUMN face_scanned_at INTEGER;');
+  }
+  libraryDb.exec(
+    "CREATE INDEX IF NOT EXISTS idx_media_face_scan ON media_items(is_trashed, media_type, face_scanned_at) WHERE is_trashed = 0 AND media_type IN ('photo', 'raw');"
+  );
+
   const currentVersion = libraryDb
     .prepare('SELECT version FROM schema_migrations WHERE version = ?')
     .get(SCHEMA_VERSION) as { version: number } | undefined;

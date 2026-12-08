@@ -1,40 +1,71 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { DuplicateGroupRecord } from '../../../shared/platform-bridge';
+import { LightboxModal } from '../lightbox/LightboxModal';
 import { Icon } from '../../icons';
 
 export function DuplicatesView(): React.ReactElement {
   const [groups, setGroups] = useState<DuplicateGroupRecord[]>([]);
+  const [loading, setLoading] = useState(true);
   const [scanning, setScanning] = useState(false);
+  const [busyStackId, setBusyStackId] = useState<string | null>(null);
   const [summary, setSummary] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [lightboxId, setLightboxId] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    if (!window.gphotos) return;
-    const g = await window.gphotos.listDuplicateGroups();
-    setGroups(g);
+    if (!window.gphotos) {
+      setLoading(false);
+      return;
+    }
+    setError(null);
+    try {
+      const g = await window.gphotos.listDuplicateGroups();
+      setGroups(g);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load duplicate groups');
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
+  const flatMemberIds = useMemo(
+    () => groups.flatMap((g) => g.members.map((m) => m.mediaId)),
+    [groups]
+  );
+
   const handleScan = async () => {
     if (!window.gphotos) return;
     setScanning(true);
+    setError(null);
     try {
       const res = await window.gphotos.runDedupeScan();
       setSummary(
         `BK-Tree scan complete: ${res.exactGroups} exact groups · ${res.nearGroups} near-dup groups · ${res.pngRejectedPairs} distinct PNG pairs preserved`
       );
       await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Duplicate scan failed');
     } finally {
       setScanning(false);
     }
   };
 
   const handleSetKeeper = async (stackId: string, keeperId: string) => {
-    if (!window.gphotos) return;
-    await window.gphotos.keepDuplicatePick(stackId, keeperId);
-    await refresh();
+    if (!window.gphotos || busyStackId) return;
+    setBusyStackId(stackId);
+    setError(null);
+    try {
+      await window.gphotos.keepDuplicatePick(stackId, keeperId);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update top pick');
+    } finally {
+      setBusyStackId(null);
+    }
   };
 
   return (
@@ -54,9 +85,15 @@ export function DuplicatesView(): React.ReactElement {
         </button>
       </div>
 
+      {error && <div className="note error" role="alert">{error}</div>}
       {summary && <div className="note good">{summary}</div>}
 
-      {groups.length === 0 ? (
+      {loading && groups.length === 0 ? (
+        <div className="empty-state" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span className="loading-spin" />
+          <span>Loading duplicate groups…</span>
+        </div>
+      ) : groups.length === 0 ? (
         <div className="empty-state">
           No duplicate stacks flagged. Click <strong>“Scan Duplicates &amp; Bursts”</strong> to inspect perceptual matches.
         </div>
@@ -69,17 +106,23 @@ export function DuplicatesView(): React.ReactElement {
                 const isKeeper = m.mediaId === g.topPickMediaId;
                 return (
                   <div key={m.mediaId} className="dup-member">
-                    <div className={`dup-thumb${isKeeper ? ' is-keeper' : ''}`}>
-                      <img src={m.thumbUrl} alt={m.filename} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                    </div>
+                    <button
+                      type="button"
+                      data-testid={`dup-thumb-${m.mediaId}`}
+                      className={`dup-thumb${isKeeper ? ' is-keeper' : ''}`}
+                      onClick={() => setLightboxId(m.mediaId)}
+                      title={`Inspect ${m.filename}`}
+                    >
+                      <img src={m.thumbUrl} alt={m.filename} style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} />
+                    </button>
                     <div className="dup-name truncate">{m.filename}</div>
                     <button
                       type="button"
-                      disabled={isKeeper}
+                      disabled={isKeeper || busyStackId === g.stackId}
                       onClick={() => void handleSetKeeper(g.stackId, m.mediaId)}
                       className={`dup-pick${isKeeper ? ' is-keeper' : ''}`}
                     >
-                      {isKeeper ? 'Top Pick' : 'Set Top Pick'}
+                      {isKeeper ? 'Top Pick' : busyStackId === g.stackId ? 'Updating…' : 'Set Top Pick'}
                     </button>
                   </div>
                 );
@@ -87,6 +130,20 @@ export function DuplicatesView(): React.ReactElement {
             </div>
           </div>
         ))
+      )}
+
+      {lightboxId && (
+        <LightboxModal
+          mediaId={lightboxId}
+          onClose={() => setLightboxId(null)}
+          onNavigate={(delta) => {
+            const idx = flatMemberIds.indexOf(lightboxId);
+            if (idx >= 0 && flatMemberIds[idx + delta]) {
+              setLightboxId(flatMemberIds[idx + delta]);
+            }
+          }}
+          onMutated={() => void refresh()}
+        />
       )}
     </div>
   );

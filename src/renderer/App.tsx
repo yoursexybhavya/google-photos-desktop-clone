@@ -10,11 +10,71 @@ import { SearchView } from './features/search/SearchView';
 import { ExploreView } from './features/explore/ExploreView';
 import { TimelineView } from './features/timeline/TimelineView';
 import { DiagnosticsModal } from './components/DiagnosticsModal';
+import type { MapJumpTarget } from './features/places/PlacesMapView';
 import { Icon, type IconName } from './icons';
 
 const PlacesMapView = React.lazy(() =>
   import('./features/places/PlacesMapView').then((m) => ({ default: m.PlacesMapView }))
 );
+
+interface ErrorBoundaryProps {
+  children: React.ReactNode;
+  resetKey?: string;
+  title?: string;
+}
+
+interface ErrorBoundaryState {
+  hasError: boolean;
+  error: Error | null;
+}
+
+class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  state: ErrorBoundaryState = { hasError: false, error: null };
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return { hasError: true, error };
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    console.error('[FOTOSK ErrorBoundary]', error, info.componentStack);
+  }
+
+  componentDidUpdate(prevProps: ErrorBoundaryProps): void {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false, error: null });
+    }
+  }
+
+  render(): React.ReactNode {
+    if (this.state.hasError) {
+      return (
+        <div className="empty-state" role="alert" data-testid="error-boundary-fallback" style={{ margin: 22 }}>
+          <div className="es-title">{this.props.title ?? 'Something went wrong'}</div>
+          <div className="note error" style={{ marginBottom: 12 }}>
+            {this.state.error?.message || 'Unexpected rendering error'}
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => this.setState({ hasError: false, error: null })}
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => window.location.reload()}
+            >
+              Reload App
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 declare global {
   interface Window {
@@ -48,21 +108,38 @@ export function App(): React.ReactElement {
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
+  const [mapJumpTarget, setMapJumpTarget] = useState<MapJumpTarget | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+
+  const jumpToMap = (target: { lat: number; lon: number; zoom?: number; mediaId?: string }) => {
+    setMapJumpTarget({ ...target, nonce: Date.now() });
+    setSection('places');
+  };
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
   useEffect(() => {
-    const refreshStatus = () => void window.gphotos?.getAppStatus().then(setStatus);
+    const refreshStatus = () => void window.gphotos?.getAppStatus().then(setStatus).catch(() => undefined);
     refreshStatus();
     return window.gphotos?.onDrivesUpdated(refreshStatus);
   }, []);
 
   useEffect(() => {
-    void window.gphotos?.getUpdateStatus().then(setUpdateStatus);
+    void window.gphotos?.getUpdateStatus().then(setUpdateStatus).catch(() => undefined);
     return window.gphotos?.onUpdateStatus(setUpdateStatus);
+  }, []);
+
+  useEffect(() => {
+    const onJump = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ lat: number; lon: number; zoom?: number; mediaId?: string }>).detail;
+      if (detail && Number.isFinite(detail.lat) && Number.isFinite(detail.lon)) {
+        jumpToMap(detail);
+      }
+    };
+    window.addEventListener('fotosk:jump-to-map', onJump);
+    return () => window.removeEventListener('fotosk:jump-to-map', onJump);
   }, []);
 
   // "/" focuses search, Esc clears focus
@@ -81,13 +158,17 @@ export function App(): React.ReactElement {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const current = NAV_ITEMS.find((n) => n.id === section) ?? NAV_ITEMS[0];
+  const current = NAV_ITEMS.find((n) => n.id === section);
+  const pageTitle = current?.label ?? (section === 'search' ? 'Search' : 'FOTOSK');
+  const pageHint =
+    current?.hint ??
+    (section === 'search' ? 'Hybrid OCR + Places + People + MobileCLIP-S2 semantic search' : '');
 
   const onlineVolumes = status ? status.onlineVolumesCount : 0;
   const totalVolumes = status ? status.volumesCount : 0;
 
   return (
-    <div className="app">
+    <div className={`app${section === 'places' ? ' is-places-fullbleed' : ''}`}>
       <header className="app-header">
         <div className="app-brand">
           <span className="brand-mark" aria-hidden>
@@ -207,31 +288,38 @@ export function App(): React.ReactElement {
         </nav>
 
         <main className="app-main">
-          {section === 'photos' ? (
-            <TimelineView filter="library" onGoToDrives={() => setSection('drives')} />
-          ) : (
-            <div className="main-scroll">
-              <div className="page-head">
-                <div>
-                  <h1>{current?.label ?? 'Search'}</h1>
-                  <p>{current?.hint ?? 'Hybrid OCR + Places + People + MobileCLIP-S2 semantic search'}</p>
-                </div>
-              </div>
-
-              {section === 'explore' ? (
-                <ExploreView
-                  onSearchQuery={(q) => {
-                    setSearchQuery(q);
-                    setSection('search');
-                  }}
-                />
-              ) : section === 'search' ? (
-                <SearchView query={searchQuery} />
-              ) : section === 'places' ? (
-                <Suspense fallback={<div className="muted" style={{ fontSize: 13 }}>Loading offline map…</div>}>
-                  <PlacesMapView />
+          <ErrorBoundary resetKey={section} title="This view could not render">
+            {section === 'photos' ? (
+              <TimelineView filter="library" onGoToDrives={() => setSection('drives')} />
+            ) : section === 'places' ? (
+              <ErrorBoundary resetKey={`${section}-places`} title="Map view failed to load">
+                <Suspense fallback={<div className="muted" style={{ padding: 24, fontSize: 13 }}>Loading HD Satellite Globe…</div>}>
+                  <PlacesMapView
+                    onBack={() => setSection('photos')}
+                    focusTarget={mapJumpTarget}
+                    onJumpToMap={jumpToMap}
+                  />
                 </Suspense>
-              ) : section === 'people' ? (
+              </ErrorBoundary>
+            ) : (
+              <div className="main-scroll">
+                <div className="page-head">
+                  <div>
+                    <h1>{pageTitle}</h1>
+                    <p>{pageHint}</p>
+                  </div>
+                </div>
+
+                {section === 'explore' ? (
+                  <ExploreView
+                    onSearchQuery={(q) => {
+                      setSearchQuery(q);
+                      setSection('search');
+                    }}
+                  />
+                ) : section === 'search' ? (
+                  <SearchView query={searchQuery} />
+                ) : section === 'people' ? (
                 <PeopleGridView />
               ) : section === 'albums' ? (
                 <AlbumsView />
@@ -262,9 +350,10 @@ export function App(): React.ReactElement {
                     <div className="muted">Loading local database and Swift helper status…</div>
                   )}
                 </section>
-              )}
-            </div>
-          )}
+                )}
+              </div>
+            )}
+          </ErrorBoundary>
         </main>
       </div>
 
@@ -275,5 +364,9 @@ export function App(): React.ReactElement {
 
 const rootEl = document.getElementById('root');
 if (rootEl) {
-  createRoot(rootEl).render(<App />);
+  createRoot(rootEl).render(
+    <ErrorBoundary title="Application Error">
+      <App />
+    </ErrorBoundary>
+  );
 }

@@ -7,11 +7,12 @@ import { Icon } from '../../icons';
 
 interface PersonDetailViewProps {
   cluster: PersonClusterRecord;
+  allClusters?: PersonClusterRecord[];
   onBack: () => void;
   onUpdated: () => void;
 }
 
-export function PersonDetailView({ cluster, onBack, onUpdated }: PersonDetailViewProps): React.ReactElement {
+export function PersonDetailView({ cluster, allClusters = [], onBack, onUpdated }: PersonDetailViewProps): React.ReactElement {
   const containerRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(900);
   const [tab, setTab] = useState<'photos' | 'faces'>('photos');
@@ -21,6 +22,10 @@ export function PersonDetailView({ cluster, onBack, onUpdated }: PersonDetailVie
   const [nameInput, setNameInput] = useState(cluster.name ?? '');
   const [mergePrompt, setMergePrompt] = useState<{ target: PersonClusterRecord; name: string } | null>(null);
   const [lightboxId, setLightboxId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setNameInput(cluster.name ?? '');
+  }, [cluster.clusterId, cluster.name]);
 
   const loadAll = useCallback(async () => {
     if (!window.gphotos) return;
@@ -90,7 +95,7 @@ export function PersonDetailView({ cluster, onBack, onUpdated }: PersonDetailVie
             <Icon name="chevronLeft" size={15} />
             People
           </button>
-          <div className="face-avatar" style={{ width: 42, height: 42 }}>
+          <div className="face-avatar" style={{ width: 48, height: 48, margin: 0 }}>
             {cluster.coverFaceUrl && <img src={cluster.coverFaceUrl} alt="" />}
           </div>
           <form onSubmit={(e) => void handleRenameSubmit(e)} style={{ display: 'flex', gap: 6 }}>
@@ -100,13 +105,13 @@ export function PersonDetailView({ cluster, onBack, onUpdated }: PersonDetailVie
               onChange={(e) => setNameInput(e.target.value)}
               placeholder="Add a name…"
               className="input"
-              style={{ fontSize: 15, fontWeight: 600, maxWidth: 240 }}
+              style={{ fontSize: 15, fontWeight: 600, maxWidth: 220 }}
             />
             <button type="submit" className="btn btn-accent-ghost btn-sm">Save</button>
           </form>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <button
             type="button"
             onClick={() => setTab('photos')}
@@ -121,6 +126,30 @@ export function PersonDetailView({ cluster, onBack, onUpdated }: PersonDetailVie
           >
             Review Faces ({faces.length})
           </button>
+          {allClusters.filter((c) => c.clusterId !== cluster.clusterId && c.entityType === cluster.entityType).length > 0 && (
+            <select
+              value=""
+              onChange={(e) => {
+                const targetId = e.target.value;
+                const target = allClusters.find((c) => c.clusterId === targetId);
+                if (target) {
+                  setMergePrompt({ target, name: target.name ?? cluster.name ?? 'Same person' });
+                }
+              }}
+              className="input"
+              style={{ width: 'auto', padding: '6px 28px 6px 10px' }}
+              title="Merge this group into another person"
+            >
+              <option value="">Merge into…</option>
+              {allClusters
+                .filter((c) => c.clusterId !== cluster.clusterId && c.entityType === cluster.entityType)
+                .map((c) => (
+                  <option key={c.clusterId} value={c.clusterId}>
+                    {c.name || `Unnamed (${c.faceCount} faces)`}
+                  </option>
+                ))}
+            </select>
+          )}
           <select
             value={cluster.hideMode}
             onChange={(e) => void handleHideChange(e.target.value as 'none' | 'show_less' | 'blocked')}
@@ -186,6 +215,11 @@ export function PersonDetailView({ cluster, onBack, onUpdated }: PersonDetailVie
                   }}
                 >
                   <img src={box.item.thumbUrl} loading="lazy" alt="" />
+                  {box.item.isOffline && (
+                    <span className="tile-offline-badge" title="Drive offline — showing cached local preview">
+                      Cached
+                    </span>
+                  )}
                 </div>
               ))}
             </React.Fragment>

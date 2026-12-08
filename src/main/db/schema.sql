@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS media_items (
     is_hidden_companion INTEGER NOT NULL DEFAULT 0,
     presence_state      TEXT NOT NULL DEFAULT 'online' CHECK (presence_state IN ('online', 'drive_offline', 'missing')),
     indexed_at          INTEGER NOT NULL,
+    face_scanned_at     INTEGER,
     UNIQUE(volume_id, relative_path)
 );
 

@@ -1,134 +1,289 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { addProtocol, GeoJSONSource, Map as MapLibreMap, Marker, type StyleSpecification } from 'maplibre-gl';
+import maplibreWorkerSource from 'maplibre-gl/dist/maplibre-gl-worker.mjs?raw';
+import {
+  addProtocol,
+  LngLatBounds,
+  Map as MapLibreMap,
+  Marker,
+  setWorkerUrl,
+  type StyleSpecification,
+} from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { Protocol } from 'pmtiles';
-import type { MapBounds, MapConfig, PlaceCluster, PlacesTimelineItem } from '../../../shared/platform-bridge';
+import type {
+  LocationSearchHit,
+  MapBounds,
+  MapConfig,
+  PlaceCluster,
+  PlacesTimelineItem,
+} from '../../../shared/platform-bridge';
 import { LightboxModal } from '../lightbox/LightboxModal';
-import { PlacesDirectoryView } from './PlacesDirectoryView';
 import { Icon } from '../../icons';
 
-let pmtilesRegistered = false;
-function ensurePmtilesProtocol(): void {
-  if (pmtilesRegistered) return;
+export interface MapJumpTarget {
+  lat: number;
+  lon: number;
+  zoom?: number;
+  mediaId?: string;
+  nonce: number;
+}
+
+interface PlacesMapViewProps {
+  onBack?: () => void;
+  focusTarget?: MapJumpTarget | null;
+  onJumpToMap?: (target: { lat: number; lon: number; zoom?: number; mediaId?: string }) => void;
+}
+
+let mapBootstrapped = false;
+function ensureMapLibreReady(): void {
+  if (mapBootstrapped) return;
+  const workerBlob = new Blob([maplibreWorkerSource], { type: 'text/javascript' });
+  setWorkerUrl(URL.createObjectURL(workerBlob));
   const protocol = new Protocol();
   addProtocol('pmtiles', protocol.tile);
-  pmtilesRegistered = true;
+  mapBootstrapped = true;
 }
 
 const WORLD_BOUNDS: MapBounds = { minLat: -85, maxLat: 85, minLon: -180, maxLon: 180 };
 
-export function PlacesMapView(): React.ReactElement {
+interface StarPoint {
+  cx: number;
+  cy: number;
+  r: number;
+  o: number;
+}
+
+const STARFIELD: StarPoint[] = Array.from({ length: 140 }, (_, i) => {
+  const s1 = Math.sin(i * 12.9898 + 4.1414) * 43758.5453;
+  const s2 = Math.sin(i * 78.233 + 1.9191) * 29432.1357;
+  const s3 = Math.sin(i * 39.425 + 7.77) * 19191.42;
+  return {
+    cx: Number(((s1 - Math.floor(s1)) * 100).toFixed(2)),
+    cy: Number(((s2 - Math.floor(s2)) * 100).toFixed(2)),
+    r: Number((0.45 + (s3 - Math.floor(s3)) * 0.95).toFixed(2)),
+    o: Number((0.28 + (s3 - Math.floor(s3)) * 0.62).toFixed(2)),
+  };
+});
+
+function buildAppleSatelliteGlobeStyle(mapConfig: MapConfig): StyleSpecification {
+  const sources: StyleSpecification['sources'] = {
+    apple_satellite: {
+      type: 'raster',
+      tiles: [mapConfig.satelliteTileUrl],
+      tileSize: 256, // Receives 512x512 Retina JPEG tiles for sharp 2x DPR clarity
+      minzoom: 0,
+      maxzoom: 19,
+    },
+  };
+
+  if (mapConfig.hasOfflineAssets && mapConfig.pmtilesUrl) {
+    sources.naturalearth = {
+      type: 'vector',
+      url: `pmtiles://${mapConfig.pmtilesUrl}`,
+    };
+  }
+
+  const layers: StyleSpecification['layers'] = [];
+
+  if (mapConfig.offlineOnly) {
+    layers.push({ id: 'offline-ocean', type: 'background', paint: { 'background-color': '#0b1e34' } });
+  }
+
+  if (sources.naturalearth) {
+    layers.push(
+      {
+        id: 'countries-fill',
+        type: 'fill',
+        source: 'naturalearth',
+        'source-layer': 'countries',
+        paint: { 'fill-color': '#183042', 'fill-opacity': mapConfig.offlineOnly ? 1 : 0.01 },
+      },
+      {
+        id: 'countries-border',
+        type: 'line',
+        source: 'naturalearth',
+        'source-layer': 'countries',
+        paint: {
+          'line-color': '#497396',
+          'line-opacity': mapConfig.offlineOnly ? 0.9 : 0.0,
+          'line-width': 1,
+        },
+      }
+    );
+  }
+
+  layers.push({
+    id: 'apple-satellite-layer',
+    type: 'raster',
+    source: 'apple_satellite',
+    paint: {
+      'raster-opacity': 1,
+      'raster-fade-duration': 180,
+      'raster-resampling': 'linear',
+    },
+  });
+
+  return {
+    version: 8,
+    projection: { type: 'globe' },
+    sky: {
+      'sky-color': 'rgba(0, 0, 0, 0)',
+      'horizon-color': '#5ea3ff',
+      'fog-color': '#0b1e3b',
+      'sky-horizon-blend': 0.55,
+      'horizon-fog-blend': 0.65,
+      'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 0.96, 4.5, 0.68, 6.5, 0],
+    },
+    glyphs: mapConfig.glyphsUrl ?? undefined,
+    sources,
+    layers,
+  };
+}
+
+interface DeclusteredPin {
+  lat: number;
+  lon: number;
+  count: number;
+  coverMediaId: string;
+  coverThumbUrl: string;
+}
+
+function declusterForScreen(map: MapLibreMap, raw: PlaceCluster[], minDistancePx = 62): DeclusteredPin[] {
+  if (raw.length === 0) return [];
+  const sorted = [...raw].sort((a, b) => b.count - a.count);
+  const placed: Array<DeclusteredPin & { px: number; py: number }> = [];
+
+  for (const c of sorted) {
+    if (!Number.isFinite(c.lat) || !Number.isFinite(c.lon)) continue;
+    const pt = map.project([c.lon, c.lat]);
+    let parent: (DeclusteredPin & { px: number; py: number }) | null = null;
+    for (const existing of placed) {
+      const dx = pt.x - existing.px;
+      const dy = pt.y - existing.py;
+      if (dx * dx + dy * dy < minDistancePx * minDistancePx) {
+        parent = existing;
+        break;
+      }
+    }
+    if (parent) {
+      parent.count += c.count;
+    } else {
+      placed.push({
+        lat: c.lat,
+        lon: c.lon,
+        count: c.count,
+        coverMediaId: c.coverMediaId,
+        coverThumbUrl: c.coverThumbUrl,
+        px: pt.x,
+        py: pt.y,
+      });
+    }
+    if (placed.length >= 48) break;
+  }
+
+  return placed;
+}
+
+export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapViewProps): React.ReactElement {
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const markersRef = useRef<Marker[]>([]);
+  const didInitialFitRef = useRef(false);
+  const searchWrapRef = useRef<HTMLDivElement>(null);
 
-  const [mode, setMode] = useState<'map' | 'directory'>('map');
-  const [includeEstimated, setIncludeEstimated] = useState(false);
   const [mapConfig, setMapConfig] = useState<MapConfig | null>(null);
   const [clusters, setClusters] = useState<PlaceCluster[]>([]);
-  const [stripItems, setStripItems] = useState<PlacesTimelineItem[]>([]);
-  const [lightboxId, setLightboxId] = useState<string | null>(null);
-  const [estimating, setEstimating] = useState(false);
+  const [bearingDeg, setBearingDeg] = useState(0);
+  const [zoomLevel, setZoomLevel] = useState(2.3);
+  const [showLegal, setShowLegal] = useState(false);
 
-  const refreshViewport = useCallback(async (bounds: MapBounds, zoom: number, est: boolean) => {
-    if (!window.gphotos) return;
-    const [cls, items] = await Promise.all([
-      window.gphotos.getPlaceClusters(bounds, zoom, est),
-      window.gphotos.getViewportPlacesItems(bounds, est, 120, 0),
-    ]);
-    setClusters(cls);
-    setStripItems(items);
-  }, []);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchResults, setSearchResults] = useState<LocationSearchHit[]>([]);
+
+  const [lightboxState, setLightboxState] = useState<{ items: PlacesTimelineItem[]; activeId: string } | null>(null);
 
   useEffect(() => {
     void window.gphotos?.getMapConfig().then(setMapConfig);
   }, []);
 
-  // Initialize MapLibre GL map
-  useEffect(() => {
-    if (mode !== 'map' || !mapContainerRef.current || !mapConfig) return;
-    ensurePmtilesProtocol();
-
-    const style: StyleSpecification =
-      mapConfig.hasOfflineAssets && mapConfig.pmtilesUrl && mapConfig.glyphsUrl
-        ? {
-            version: 8,
-            glyphs: mapConfig.glyphsUrl,
-            sources: {
-              naturalearth: {
-                type: 'vector',
-                url: `pmtiles://${mapConfig.pmtilesUrl}`,
-              },
-              photos_heat: {
-                type: 'geojson',
-                data: { type: 'FeatureCollection', features: [] },
-              },
-            },
-            layers: [
-              { id: 'bg', type: 'background', paint: { 'background-color': '#0f172a' } },
-              {
-                id: 'countries-fill',
-                type: 'fill',
-                source: 'naturalearth',
-                'source-layer': 'countries',
-                paint: { 'fill-color': '#1e293b', 'fill-outline-color': '#334155' },
-              },
-              {
-                id: 'countries-labels',
-                type: 'symbol',
-                source: 'naturalearth',
-                'source-layer': 'countries',
-                minzoom: 2,
-                layout: {
-                  'text-field': ['get', 'name'],
-                  'text-font': ['Open Sans Semibold'],
-                  'text-size': 11,
-                },
-                paint: { 'text-color': '#94a3b8', 'text-halo-color': '#0f172a', 'text-halo-width': 1 },
-              },
-              {
-                id: 'photos-heatmap',
-                type: 'heatmap',
-                source: 'photos_heat',
-                maxzoom: 12,
-                paint: {
-                  'heatmap-weight': ['interpolate', ['linear'], ['get', 'count'], 1, 0.3, 50, 1],
-                  'heatmap-intensity': 1.2,
-                  'heatmap-radius': 24,
-                  'heatmap-opacity': 0.72,
-                },
-              },
-            ],
-          }
+  const refreshClusters = useCallback(async () => {
+    const map = mapRef.current;
+    if (!map || !window.gphotos) return;
+    const z = map.getZoom();
+    setZoomLevel(z);
+    // At low globe zooms (<4.5), MapLibre's viewport bounds cover the full visible hemisphere safely via WORLD_BOUNDS
+    const b = map.getBounds();
+    const bounds: MapBounds =
+      z < 4.5
+        ? WORLD_BOUNDS
         : {
-            version: 8,
-            sources: {
-              photos_heat: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
-            },
-            layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#0f172a' } }],
+            minLat: Math.max(-85, b.getSouth()),
+            maxLat: Math.min(85, b.getNorth()),
+            minLon: Math.max(-180, b.getWest()),
+            maxLon: Math.min(180, b.getEast()),
           };
+    const cls = await window.gphotos.getPlaceClusters(bounds, z, false);
+    setClusters(cls);
+  }, []);
+
+  // Refresh pins live whenever library metadata or manual location coordinates mutate
+  useEffect(() => {
+    return window.gphotos?.onDrivesUpdated(() => {
+      void refreshClusters();
+    });
+  }, [refreshClusters]);
+
+  // Initialize MapLibre 3D Globe + Apple Satellite map
+  useEffect(() => {
+    if (!mapContainerRef.current || !mapConfig) return;
+    ensureMapLibreReady();
+
+    const initialCenter: [number, number] = focusTarget
+      ? [focusTarget.lon, focusTarget.lat]
+      : [73.0, 26.25];
+    const initialZoom = focusTarget?.zoom ?? 2.35;
 
     const map = new MapLibreMap({
       container: mapContainerRef.current,
-      style,
-      center: [73.0, 26.25],
-      zoom: 2.2,
+      style: buildAppleSatelliteGlobeStyle(mapConfig),
+      center: initialCenter,
+      zoom: initialZoom,
+      minZoom: 1.2,
+      maxZoom: 20.5,
       attributionControl: false,
+      canvasContextAttributes: { alpha: true, antialias: true },
     });
     mapRef.current = map;
 
-    const syncMap = () => {
-      const b = map.getBounds();
-      void refreshViewport(
-        { minLat: b.getSouth(), maxLat: b.getNorth(), minLon: b.getWest(), maxLon: b.getEast() },
-        map.getZoom(),
-        includeEstimated
-      );
+    const syncInitial = async () => {
+      if (!didInitialFitRef.current && !focusTarget && window.gphotos) {
+        const globalCls = await window.gphotos.getPlaceClusters(WORLD_BOUNDS, 2, false);
+        didInitialFitRef.current = true;
+        if (globalCls.length > 0 && mapRef.current === map) {
+          // Center globe nicely over the user's primary cluster hemisphere while preserving iconic 3D globe framing
+          const top = [...globalCls].sort((a, b) => b.count - a.count)[0];
+          map.jumpTo({ center: [top.lon, top.lat], zoom: 2.35 });
+        }
+      }
+      await refreshClusters();
     };
 
-    syncMap();
-    map.on('load', syncMap);
-    map.on('moveend', syncMap);
+    const onMoveEnd = () => {
+      void refreshClusters();
+    };
+    const onRotate = () => {
+      setBearingDeg(map.getBearing());
+    };
+    const onZoom = () => {
+      setZoomLevel(map.getZoom());
+    };
+
+    void syncInitial();
+    map.on('load', syncInitial);
+    map.on('moveend', onMoveEnd);
+    map.on('rotate', onRotate);
+    map.on('zoom', onZoom);
 
     return () => {
       for (const m of markersRef.current) m.remove();
@@ -136,150 +291,258 @@ export function PlacesMapView(): React.ReactElement {
       map.remove();
       mapRef.current = null;
     };
-  }, [mode, mapConfig, includeEstimated, refreshViewport]);
+  }, [mapConfig, refreshClusters]);
 
-  // Sync GeoJSON heatmap & thumbnail cluster markers
+  // Fly smoothly to explicit focus target requested from Photo InfoPanel ("Open on Map")
+  useEffect(() => {
+    if (!focusTarget || !mapRef.current) return;
+    didInitialFitRef.current = true;
+    mapRef.current.flyTo({
+      center: [focusTarget.lon, focusTarget.lat],
+      zoom: focusTarget.zoom ?? 17,
+      duration: 900,
+    });
+  }, [focusTarget]);
+
+  // Sync declustered Apple-style thumbnail callout markers
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
-    const heatSrc = map.getSource('photos_heat') as GeoJSONSource | undefined;
-    if (heatSrc) {
-      heatSrc.setData({
-        type: 'FeatureCollection',
-        features: clusters.map((c) => ({
-          type: 'Feature',
-          geometry: { type: 'Point', coordinates: [c.lon, c.lat] },
-          properties: { count: c.count },
-        })),
-      });
-    }
-
+    const pins = declusterForScreen(map, clusters, 62);
     for (const m of markersRef.current) m.remove();
-    markersRef.current = clusters.slice(0, 60).map((c) => {
+
+    markersRef.current = pins.map((pin) => {
       const el = document.createElement('button');
       el.type = 'button';
       el.setAttribute('data-testid', 'map-cluster-marker');
-      el.style.cssText =
-        'width:44px;height:44px;border-radius:10px;border:2px solid #fff;overflow:hidden;position:relative;cursor:pointer;padding:0;box-shadow:0 3px 10px rgba(0,0,0,0.45);background:#1e293b;';
-      el.innerHTML = `<img src=\"${c.coverThumbUrl}\" style=\"width:100%;height:100%;object-fit:cover;display:block;\" /><span style=\"position:absolute;bottom:2px;right:2px;background:rgba(15,23,42,0.88);color:#fff;font-size:10px;font-weight:700;padding:1px 4px;border-radius:99px;\">${c.count}</span>`;
+      el.className = 'map-cluster-marker';
+      el.title = `${pin.count.toLocaleString()} photo${pin.count === 1 ? '' : 's'} · ${pin.lat.toFixed(5)}, ${pin.lon.toFixed(5)}`;
+
+      const countBadge =
+        pin.count > 1 ? `<span class="cluster-count tnum">${pin.count.toLocaleString()}</span>` : '';
+      el.innerHTML = `<span class="mcm-card"><img src="${pin.coverThumbUrl}" alt="" />${countBadge}</span>`;
+
       el.onclick = () => {
-        if (c.count === 1) {
-          setLightboxId(c.coverMediaId);
-        } else {
-          map.easeTo({ center: [c.lon, c.lat], zoom: Math.min(15, map.getZoom() + 3) });
+        const z = map.getZoom();
+        if (pin.count > 1 && z < 17.5) {
+          map.easeTo({ center: [pin.lon, pin.lat], zoom: Math.min(19.2, z + 3.2), duration: 500 });
+          return;
         }
+        if (!window.gphotos) return;
+        const pad = z >= 17 ? 0.002 : 0.03;
+        void window.gphotos
+          .getViewportPlacesItems(
+            {
+              minLat: pin.lat - pad,
+              maxLat: pin.lat + pad,
+              minLon: pin.lon - pad,
+              maxLon: pin.lon + pad,
+            },
+            false,
+            120,
+            0
+          )
+          .then((items) => {
+            const list = items.length > 0 ? items : [];
+            const activeId = list.some((i) => i.id === pin.coverMediaId) ? pin.coverMediaId : (list[0]?.id ?? pin.coverMediaId);
+            setLightboxState({ items: list, activeId });
+          });
       };
-      return new Marker({ element: el }).setLngLat([c.lon, c.lat]).addTo(map);
+
+      return new Marker({ element: el, anchor: 'bottom' }).setLngLat([pin.lon, pin.lat]).addTo(map);
     });
   }, [clusters]);
 
-  const handleToggleEstimated = async (checked: boolean) => {
-    setIncludeEstimated(checked);
-    if (checked && window.gphotos) {
-      setEstimating(true);
-      try {
-        await window.gphotos.runEstimatedLocations();
-      } finally {
-        setEstimating(false);
+  // Live location & coordinate search
+  useEffect(() => {
+    if (!searchOpen || !window.gphotos) return;
+    let cancelled = false;
+    void window.gphotos.searchLocations(searchQuery, 10).then((hits) => {
+      if (!cancelled) setSearchResults(hits);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [searchQuery, searchOpen]);
+
+  // Dismiss search popover & legal popover on outside click
+  useEffect(() => {
+    const onDocDown = (e: MouseEvent) => {
+      if (searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node)) {
+        setSearchOpen(false);
       }
-    }
-    const map = mapRef.current;
-    if (map) {
-      const b = map.getBounds();
-      await refreshViewport(
-        { minLat: b.getSouth(), maxLat: b.getNorth(), minLon: b.getWest(), maxLon: b.getEast() },
-        map.getZoom(),
-        checked
-      );
-    } else {
-      await refreshViewport(WORLD_BOUNDS, 2, checked);
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, []);
+
+  const handleSelectHit = (hit: LocationSearchHit) => {
+    setSearchQuery(hit.name);
+    setSearchOpen(false);
+    const targetZoom = hit.source === 'coordinates' ? 17 : hit.source === 'library' ? 12 : 10;
+    mapRef.current?.flyTo({ center: [hit.lon, hit.lat], zoom: targetZoom, duration: 950 });
+  };
+
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (searchResults.length > 0) {
+      handleSelectHit(searchResults[0]);
     }
   };
 
-  return (
-    <div data-testid="places-view" className="places-view">
-      <div className="tab-row">
-        <div style={{ display: 'flex', gap: 6 }}>
-          <button
-            type="button"
-            onClick={() => setMode('map')}
-            className={`pill${mode === 'map' ? ' is-active' : ''}`}
-          >
-            <Icon name="map" size={15} />
-            Interactive Map
-          </button>
-          <button
-            type="button"
-            data-testid="places-directory-tab"
-            onClick={() => setMode('directory')}
-            className={`pill${mode === 'directory' ? ' is-active' : ''}`}
-          >
-            <Icon name="list" size={15} />
-            Places Directory
-          </button>
-        </div>
+  const handleBackClick = () => {
+    const map = mapRef.current;
+    if (map && map.getZoom() > 4.2) {
+      map.easeTo({ zoom: 2.35, bearing: 0, pitch: 0, duration: 600 });
+    } else {
+      onBack?.();
+    }
+  };
 
-        <label className="provider-row" style={{ cursor: 'pointer', width: 'auto' }}>
+  const showStars = zoomLevel < 5.5;
+
+  return (
+    <div data-testid="places-view" className="places-view apple-maps-fullbleed">
+      {/* Space starfield backdrop visible around the spherical 3D Earth at low zoom */}
+      <svg
+        className={`globe-starfield${showStars ? ' is-visible' : ''}`}
+        viewBox="0 0 100 100"
+        preserveAspectRatio="none"
+        aria-hidden
+      >
+        {STARFIELD.map((s, idx) => (
+          <circle key={idx} cx={s.cx} cy={s.cy} r={s.r * 0.14} fill="#ffffff" opacity={s.o} />
+        ))}
+      </svg>
+
+      {/* Full-bleed MapLibre 3D Globe + HD Apple/Google Satellite canvas */}
+      <div ref={mapContainerRef} data-testid="places-map-container" className="map-shell-full" />
+
+      {/* 1. Top-Left Floating Glass Back (<) */}
+      <button
+        type="button"
+        data-testid="map-back-btn"
+        className="apple-glass-btn apple-back-btn"
+        title={zoomLevel > 4.2 ? 'Zoom out to Globe' : 'Back to Photos'}
+        onClick={handleBackClick}
+        aria-label="Back"
+      >
+        <Icon name="chevronLeft" size={16} />
+      </button>
+
+      {/* 2. Top-Right Floating Glass Search */}
+      <div ref={searchWrapRef} className="apple-search-anchor">
+        <form onSubmit={handleSearchSubmit} className="apple-glass-pill apple-search-pill">
+          <Icon name="search" size={14} />
           <input
-            type="checkbox"
-            data-testid="estimated-locations-toggle"
-            checked={includeEstimated}
-            disabled={estimating}
-            onChange={(e) => void handleToggleEstimated(e.target.checked)}
+            type="search"
+            data-testid="map-search-input"
+            value={searchQuery}
+            onFocus={() => setSearchOpen(true)}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setSearchOpen(true);
+            }}
+            placeholder="Search"
+            aria-label="Search places or coordinates"
           />
-          <span>{estimating ? 'Estimating…' : 'Include Estimated Locations'}</span>
-        </label>
+        </form>
+
+        {searchOpen && searchResults.length > 0 && (
+          <div className="apple-search-popover" data-testid="map-search-results">
+            {searchResults.map((hit, i) => (
+              <button
+                key={`${hit.source}-${hit.name}-${i}`}
+                type="button"
+                className="apple-search-row"
+                onClick={() => handleSelectHit(hit)}
+              >
+                <span className="asr-ic">
+                  <Icon name={hit.source === 'coordinates' ? 'pin' : 'places'} size={14} />
+                </span>
+                <span className="asr-text">
+                  <strong>{hit.name}</strong>
+                  <small>{hit.subtitle}</small>
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      {mode === 'directory' ? (
-        <PlacesDirectoryView includeEstimated={includeEstimated} />
-      ) : (
-        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div
-            ref={mapContainerRef}
-            data-testid="places-map-container"
-            className="map-shell"
-          />
-
-          <div
-            data-testid="places-viewport-strip"
-            className="viewport-strip"
+      {/* 3 & 4. Bottom-Right Horizontal Pair: Compass (N) + Zoom Capsule (+/-) */}
+      <div className="apple-bottomright-controls">
+        <button
+          type="button"
+          data-testid="map-compass-btn"
+          className="apple-glass-btn apple-compass-btn"
+          title="Reset North"
+          onClick={() => mapRef.current?.easeTo({ bearing: 0, pitch: 0, duration: 350 })}
+          aria-label="Compass reset north"
+        >
+          <span
+            className="compass-needle"
+            style={{ transform: `rotate(${-bearingDeg}deg)` }}
           >
-            {stripItems.length === 0 ? (
-              <div className="muted" style={{ fontSize: 12 }}>
-                No geotagged items in current map viewport. Pan/zoom out or enable Estimated Locations.
-              </div>
-            ) : (
-              stripItems.map((item) => (
-                <div
-                  key={item.id}
-                  onClick={() => setLightboxId(item.id)}
-                  className="strip-item"
-                  style={{ width: Math.max(64, Math.min(160, Math.round(96 * item.ar))) }}
-                >
-                  <img src={item.thumbUrl} alt="" />
-                  {item.geoSource?.startsWith('estimated_') && (
-                    <span data-testid="estimated-badge" className="strip-est">
-                      Estimated
-                    </span>
-                  )}
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      )}
+            N
+          </span>
+        </button>
 
-      {lightboxId && (
+        <div className="apple-glass-pill apple-zoom-capsule" role="group" aria-label="Map zoom">
+          <button
+            type="button"
+            data-testid="map-zoom-in"
+            title="Zoom in"
+            onClick={() => mapRef.current?.zoomIn({ duration: 240 })}
+            aria-label="Zoom in"
+          >
+            +
+          </button>
+          <span className="zoom-sep" aria-hidden />
+          <button
+            type="button"
+            data-testid="map-zoom-out"
+            title="Zoom out"
+            onClick={() => mapRef.current?.zoomOut({ duration: 240 })}
+            aria-label="Zoom out"
+          >
+            −
+          </button>
+        </div>
+      </div>
+
+      {/* 5. Bottom-Left Underlined Legal link + compact attribution popover */}
+      <div className="apple-legal-anchor">
+        <button
+          type="button"
+          data-testid="map-legal-btn"
+          className="apple-legal-link"
+          onClick={() => setShowLegal((v) => !v)}
+        >
+          Legal
+        </button>
+        {showLegal && mapConfig && (
+          <div className="apple-legal-popover" role="dialog" aria-label="Map Legal Attribution">
+            {mapConfig.attributionText}
+          </div>
+        )}
+      </div>
+
+      {lightboxState && (
         <LightboxModal
-          mediaId={lightboxId}
-          onClose={() => setLightboxId(null)}
+          mediaId={lightboxState.activeId}
+          onClose={() => setLightboxState(null)}
           onNavigate={(delta) => {
-            const idx = stripItems.findIndex((i) => i.id === lightboxId);
-            if (idx >= 0 && stripItems[idx + delta]) setLightboxId(stripItems[idx + delta].id);
+            const idx = lightboxState.items.findIndex((i) => i.id === lightboxState.activeId);
+            const next = idx >= 0 ? lightboxState.items[idx + delta] : undefined;
+            if (next) setLightboxState((prev) => (prev ? { ...prev, activeId: next.id } : null));
           }}
-          onMutated={() => undefined}
+          onMutated={() => void refreshClusters()}
+          onOpenOnMap={(target) => {
+            setLightboxState(null);
+            onJumpToMap?.(target);
+          }}
         />
       )}
     </div>

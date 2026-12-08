@@ -31,7 +31,7 @@ final class FaceEngine {
         includePets: Bool,
         sniffedMime: String?
     ) -> [String: Any] {
-        guard let cgImage = loadUprightCGImage(path: sourcePath, maxEdge: 1600, sniffedMime: sniffedMime) else {
+        guard let cgImage = loadUprightCGImage(path: sourcePath, maxEdge: 2048, sniffedMime: sniffedMime) else {
             return ["faces": [] as [[String: Any]], "pets": [] as [[String: Any]]]
         }
         guard let model = try? getArcFaceModel(at: modelPath) else {
@@ -42,6 +42,9 @@ final class FaceEngine {
         let imgH = Double(cgImage.height)
 
         let rectReq = VNDetectFaceRectanglesRequest()
+        if #available(macOS 12.0, *) {
+            rectReq.revision = VNDetectFaceRectanglesRequestRevision3
+        }
         let handler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
         try? handler.perform([rectReq])
         let baseFaces = rectReq.results ?? []
@@ -58,31 +61,31 @@ final class FaceEngine {
             let qResults = qualityReq.results ?? baseFaces
 
             for idx in 0..<baseFaces.count {
-                let obs = lResults[idx]
+                let obs = idx < lResults.count ? lResults[idx] : baseFaces[idx]
                 let qObs = idx < qResults.count ? qResults[idx] : baseFaces[idx]
                 let quality = Double(qObs.faceCaptureQuality ?? 0.5)
                 let box = obs.boundingBox
                 let pixW = box.width * imgW
                 let pixH = box.height * imgH
-                if max(pixW, pixH) < 32.0 || quality < 0.12 {
+                if max(pixW, pixH) < 24.0 || quality < 0.06 {
                     continue
                 }
 
-                // Extract 112x112 aligned RGB chip for ArcFace CoreML inference
+                // Extract 112x112 5-point similarity-aligned RGB chip for ArcFace CoreML inference
                 guard let chip112 = renderAlignedFaceChip(cgImage: cgImage, obs: obs, outputSize: 112),
                       let embedding = runArcFace(model: model, chip112: chip112) else {
                     continue
                 }
 
-                // Save 160x160 public.jpeg face avatar crop to local SSD cache
+                // Save crisp 240x240 public.jpeg face avatar crop to local SSD cache
                 let faceId = UUID().uuidString.lowercased()
                 let shard = String(faceId.prefix(2))
                 let avatarURL = URL(fileURLWithPath: facesCacheDir)
                     .appendingPathComponent(shard)
                     .appendingPathComponent("\(faceId).jpg")
 
-                guard let avatar160 = renderPaddedSquareCrop(cgImage: cgImage, normBox: box, padScale: 1.45, outputSize: 160),
-                      saveJpeg(avatar160, to: avatarURL, quality: 0.85) else {
+                guard let avatar240 = renderPaddedSquareCrop(cgImage: cgImage, normBox: box, padScale: 1.55, outputSize: 240),
+                      saveJpeg(avatar240, to: avatarURL, quality: 0.86) else {
                     continue
                 }
 
@@ -161,24 +164,8 @@ final class FaceEngine {
         let h = CGFloat(cgImage.height)
         let box = obs.boundingBox
         let rect = CGRect(x: box.origin.x * w, y: box.origin.y * h, width: box.size.width * w, height: box.size.height * h)
-
-        var angle: CGFloat = 0
-        if let leftEye = obs.landmarks?.leftEye, let rightEye = obs.landmarks?.rightEye,
-           !leftEye.normalizedPoints.isEmpty, !rightEye.normalizedPoints.isEmpty {
-            let lAvg = averagePoint(leftEye.normalizedPoints)
-            let rAvg = averagePoint(rightEye.normalizedPoints)
-            let lx = rect.origin.x + lAvg.x * rect.width
-            let ly = rect.origin.y + lAvg.y * rect.height
-            let rx = rect.origin.x + rAvg.x * rect.width
-            let ry = rect.origin.y + rAvg.y * rect.height
-            angle = atan2(ry - ly, rx - lx)
-        }
-
-        // Crop padded square centered on face, rotated so eyes stay horizontal (note CGContext Y is bottom-up matching Vision!)
-        let side = max(rect.width, rect.height) * 1.18
-        let cx = rect.midX
-        let cy = rect.midY
         let outSz = CGFloat(outputSize)
+
         guard let ctx = CGContext(
             data: nil,
             width: outputSize,
@@ -190,15 +177,87 @@ final class FaceEngine {
         ) else {
             return nil
         }
-
         ctx.interpolationQuality = .high
-        ctx.translateBy(x: outSz / 2, y: outSz / 2)
+
+        // Fit 4-DOF similarity transform to InsightFace buffalo_l 5-point canonical template (bottom-left CG Y = 112 - topDownY)
+        if let landmarks = obs.landmarks,
+           let lEye = landmarks.leftEye, !lEye.normalizedPoints.isEmpty,
+           let rEye = landmarks.rightEye, !rEye.normalizedPoints.isEmpty {
+            let toImg: (CGPoint) -> CGPoint = { pt in
+                CGPoint(x: rect.origin.x + pt.x * rect.width, y: rect.origin.y + pt.y * rect.height)
+            }
+            let pLE = toImg(averagePoint(lEye.normalizedPoints))
+            let pRE = toImg(averagePoint(rEye.normalizedPoints))
+
+            var srcPts: [CGPoint] = [pLE, pRE]
+            var dstPts: [CGPoint] = [
+                CGPoint(x: 38.2946, y: 112.0 - 51.6963),
+                CGPoint(x: 73.5318, y: 112.0 - 51.5014)
+            ]
+
+            if let nose = landmarks.noseCrest ?? landmarks.nose, !nose.normalizedPoints.isEmpty {
+                let rawNose = nose.normalizedPoints.last ?? averagePoint(nose.normalizedPoints)
+                srcPts.append(toImg(rawNose))
+                dstPts.append(CGPoint(x: 56.0252, y: 112.0 - 71.7366))
+            }
+            if let lips = landmarks.outerLips, lips.normalizedPoints.count >= 2 {
+                let ptsImg = lips.normalizedPoints.map(toImg)
+                // Order mouth corners consistently relative to the left->right eye axis
+                let ex = pRE.x - pLE.x
+                let ey = pRE.y - pLE.y
+                let sorted = ptsImg.sorted { ($0.x * ex + $0.y * ey) < ($1.x * ex + $1.y * ey) }
+                if let pML = sorted.first, let pMR = sorted.last {
+                    srcPts.append(pML)
+                    dstPts.append(CGPoint(x: 41.5493, y: 112.0 - 92.3655))
+                    srcPts.append(pMR)
+                    dstPts.append(CGPoint(x: 70.7299, y: 112.0 - 92.2041))
+                }
+            }
+
+            if let affine = fitSimilarityTransform(src: srcPts, dst: dstPts, scaleToOutput: outSz / 112.0) {
+                ctx.concatenate(affine)
+                ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+                return ctx.makeImage()
+            }
+        }
+
+        // Fallback when facial landmarks are absent (strong profile)
+        let side = max(rect.width, rect.height) * 1.18
         let scale = outSz / max(1, side)
+        ctx.translateBy(x: outSz / 2, y: outSz / 2)
         ctx.scaleBy(x: scale, y: scale)
-        ctx.rotate(by: -angle)
-        ctx.translateBy(x: -cx, y: -cy)
+        ctx.translateBy(x: -rect.midX, y: -rect.midY)
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
         return ctx.makeImage()
+    }
+
+    private static func fitSimilarityTransform(src: [CGPoint], dst: [CGPoint], scaleToOutput: CGFloat) -> CGAffineTransform? {
+        let count = src.count
+        guard count >= 2, count == dst.count else { return nil }
+        var smx: CGFloat = 0, smy: CGFloat = 0, dmx: CGFloat = 0, dmy: CGFloat = 0
+        for i in 0..<count {
+            smx += src[i].x; smy += src[i].y
+            dmx += dst[i].x * scaleToOutput; dmy += dst[i].y * scaleToOutput
+        }
+        let n = CGFloat(count)
+        smx /= n; smy /= n; dmx /= n; dmy /= n
+
+        var denom: CGFloat = 0, aNum: CGFloat = 0, bNum: CGFloat = 0
+        for i in 0..<count {
+            let sx = src[i].x - smx
+            let sy = src[i].y - smy
+            let dx = dst[i].x * scaleToOutput - dmx
+            let dy = dst[i].y * scaleToOutput - dmy
+            denom += sx * sx + sy * sy
+            aNum += sx * dx + sy * dy
+            bNum += sx * dy - sy * dx
+        }
+        guard denom > 1e-6 else { return nil }
+        let a = aNum / denom
+        let b = bNum / denom
+        let tx = dmx - (a * smx - b * smy)
+        let ty = dmy - (b * smx + a * smy)
+        return CGAffineTransform(a: a, b: b, c: -b, d: a, tx: tx, ty: ty)
     }
 
     private static func averagePoint(_ pts: [CGPoint]) -> CGPoint {

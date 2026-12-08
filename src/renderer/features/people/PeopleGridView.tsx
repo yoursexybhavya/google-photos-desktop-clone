@@ -1,69 +1,183 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import type { PersonClusterRecord } from '../../../shared/platform-bridge';
+import type { FaceScanStatus, PersonClusterRecord } from '../../../shared/platform-bridge';
 import { PersonDetailView } from './PersonDetailView';
 import { Icon } from '../../icons';
 
 export function PeopleGridView(): React.ReactElement {
   const [clusters, setClusters] = useState<PersonClusterRecord[]>([]);
   const [showPets, setShowPets] = useState(false);
-  const [scanning, setScanning] = useState(false);
+  const [includeHidden, setIncludeHidden] = useState(false);
+  const [scanStatus, setScanStatus] = useState<FaceScanStatus | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [resetting, setResetting] = useState(false);
 
   const refresh = useCallback(async () => {
     if (!window.gphotos) return;
-    const list = await window.gphotos.listPersonClusters(showPets, false);
+    const [list, status] = await Promise.all([
+      window.gphotos.listPersonClusters(showPets, includeHidden),
+      window.gphotos.getFaceScanStatus(),
+    ]);
     setClusters(list);
-  }, [showPets]);
+    setScanStatus(status);
+  }, [showPets, includeHidden]);
 
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
+  useEffect(() => {
+    if (!window.gphotos) return;
+    return window.gphotos.onFaceScanProgress((st) => {
+      setScanStatus(st);
+      void window.gphotos?.listPersonClusters(showPets, includeHidden).then(setClusters);
+      if (!st.running && st.processedInRun > 0) {
+        setStatusMsg(
+          `Finished scanning ${st.processedInRun.toLocaleString()} photos · ${st.facesInRun.toLocaleString()} new faces · ${st.clustersTotal.toLocaleString()} people`
+        );
+      }
+    });
+  }, [showPets, includeHidden]);
+
   const active = clusters.find((c) => c.clusterId === selectedId);
   if (active) {
-    return <PersonDetailView cluster={active} onBack={() => setSelectedId(null)} onUpdated={() => void refresh()} />;
+    return (
+      <PersonDetailView
+        cluster={active}
+        allClusters={clusters}
+        onBack={() => setSelectedId(null)}
+        onUpdated={() => void refresh()}
+      />
+    );
   }
 
-  const handleScan = async () => {
+  const handleStartScan = async () => {
     if (!window.gphotos) return;
-    setScanning(true);
+    setStatusMsg(null);
+    const st = await window.gphotos.startFaceScan(showPets);
+    setScanStatus(st);
+  };
+
+  const handleStopScan = async () => {
+    if (!window.gphotos) return;
+    const st = await window.gphotos.stopFaceScan();
+    setScanStatus(st);
+  };
+
+  const handleResetScan = async () => {
+    if (!window.gphotos || resetting) return;
+    setResetting(true);
     setStatusMsg(null);
     try {
-      const res = await window.gphotos.scanFaces(showPets);
-      setStatusMsg(`Scanned ${res.processed} photos · ${res.facesDetected} faces · ${res.clustersCount} clusters`);
+      const st = await window.gphotos.resetFaceScan();
+      setScanStatus(st);
       await refresh();
-    } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : String(err));
+      setStatusMsg('Face detections reset. Click “Scan Faces” to build fresh 5-point aligned clusters.');
     } finally {
-      setScanning(false);
+      setResetting(false);
     }
   };
 
+  const scanning = Boolean(scanStatus?.running);
+  const totalOnline = scanStatus?.totalOnlineEligible ?? 0;
+  const scannedOnline = scanStatus?.scannedOnline ?? 0;
+  const remainingOnline = scanStatus?.remainingOnline ?? 0;
+  const pct = totalOnline > 0 ? Math.min(100, Math.round((scannedOnline / totalOnline) * 100)) : 0;
+
   return (
     <div data-testid="people-grid-view" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <div className="tab-row">
-        <label className="provider-row" style={{ cursor: 'pointer', width: 'auto' }}>
-          <input type="checkbox" checked={showPets} onChange={(e) => setShowPets(e.target.checked)} />
-          <span>Show pets with people</span>
-        </label>
-        <button
-          type="button"
-          disabled={scanning}
-          onClick={() => void handleScan()}
-          className="btn btn-accent-ghost"
-          style={{ marginLeft: 'auto' }}
-        >
-          <Icon name={scanning ? 'scan' : 'pet'} size={15} />
-          {scanning ? 'Detecting faces on-device…' : 'Scan Faces (On-Device, No API Key)'}
-        </button>
+      <div className="people-toolbar">
+        <div className="people-filters">
+          <label className="provider-row" style={{ cursor: 'pointer', width: 'auto' }}>
+            <input type="checkbox" checked={showPets} onChange={(e) => setShowPets(e.target.checked)} />
+            <span>Pets</span>
+          </label>
+          <label className="provider-row" style={{ cursor: 'pointer', width: 'auto' }}>
+            <input type="checkbox" checked={includeHidden} onChange={(e) => setIncludeHidden(e.target.checked)} />
+            <span>Show hidden</span>
+          </label>
+          {clusters.length > 0 && (
+            <span className="people-summary-pill tnum">
+              {clusters.length} {clusters.length === 1 ? 'person' : 'people'} ·{' '}
+              {(scanStatus?.facesTotal ?? 0).toLocaleString()} faces
+            </span>
+          )}
+        </div>
+
+        <div className="people-actions">
+          {(scanStatus?.facesTotal ?? 0) > 0 && !scanning && (
+            <button
+              type="button"
+              disabled={resetting}
+              onClick={() => void handleResetScan()}
+              className="btn btn-sm"
+              title="Clear old auto-detected faces (keeps manual splits) and prepare a clean rescan"
+            >
+              <Icon name="refresh" size={14} />
+              {resetting ? 'Resetting…' : 'Rebuild Faces'}
+            </button>
+          )}
+          {scanning ? (
+            <button type="button" onClick={() => void handleStopScan()} className="btn btn-danger btn-sm">
+              Pause Scan
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={resetting || (totalOnline > 0 && remainingOnline === 0)}
+              onClick={() => void handleStartScan()}
+              className="btn btn-accent-ghost"
+            >
+              <Icon name="scan" size={15} />
+              {remainingOnline > 0
+                ? `Scan Faces (${remainingOnline.toLocaleString()} left)`
+                : totalOnline > 0
+                  ? 'All Online Photos Scanned'
+                  : 'Scan Faces (On-Device)'}
+            </button>
+          )}
+        </div>
       </div>
 
-      {statusMsg && <div className="note">{statusMsg}</div>}
+      {scanStatus && (scanning || scanStatus.lastError || (scanStatus.unscannedOffline ?? 0) > 0 || (totalOnline > 0 && remainingOnline > 0)) && (
+        <div className="people-scan-card">
+          <div className="psc-top">
+            <div className="psc-title">
+              <strong>
+                {scanning
+                  ? 'Scanning faces locally with Apple Vision + 5-point ArcFace…'
+                  : remainingOnline === 0
+                    ? 'Face index up to date for connected drives'
+                    : `${remainingOnline.toLocaleString()} online photos waiting for face detection`}
+              </strong>
+              <span className="tnum muted">
+                {scannedOnline.toLocaleString()} / {totalOnline.toLocaleString()} ({pct}%)
+              </span>
+            </div>
+            <div className="psc-bar">
+              <div className={`psc-fill${scanning ? ' is-active' : ''}`} style={{ width: `${pct}%` }} />
+            </div>
+            {(scanStatus.unscannedOffline ?? 0) > 0 && (
+              <div className="psc-sub">
+                {scanStatus.unscannedOffline.toLocaleString()} photos live on disconnected hard drives — existing face clusters stay cached on your Mac SSD and won’t re-scan already indexed photos when you reconnect.
+              </div>
+            )}
+            {scanStatus.lastError && <div className="note error">{scanStatus.lastError}</div>}
+          </div>
+        </div>
+      )}
+
+      {statusMsg && <div className="note good">{statusMsg}</div>}
 
       {clusters.length === 0 ? (
         <div className="empty-state">
-          No face groups detected yet. Click <strong>“Scan Faces”</strong> to cluster people locally via Apple Vision + ArcFace.
+          {scanning ? (
+            <>Finding faces in your photos — groups will appear live right here as batches finish.</>
+          ) : (
+            <>
+              No face groups detected yet. Click <strong>“Scan Faces”</strong> to cluster people locally on your Mac with zero cloud API cost.
+            </>
+          )}
         </div>
       ) : (
         <div className="people-grid stagger">
@@ -73,13 +187,22 @@ export function PeopleGridView(): React.ReactElement {
               type="button"
               data-testid={`person-card-${c.clusterId}`}
               onClick={() => setSelectedId(c.clusterId)}
-              className="person-card"
+              className={`person-card${c.hideMode !== 'none' ? ' is-hidden-mode' : ''}`}
             >
               <div className="face-avatar">
-                {c.coverFaceUrl && <img src={c.coverFaceUrl} alt={c.name ?? ''} />}
+                {c.coverFaceUrl ? (
+                  <img src={c.coverFaceUrl} loading="lazy" alt={c.name ?? ''} />
+                ) : (
+                  <span className="face-avatar-fallback">{(c.name?.[0] ?? '?').toUpperCase()}</span>
+                )}
               </div>
-              <div className="pc-name truncate">{c.name || (c.entityType === 'pet' ? 'Pet' : 'Add name')}</div>
-              <div className="pc-sub tnum">{c.faceCount} faces</div>
+              <div className={`pc-name truncate${c.name ? '' : ' is-unnamed'}`}>
+                {c.name || (c.entityType === 'pet' ? 'Unnamed pet' : 'Add a name')}
+              </div>
+              <div className="pc-sub tnum">
+                {c.faceCount} {c.faceCount === 1 ? 'face' : 'faces'}
+                {c.hideMode === 'blocked' ? ' · Hidden' : c.hideMode === 'show_less' ? ' · Less' : ''}
+              </div>
             </button>
           ))}
         </div>

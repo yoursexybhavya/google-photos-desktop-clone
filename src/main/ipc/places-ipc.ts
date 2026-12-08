@@ -14,18 +14,21 @@ import { LocalMediaServer } from '../media-server';
 import { resolveAppResource } from '../db/database';
 import { OfflineGazetteer, populatePlaceMetadata } from '../geo/gazetteer';
 import { estimateMissingLocations } from '../geo/estimated-location';
+import { searchLocations } from '../geo/location-service';
 
-function s2ColumnForZoom(zoom: number): 's2_l4' | 's2_l8' | 's2_l12' | 's2_l15' {
-  if (zoom < 4) return 's2_l4';
-  if (zoom < 8) return 's2_l8';
-  if (zoom < 12) return 's2_l12';
-  return 's2_l15';
+function clusterGroupExpr(zoom: number): string {
+  if (zoom < 4) return 'CAST(m.s2_l4 AS TEXT)';
+  if (zoom < 8) return 'CAST(m.s2_l8 AS TEXT)';
+  if (zoom < 12) return 'CAST(m.s2_l12 AS TEXT)';
+  if (zoom < 15.5) return 'CAST(m.s2_l15 AS TEXT)';
+  if (zoom < 17.5) return "printf('%.4f:%.4f', m.gps_lat, m.gps_lon)";
+  return "printf('%.5f:%.5f', m.gps_lat, m.gps_lon)";
 }
 
 function geoFilterClause(includeEstimated: boolean): string {
   return includeEstimated
-    ? "m.geo_source IN ('exif', 'quicktime', 'takeout_json', 'estimated_temporal', 'estimated_folder')"
-    : "m.geo_source IN ('exif', 'quicktime', 'takeout_json')";
+    ? "m.geo_source IN ('exif', 'quicktime', 'takeout_json', 'manual', 'extracted', 'estimated_temporal', 'estimated_folder')"
+    : "m.geo_source IN ('exif', 'quicktime', 'takeout_json', 'manual', 'extracted')";
 }
 
 export function getPlaceClusters(
@@ -35,7 +38,7 @@ export function getPlaceClusters(
   zoom: number,
   includeEstimated: boolean
 ): PlaceCluster[] {
-  const s2Col = s2ColumnForZoom(zoom);
+  const groupExpr = clusterGroupExpr(zoom);
   const geoWhere = geoFilterClause(includeEstimated);
   const isGlobalSpan = bounds.maxLat - bounds.minLat >= 150 && bounds.maxLon - bounds.minLon >= 300;
 
@@ -43,7 +46,7 @@ export function getPlaceClusters(
     isGlobalSpan
       ? db
           .prepare(
-            `SELECT m.${s2Col} AS cell_id,
+            `SELECT ${groupExpr} AS cell_id,
                     COUNT(*) AS cnt,
                     MIN(m.media_id) AS cover_media_id,
                     AVG(m.gps_lat) AS avg_lat,
@@ -51,13 +54,13 @@ export function getPlaceClusters(
                     MAX(CASE WHEN m.geo_source LIKE 'estimated_%' THEN 1 ELSE 0 END) AS has_estimated
              FROM media_items m
              WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0
-               AND m.${s2Col} IS NOT NULL AND ${geoWhere}
-             GROUP BY m.${s2Col}`
+               AND m.s2_l4 IS NOT NULL AND m.gps_lat IS NOT NULL AND m.gps_lon IS NOT NULL AND ${geoWhere}
+             GROUP BY ${groupExpr}`
           )
           .all()
       : db
           .prepare(
-            `SELECT m.${s2Col} AS cell_id,
+            `SELECT ${groupExpr} AS cell_id,
                     COUNT(*) AS cnt,
                     MIN(m.media_id) AS cover_media_id,
                     AVG(m.gps_lat) AS avg_lat,
@@ -67,8 +70,8 @@ export function getPlaceClusters(
              CROSS JOIN media_items m ON m.rowid = r.rowid_ref
              WHERE r.min_lat >= ? AND r.max_lat <= ? AND r.min_lon >= ? AND r.max_lon <= ?
                AND m.is_trashed = 0 AND m.is_hidden_companion = 0
-               AND m.${s2Col} IS NOT NULL AND ${geoWhere}
-             GROUP BY m.${s2Col}`
+               AND m.s2_l4 IS NOT NULL AND m.gps_lat IS NOT NULL AND m.gps_lon IS NOT NULL AND ${geoWhere}
+             GROUP BY ${groupExpr}`
           )
           .all(bounds.minLat, bounds.maxLat, bounds.minLon, bounds.maxLon)
   ) as Array<{
@@ -167,7 +170,7 @@ export function registerPlacesIpc(
   db: Database.Database,
   mediaServer: LocalMediaServer,
   appSupportDir: string
-): { refreshPlaces: (rootId?: string) => void; closeGazetteer: () => void } {
+): { refreshPlaces: (rootId?: string) => void; getGazetteer: () => OfflineGazetteer | null; closeGazetteer: () => void } {
   const gazPath = resolveAppResource(appSupportDir, 'gazetteer.sqlite');
   let gazetteer: OfflineGazetteer | null = null;
   const getGazetteer = (): OfflineGazetteer | null => {
@@ -189,7 +192,20 @@ export function registerPlacesIpc(
       hasOfflineAssets,
       pmtilesUrl: hasOfflineAssets ? mediaServer.getAssetUrl('basemap-z0-6.pmtiles') : null,
       glyphsUrl: hasOfflineAssets ? mediaServer.getAssetUrl('glyphs/{fontstack}/{range}.pbf') : null,
+      satelliteTileUrl: mediaServer.getMapTileTemplate('satellite'),
+      attributionText: 'Satellite Imagery © Apple Maps / Google · Offline Vector © Natural Earth & GeoNames · MapLibre GL',
+      offlineOnly: process.env.FOTOSK_OFFLINE_ONLY === '1',
     };
+  });
+
+  ipcMain.handle('places:search-locations', (_ev, query: string, limit = 12) =>
+    searchLocations(db, getGazetteer(), query, limit)
+  );
+
+  ipcMain.handle('places:get-map-labels', (_ev, bounds: MapBounds, zoom: number) => {
+    const g = getGazetteer();
+    if (!g) return [];
+    return g.listCityLabels(bounds, zoom);
   });
 
   ipcMain.handle('places:get-clusters', (_ev, bounds: MapBounds, zoom: number, includeEstimated: boolean) =>
@@ -247,6 +263,7 @@ export function registerPlacesIpc(
 
   return {
     refreshPlaces,
+    getGazetteer,
     closeGazetteer: () => gazetteer?.close(),
   };
 }

@@ -26,13 +26,19 @@ const COLLECTION_CARDS: Array<{ id: TimelineFilter; title: string; countKey: key
 
 export function UtilitiesView(): React.ReactElement {
   const [counts, setCounts] = useState<SmartCollectionCounts | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [activeFilter, setActiveFilter] = useState<TimelineFilter | null>(null);
   const [showDuplicates, setShowDuplicates] = useState(false);
 
   const loadCounts = useCallback(async () => {
     if (!window.gphotos) return;
-    const c = await window.gphotos.getSmartCollectionCounts();
-    setCounts(c);
+    setError(null);
+    try {
+      const c = await window.gphotos.getSmartCollectionCounts();
+      setCounts(c);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load collection counts');
+    }
   }, []);
 
   useEffect(() => {
@@ -56,8 +62,11 @@ export function UtilitiesView(): React.ReactElement {
   if (activeFilter) {
     const meta = COLLECTION_CARDS.find((c) => c.id === activeFilter);
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 10, height: '100%' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+      <div
+        className="utilities-timeline-view"
+        style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
           <button
             type="button"
             className="back-link"
@@ -71,7 +80,7 @@ export function UtilitiesView(): React.ReactElement {
           </button>
           <strong style={{ fontSize: 16 }}>{meta?.title}</strong>
         </div>
-        <div style={{ flex: 1, minHeight: 0 }}>
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
           <TimelineView filter={activeFilter} />
         </div>
       </div>
@@ -80,6 +89,11 @@ export function UtilitiesView(): React.ReactElement {
 
   return (
     <div data-testid="utilities-view" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {error && (
+        <div className="note error" role="alert">
+          {error}
+        </div>
+      )}
       <div className="collection-grid">
         <button
           type="button"

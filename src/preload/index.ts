@@ -2,7 +2,10 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type {
   AlbumSortMode,
   DesktopApi,
+  FaceScanStatus,
   MapBounds,
+  OfflineCacheStats,
+  SetMediaLocationInput,
   TierBProviderId,
   TierCProviderId,
   TimelineFilter,
@@ -18,6 +21,10 @@ const api: DesktopApi = {
   getTimelineRange: (offset: number, limit: number, viewFilter: TimelineFilter = 'library') =>
     ipcRenderer.invoke('timeline:get-range', offset, limit, viewFilter),
   getMediaDetail: (mediaId: string) => ipcRenderer.invoke('timeline:get-detail', mediaId),
+  extractMediaLocation: (mediaId: string) => ipcRenderer.invoke('media:extract-location', mediaId),
+  setMediaLocation: (mediaId: string, input: SetMediaLocationInput) =>
+    ipcRenderer.invoke('media:set-location', mediaId, input),
+  clearMediaLocation: (mediaId: string) => ipcRenderer.invoke('media:clear-location', mediaId),
   setFavorite: (mediaIds: string[], value: boolean) => ipcRenderer.invoke('timeline:set-favorite', mediaIds, value),
   setArchived: (mediaIds: string[], value: boolean) => ipcRenderer.invoke('timeline:set-archived', mediaIds, value),
   setTrashed: (mediaIds: string[], value: boolean) => ipcRenderer.invoke('timeline:set-trashed', mediaIds, value),
@@ -39,6 +46,9 @@ const api: DesktopApi = {
   exportAlbum: (albumId: string, destDir: string) => ipcRenderer.invoke('export:album', albumId, destDir),
   exportMedia: (mediaIds: string[], destDir: string) => ipcRenderer.invoke('export:media', mediaIds, destDir),
   getMapConfig: () => ipcRenderer.invoke('places:get-map-config'),
+  getMapCityLabels: (bounds: MapBounds, zoom: number) =>
+    ipcRenderer.invoke('places:get-map-labels', bounds, zoom),
+  searchLocations: (query: string, limit = 12) => ipcRenderer.invoke('places:search-locations', query, limit),
   getPlaceClusters: (bounds: MapBounds, zoom: number, includeEstimated: boolean) =>
     ipcRenderer.invoke('places:get-clusters', bounds, zoom, includeEstimated),
   getViewportPlacesItems: (bounds: MapBounds, includeEstimated: boolean, limit = 200, offset = 0) =>
@@ -59,6 +69,26 @@ const api: DesktopApi = {
   setPersonHideMode: (clusterId: string, hideMode: 'none' | 'show_less' | 'blocked') =>
     ipcRenderer.invoke('people:set-hide-mode', clusterId, hideMode),
   scanFaces: (includePets = false) => ipcRenderer.invoke('people:scan-unprocessed', includePets),
+  getFaceScanStatus: () => ipcRenderer.invoke('people:get-scan-status'),
+  startFaceScan: (includePets = false) => ipcRenderer.invoke('people:start-scan', includePets),
+  stopFaceScan: () => ipcRenderer.invoke('people:stop-scan'),
+  resetFaceScan: () => ipcRenderer.invoke('people:reset-scan'),
+  onFaceScanProgress: (cb: (status: FaceScanStatus) => void) => {
+    const listener = (_ev: Electron.IpcRendererEvent, status: FaceScanStatus) => cb(status);
+    ipcRenderer.on('people:scan-progress', listener);
+    return () => {
+      ipcRenderer.removeListener('people:scan-progress', listener);
+    };
+  },
+  getOfflineCacheStats: (rootId?: string) => ipcRenderer.invoke('drives:get-cache-stats', rootId),
+  warmOfflineCache: (rootId?: string) => ipcRenderer.invoke('drives:warm-offline-cache', rootId),
+  onOfflineCacheProgress: (cb: (stats: OfflineCacheStats) => void) => {
+    const listener = (_ev: Electron.IpcRendererEvent, stats: OfflineCacheStats) => cb(stats);
+    ipcRenderer.on('drives:cache-progress', listener);
+    return () => {
+      ipcRenderer.removeListener('drives:cache-progress', listener);
+    };
+  },
   runTierAIndexing: () => ipcRenderer.invoke('ai:index-tier-a'),
   searchMedia: (query: string) => ipcRenderer.invoke('ai:search', query),
   probeAiProviders: () => ipcRenderer.invoke('ai:probe-providers'),

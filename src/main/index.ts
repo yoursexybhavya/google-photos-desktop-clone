@@ -125,8 +125,8 @@ if (app && typeof app.whenReady === 'function') {
     const placesHooks = registerPlacesIpc(dbs.libraryDb, mediaServer, dbs.appSupportDir);
     closePlacesGazetteer = placesHooks.closeGazetteer;
     registerAppIpc(dbs, bridge, mediaServer);
-    registerDrivesIpc(dbs.libraryDb, bridge, placesHooks.refreshPlaces);
-    registerTimelineIpc(dbs.libraryDb, mediaServer);
+    registerDrivesIpc(dbs.libraryDb, bridge, placesHooks.refreshPlaces, thumbCache);
+    registerTimelineIpc(dbs.libraryDb, mediaServer, bridge, placesHooks.getGazetteer);
     registerAlbumsIpc(dbs.libraryDb, mediaServer);
     registerPeopleIpc(dbs.libraryDb, bridge, mediaServer, thumbCache, dbs.appSupportDir);
     registerSearchAndDedupeIpc(dbs.libraryDb, dbs.vectorsDb, bridge, mediaServer, thumbCache, dbs.appSupportDir);
@@ -322,15 +322,19 @@ if (app && typeof app.whenReady === 'function') {
               const m = document.querySelectorAll('[data-testid="map-cluster-marker"]');
               return m.length > 0 ? m : null;
             }, 'map-cluster-markers');
-            const beforeStrip = document.querySelectorAll('[data-testid="places-viewport-strip"] img').length;
-            const toggle = document.querySelector('[data-testid="estimated-locations-toggle"]');
-            toggle.click();
-            await waitFor(() => document.querySelector('[data-testid="estimated-badge"]'), 'estimated-badge');
-            const afterStrip = document.querySelectorAll('[data-testid="places-viewport-strip"] img').length;
-            document.querySelector('[data-testid="places-directory-tab"]').click();
-            const dir = await waitFor(() => document.querySelector('[data-testid="places-directory"]'), 'places-directory');
-            const hasJodhpur = Boolean(dir.textContent && dir.textContent.includes('Jodhpur'));
-            return { canvasW: canvas.width, canvasH: canvas.height, markerCount: markers.length, beforeStrip, afterStrip, hasJodhpur };
+            await waitFor(() => document.querySelector('[data-testid="map-back-btn"]'), 'map-back-btn');
+            await waitFor(() => document.querySelector('[data-testid="map-compass-btn"]'), 'map-compass-btn');
+            await waitFor(() => document.querySelector('[data-testid="map-zoom-in"]'), 'map-zoom-in');
+            await waitFor(() => document.querySelector('[data-testid="map-zoom-out"]'), 'map-zoom-out');
+            await waitFor(() => document.querySelector('[data-testid="map-legal-btn"]'), 'map-legal-btn');
+            const gridRemoved = !document.querySelector('[data-testid="places-directory-tab"]') &&
+              !document.querySelector('[data-testid="places-viewport-strip"]') &&
+              !document.querySelector('[data-testid="estimated-locations-toggle"]');
+            const searchInput = await waitFor(() => document.querySelector('[data-testid="map-search-input"]'), 'map-search-input');
+            searchInput.focus();
+            const hits = await window.gphotos.searchLocations('Jodhpur', 5);
+            const hasJodhpur = hits.some((h) => h.name.toLowerCase().includes('jodhpur'));
+            return { canvasW: canvas.width, canvasH: canvas.height, markerCount: markers.length, gridRemoved, hasJodhpur };
           })()`);
           console.log(JSON.stringify({ phase5E2e: 'PASS', e2eResult }));
           app.exit(0);

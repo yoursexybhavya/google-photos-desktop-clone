@@ -36,7 +36,10 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
 
   const [buckets, setBuckets] = useState<TimelineBucket[]>([]);
   const [loadedBuckets, setLoadedBuckets] = useState<Record<string, TimelineItemDescriptor[]>>({});
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const loadingKeysRef = useRef<Set<string>>(new Set());
+  const reloadSeqRef = useRef(0);
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [activeLightboxId, setActiveLightboxId] = useState<string | null>(null);
@@ -44,18 +47,43 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
 
   const targetRowHeight = ZOOM_HEIGHTS[zoomIdx] ?? 200;
 
-  const reloadBuckets = useCallback(async () => {
-    if (!window.gphotos) return;
-    const list = await window.gphotos.getTimelineBuckets(filter);
-    setBuckets(list);
-    setLoadedBuckets({});
-    loadingKeysRef.current.clear();
-  }, [filter]);
+  const reloadBuckets = useCallback(
+    async (showSpinner = false) => {
+      if (!window.gphotos) {
+        setLoading(false);
+        return;
+      }
+      const seq = ++reloadSeqRef.current;
+      if (showSpinner) setLoading(true);
+      setError(null);
+      try {
+        const list = await window.gphotos.getTimelineBuckets(filter);
+        if (reloadSeqRef.current !== seq) return;
+        setBuckets(list);
+        setLoadedBuckets({});
+        loadingKeysRef.current.clear();
+      } catch (err) {
+        if (reloadSeqRef.current !== seq) return;
+        setError(err instanceof Error ? err.message : 'Failed to load timeline');
+      } finally {
+        if (reloadSeqRef.current === seq) {
+          setLoading(false);
+        }
+      }
+    },
+    [filter]
+  );
 
   useEffect(() => {
-    void reloadBuckets();
+    setBuckets([]);
+    setLoadedBuckets({});
+    loadingKeysRef.current.clear();
+    setSelectedIds(new Set());
+    setScrollTop(0);
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    void reloadBuckets(true);
     return window.gphotos?.onDrivesUpdated(() => {
-      void reloadBuckets();
+      void reloadBuckets(false);
     });
   }, [reloadBuckets]);
 
@@ -108,35 +136,47 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
       loadingKeysRef.current.add(key);
       const prevEstHeight = entry.height;
       const bucketTop = entry.top;
+      const seq = reloadSeqRef.current;
 
       void (async () => {
-        const allItems: TimelineItemDescriptor[] = [];
-        const pageSize = 1000;
-        for (let off = 0; off < entry.bucket.count; off += pageSize) {
-          const chunk = await window.gphotos!.getTimelineRange(
-            entry.bucket.startOffset + off,
-            Math.min(pageSize, entry.bucket.count - off),
-            filter
-          );
-          allItems.push(...chunk);
-        }
-        const packed = packDayGroups(allItems, viewportWidth, targetRowHeight, 4);
-        const measuredHeight = Math.max(48, packed.totalHeight);
+        try {
+          const allItems: TimelineItemDescriptor[] = [];
+          const pageSize = 1000;
+          for (let off = 0; off < entry.bucket.count; off += pageSize) {
+            if (reloadSeqRef.current !== seq) return;
+            const chunk = await window.gphotos!.getTimelineRange(
+              entry.bucket.startOffset + off,
+              Math.min(pageSize, entry.bucket.count - off),
+              filter
+            );
+            allItems.push(...chunk);
+          }
+          if (reloadSeqRef.current !== seq) return;
+          const packed = packDayGroups(allItems, viewportWidth, targetRowHeight, 4);
+          const measuredHeight = Math.max(48, packed.totalHeight);
 
-        setLoadedBuckets((prev) => ({ ...prev, [key]: allItems }));
-        loadingKeysRef.current.delete(key);
+          setLoadedBuckets((prev) => ({ ...prev, [key]: allItems }));
 
-        if (scrollRef.current) {
-          const adjusted = applyHeightDeltaScrollAdjustment(
-            scrollRef.current.scrollTop,
-            bucketTop,
-            prevEstHeight,
-            measuredHeight
-          );
-          if (adjusted !== scrollRef.current.scrollTop) {
-            requestAnimationFrame(() => {
-              if (scrollRef.current) scrollRef.current.scrollTop = adjusted;
-            });
+          if (scrollRef.current) {
+            const adjusted = applyHeightDeltaScrollAdjustment(
+              scrollRef.current.scrollTop,
+              bucketTop,
+              prevEstHeight,
+              measuredHeight
+            );
+            if (adjusted !== scrollRef.current.scrollTop) {
+              requestAnimationFrame(() => {
+                if (scrollRef.current) scrollRef.current.scrollTop = adjusted;
+              });
+            }
+          }
+        } catch (err) {
+          if (reloadSeqRef.current === seq) {
+            setError(err instanceof Error ? err.message : `Failed to load ${entry.bucket.label}`);
+          }
+        } finally {
+          if (reloadSeqRef.current === seq) {
+            loadingKeysRef.current.delete(key);
           }
         }
       })();
@@ -183,11 +223,16 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
   const handleBatchAction = async (action: 'favorite' | 'archive' | 'trash') => {
     if (!window.gphotos || selectedIds.size === 0) return;
     const ids = Array.from(selectedIds);
-    if (action === 'favorite') await window.gphotos.setFavorite(ids, true);
-    if (action === 'archive') await window.gphotos.setArchived(ids, filter !== 'archive');
-    if (action === 'trash') await window.gphotos.setTrashed(ids, filter !== 'trash');
-    setSelectedIds(new Set());
-    await reloadBuckets();
+    setError(null);
+    try {
+      if (action === 'favorite') await window.gphotos.setFavorite(ids, true);
+      if (action === 'archive') await window.gphotos.setArchived(ids, filter !== 'archive');
+      if (action === 'trash') await window.gphotos.setTrashed(ids, filter !== 'trash');
+      setSelectedIds(new Set());
+      await reloadBuckets(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Batch action failed');
+    }
   };
 
   useEffect(() => {
@@ -206,19 +251,46 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeLightboxId]);
 
+  if (loading && buckets.length === 0) {
+    return (
+      <div className="timeline-root">
+        <div className="empty-state" data-testid="timeline-loading" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span className="loading-spin" />
+          <span>Loading timeline…</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (error && buckets.length === 0) {
+    return (
+      <div className="timeline-root">
+        <div className="empty-state" role="alert">
+          <div className="es-title">Unable to load timeline</div>
+          <div className="note error" style={{ marginBottom: 12 }}>{error}</div>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => void reloadBuckets(true)}>
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (buckets.length === 0) {
     return (
-      <div className="empty-state">
-        <div className="es-title">No photos in this view yet</div>
-        <div style={{ marginBottom: 14 }}>
-          Add a photo folder or external drive in the Drives tab to index your collection in-place.
+      <div className="timeline-root">
+        <div className="empty-state">
+          <div className="es-title">No photos in this view yet</div>
+          <div style={{ marginBottom: 14 }}>
+            Add a photo folder or external drive in the Drives tab to index your collection in-place.
+          </div>
+          {onGoToDrives && (
+            <button type="button" className="btn btn-accent-ghost" onClick={onGoToDrives}>
+              <Icon name="usb" size={15} />
+              Go to Drives
+            </button>
+          )}
         </div>
-        {onGoToDrives && (
-          <button type="button" className="btn btn-accent-ghost" onClick={onGoToDrives}>
-            <Icon name="usb" size={15} />
-            Go to Drives
-          </button>
-        )}
       </div>
     );
   }
@@ -258,6 +330,20 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
         </div>
       </div>
 
+      {error && (
+        <div className="note error" role="alert" style={{ marginBottom: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <span>{error}</span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="btn btn-xs" onClick={() => void reloadBuckets(false)}>
+              Retry
+            </button>
+            <button type="button" className="btn btn-xs" onClick={() => setError(null)}>
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
         <div
           ref={scrollRef}
@@ -291,75 +377,79 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
                           <span className="dh-count tnum">{dayCount} items</span>
                         </div>
                         <div style={{ position: 'relative' }}>
-                          {day.rows.map((row, rIdx) => (
-                            <React.Fragment key={rIdx}>
-                              {row.boxes.map((box) => {
-                                const selected = selectedIds.has(box.item.id);
-                                return (
-                                  <div
-                                    key={box.item.id}
-                                    data-testid={`timeline-tile-${box.item.id}`}
-                                    className={`photo-tile${selected ? ' is-selected' : ''}${box.item.stackCount > 1 ? ' is-stacked' : ''}`}
-                                    onClick={(e) => {
-                                      if (e.metaKey || e.shiftKey || selectedIds.size > 0) {
-                                        toggleSelect(box.item.id);
-                                      } else {
-                                        setActiveLightboxId(box.item.id);
-                                      }
-                                    }}
-                                    style={{
-                                      left: box.x,
-                                      top: box.y,
-                                      width: box.width,
-                                      height: box.height,
-                                    }}
-                                  >
-                                    <img
-                                      src={box.item.thumbUrl}
-                                      loading="lazy"
-                                      alt=""
-                                    />
-
-                                    <button
-                                      type="button"
-                                      aria-label="Select item"
-                                      data-testid={`timeline-select-${box.item.id}`}
+                          {day.rows.map((row, rIdx) => {
+                            const rowAbsTop = absTop + 38 + row.y;
+                            if (rowAbsTop + row.height < minY || rowAbsTop > maxY) return null;
+                            return (
+                              <React.Fragment key={rIdx}>
+                                {row.boxes.map((box) => {
+                                  const selected = selectedIds.has(box.item.id);
+                                  return (
+                                    <div
+                                      key={box.item.id}
+                                      data-testid={`timeline-tile-${box.item.id}`}
+                                      className={`photo-tile${selected ? ' is-selected' : ''}${box.item.stackCount > 1 ? ' is-stacked' : ''}`}
                                       onClick={(e) => {
-                                        e.stopPropagation();
-                                        toggleSelect(box.item.id);
+                                        if (e.metaKey || e.shiftKey || selectedIds.size > 0) {
+                                          toggleSelect(box.item.id);
+                                        } else {
+                                          setActiveLightboxId(box.item.id);
+                                        }
                                       }}
-                                      className={`tile-select${selected ? ' is-on' : ''}`}
-                                    />
+                                      style={{
+                                        left: box.x,
+                                        top: box.y,
+                                        width: box.width,
+                                        height: box.height,
+                                      }}
+                                    >
+                                      <img
+                                        src={box.item.thumbUrl}
+                                        loading="lazy"
+                                        alt=""
+                                      />
 
-                                    <div className="tile-badges">
-                                      {box.item.liveCompanionId && (
-                                        <span className="tile-badge live">LIVE</span>
-                                      )}
-                                      {box.item.stackCount > 1 && (
-                                        <span className="tile-badge stack">⧉ {box.item.stackCount}</span>
-                                      )}
-                                      {box.item.mediaType === 'raw' && (
-                                        <span className="tile-badge raw">RAW</span>
-                                      )}
-                                      {box.item.mediaType === 'video' && (
-                                        <span className="tile-badge video">
-                                          <Icon name="play" size={9} className="play" />
-                                          {formatDuration(box.item.durationMs)}
+                                      <button
+                                        type="button"
+                                        aria-label="Select item"
+                                        data-testid={`timeline-select-${box.item.id}`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          toggleSelect(box.item.id);
+                                        }}
+                                        className={`tile-select${selected ? ' is-on' : ''}`}
+                                      />
+
+                                      <div className="tile-badges">
+                                        {box.item.liveCompanionId && (
+                                          <span className="tile-badge live">LIVE</span>
+                                        )}
+                                        {box.item.stackCount > 1 && (
+                                          <span className="tile-badge stack">⧉ {box.item.stackCount}</span>
+                                        )}
+                                        {box.item.mediaType === 'raw' && (
+                                          <span className="tile-badge raw">RAW</span>
+                                        )}
+                                        {box.item.mediaType === 'video' && (
+                                          <span className="tile-badge video">
+                                            <Icon name="play" size={9} className="play" />
+                                            {formatDuration(box.item.durationMs)}
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      {box.item.isOffline && (
+                                        <span data-testid="tile-offline-badge" className="offline-badge">
+                                          <Icon name="cloud" size={10} />
+                                          Offline
                                         </span>
                                       )}
                                     </div>
-
-                                    {box.item.isOffline && (
-                                      <span data-testid="tile-offline-badge" className="offline-badge">
-                                        <Icon name="cloud" size={10} />
-                                        Offline
-                                      </span>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </React.Fragment>
-                          ))}
+                                  );
+                                })}
+                              </React.Fragment>
+                            );
+                          })}
                         </div>
                       </div>
                     );

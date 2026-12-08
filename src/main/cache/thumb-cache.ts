@@ -102,6 +102,11 @@ export class ThumbCacheManager {
       throw new Error(`media_not_found:${mediaId}`);
     }
     if (!row.is_online || !row.last_mount_path) {
+      // Offline graceful fallback: serve cached grid thumb when high-res preview wasn't cached before disconnect
+      if (tier === 'preview') {
+        const gridFallback = this.getCachedPath(mediaId, 'grid');
+        if (fs.existsSync(gridFallback)) return gridFallback;
+      }
       throw new Error(`drive_offline:${mediaId}`);
     }
 
@@ -111,6 +116,10 @@ export class ThumbCacheManager {
         : path.join(row.last_mount_path, row.relative_path);
 
     if (!fs.existsSync(sourcePath)) {
+      if (tier === 'preview') {
+        const gridFallback = this.getCachedPath(mediaId, 'grid');
+        if (fs.existsSync(gridFallback)) return gridFallback;
+      }
       throw new Error(`source_missing:${mediaId}`);
     }
 
@@ -189,5 +198,84 @@ export class ThumbCacheManager {
       }
     }
     return evicted;
+  }
+
+  /** Computes local offline SSD cache readiness across indexed online/offline media. */
+  getOfflineCacheSummary(rootId?: string): { totalEligible: number; cachedGrid: number; facesCached: number; aiAnnotated: number } {
+    const whereRoot = rootId ? 'AND m.root_id = ?' : '';
+    const args = rootId ? [rootId] : [];
+    const rows = this.db
+      .prepare(
+        `SELECT m.media_id FROM media_items m
+         WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 ${whereRoot}`
+      )
+      .all(...args) as Array<{ media_id: string }>;
+
+    let cachedGrid = 0;
+    for (const r of rows) {
+      if (fs.existsSync(this.getCachedPath(r.media_id, 'grid'))) cachedGrid++;
+    }
+    const facesCached = (
+      this.db
+        .prepare(
+          `SELECT COUNT(DISTINCT f.media_id) AS c FROM faces f
+           JOIN media_items m ON m.media_id = f.media_id
+           WHERE m.is_trashed = 0 ${whereRoot}`
+        )
+        .get(...args) as { c: number }
+    ).c;
+    const aiAnnotated = (
+      this.db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM ai_annotations a
+           JOIN media_items m ON m.media_id = a.media_id
+           WHERE m.is_trashed = 0 ${whereRoot}`
+        )
+        .get(...args) as { c: number }
+    ).c;
+
+    return { totalEligible: rows.length, cachedGrid, facesCached, aiAnnotated };
+  }
+
+  /** Pre-warms lightweight 384px grid JPEGs on local SSD while external drive is mounted. */
+  async warmGridCache(
+    rootId?: string,
+    onProgress?: (p: { processed: number; total: number; cached: number; done: boolean }) => void,
+    signal?: { cancelled: boolean }
+  ): Promise<{ processed: number; total: number; cached: number }> {
+    const whereRoot = rootId ? 'AND m.root_id = ?' : '';
+    const args = rootId ? [rootId] : [];
+    const rows = this.db
+      .prepare(
+        `SELECT m.media_id FROM media_items m
+         JOIN volumes v ON v.volume_id = m.volume_id
+         WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND v.is_online = 1 ${whereRoot}`
+      )
+      .all(...args) as Array<{ media_id: string }>;
+
+    const missing = rows.filter((r) => !fs.existsSync(this.getCachedPath(r.media_id, 'grid')));
+    const total = missing.length;
+    let processed = 0;
+    let cached = rows.length - missing.length;
+
+    const batchSize = 8;
+    for (let i = 0; i < missing.length; i += batchSize) {
+      if (signal?.cancelled) break;
+      const chunk = missing.slice(i, i + batchSize);
+      await Promise.all(
+        chunk.map(async (item) => {
+          try {
+            await this.ensureThumbnail(item.media_id, 'grid');
+            cached++;
+          } catch {
+            // Skip unreadable or newly disconnected files gracefully
+          }
+          processed++;
+        })
+      );
+      onProgress?.({ processed, total, cached, done: false });
+    }
+    onProgress?.({ processed, total, cached, done: true });
+    return { processed, total, cached };
   }
 }

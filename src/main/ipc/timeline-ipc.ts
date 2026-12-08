@@ -1,15 +1,19 @@
-import { ipcMain } from 'electron';
+import { BrowserWindow, ipcMain } from 'electron';
 import type Database from 'better-sqlite3';
 import {
   ExifDetails,
   MediaDetail,
   MediaType,
+  PlatformBridge,
+  SetMediaLocationInput,
   StackMemberDetail,
   TimelineBucket,
   TimelineFilter,
   TimelineItemDescriptor,
 } from '../../shared/platform-bridge';
 import { LocalMediaServer } from '../media-server';
+import type { OfflineGazetteer } from '../geo/gazetteer';
+import { clearMediaLocation, extractLocationFromPhoto, setMediaLocation } from '../geo/location-service';
 
 export type { TimelineFilter };
 
@@ -20,6 +24,10 @@ function formatMonthLabel(ym: string): string {
   const [y, m] = ym.split('-');
   const mIdx = Number(m) - 1;
   return `${MONTH_NAMES[mIdx] ?? m} ${y}`;
+}
+
+function localOffsetSec(): number {
+  return -new Date().getTimezoneOffset() * 60;
 }
 
 function buildFilterWhere(filter: TimelineFilter): string {
@@ -36,6 +44,8 @@ function buildFilterWhere(filter: TimelineFilter): string {
       return 'is_trashed = 0 AND is_archived = 0 AND is_hidden_companion = 0 AND is_screenshot = 1';
     case 'documents':
       return 'is_trashed = 0 AND is_archived = 0 AND is_hidden_companion = 0 AND is_document = 1';
+    case 'recently_added':
+      return 'is_trashed = 0 AND is_archived = 0 AND is_hidden_companion = 0';
     default:
       return 'is_trashed = 0 AND is_archived = 0 AND is_hidden_companion = 0';
   }
@@ -43,6 +53,34 @@ function buildFilterWhere(filter: TimelineFilter): string {
 
 export function getTimelineBuckets(db: Database.Database, filter: TimelineFilter = 'library'): TimelineBucket[] {
   const where = buildFilterWhere(filter);
+
+  if (filter === 'recently_added') {
+    const tzSec = localOffsetSec();
+    const rows = db
+      .prepare(
+        `SELECT strftime('%Y-%m', (indexed_at + ? * 1000) / 1000.0, 'unixepoch') AS ym,
+                COUNT(*) AS cnt
+         FROM media_items
+         WHERE ${where} AND indexed_at IS NOT NULL
+         GROUP BY ym
+         ORDER BY ym DESC`
+      )
+      .all(tzSec) as Array<{ ym: string; cnt: number }>;
+
+    const buckets: TimelineBucket[] = [];
+    let offset = 0;
+    for (const r of rows) {
+      buckets.push({
+        bucketKey: r.ym,
+        label: formatMonthLabel(r.ym),
+        count: r.cnt,
+        startOffset: offset,
+      });
+      offset += r.cnt;
+    }
+    return buckets;
+  }
+
   const datedRows = db
     .prepare(
       `SELECT strftime('%Y-%m', (capture_ts_utc + COALESCE(tz_offset_sec, 0) * 1000) / 1000.0, 'unixepoch') AS ym,
@@ -93,7 +131,7 @@ export function getTimelineRange(
   const where = buildFilterWhere(filter);
 
   const selectCols = `
-    m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.aspect_ratio, m.media_type,
+    m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.indexed_at, m.aspect_ratio, m.media_type,
     m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms,
     CASE WHEN m.stack_id IS NOT NULL
       THEN (SELECT COUNT(*) FROM media_items s WHERE s.stack_id = m.stack_id AND s.is_trashed = 0)
@@ -105,6 +143,7 @@ export function getTimelineRange(
     media_id: string;
     capture_ts_utc: number | null;
     tz_offset_sec: number | null;
+    indexed_at: number;
     aspect_ratio: number;
     media_type: MediaType;
     stack_id: string | null;
@@ -114,6 +153,34 @@ export function getTimelineRange(
     duration_ms: number | null;
     stack_count: number;
   };
+
+  if (filter === 'recently_added') {
+    const tzSec = localOffsetSec();
+    const rows = db
+      .prepare(
+        `SELECT ${selectCols}
+         FROM media_items m
+         WHERE ${where} AND m.indexed_at IS NOT NULL
+         ORDER BY m.indexed_at DESC, m.media_id DESC
+         LIMIT ? OFFSET ?`
+      )
+      .all(safeLimit, safeOffset) as RawTimelineRow[];
+
+    return rows.map((r) => ({
+      id: r.media_id,
+      ts: r.indexed_at,
+      tzOffsetSec: tzSec,
+      ar: r.aspect_ratio > 0 ? r.aspect_ratio : 1,
+      mediaType: r.media_type,
+      stackId: r.stack_id,
+      stackCount: r.stack_count,
+      liveCompanionId: r.live_companion_id,
+      isFav: Boolean(r.is_favorite),
+      isOffline: r.presence_state !== 'online',
+      durationMs: r.duration_ms,
+      thumbUrl: mediaServer.getMediaUrl(r.media_id, 'grid'),
+    }));
+  }
 
   let rows = db
     .prepare(
@@ -231,6 +298,9 @@ export function getMediaDetail(
     dateSource: String(row.date_source),
     gpsLat: typeof row.gps_lat === 'number' ? row.gps_lat : null,
     gpsLon: typeof row.gps_lon === 'number' ? row.gps_lon : null,
+    gpsAltM: typeof row.gps_alt_m === 'number' ? row.gps_alt_m : null,
+    geoSource: typeof row.geo_source === 'string' ? row.geo_source : null,
+    geoConfidence: typeof row.geo_confidence === 'number' ? row.geo_confidence : null,
     placeCity: typeof row.place_city === 'string' ? row.place_city : null,
     placeRegion: typeof row.place_region === 'string' ? row.place_region : null,
     placeCountry: typeof row.place_country === 'string' ? row.place_country : null,
@@ -269,7 +339,19 @@ function batchUpdateFlag(
   return tx(mediaIds);
 }
 
-export function registerTimelineIpc(db: Database.Database, mediaServer: LocalMediaServer): void {
+function notifyLocationMutated(): void {
+  if (typeof BrowserWindow?.getAllWindows !== 'function') return;
+  for (const win of BrowserWindow.getAllWindows()) {
+    win.webContents.send('drives:updated');
+  }
+}
+
+export function registerTimelineIpc(
+  db: Database.Database,
+  mediaServer: LocalMediaServer,
+  bridge?: PlatformBridge,
+  getGazetteer?: () => OfflineGazetteer | null
+): void {
   ipcMain.handle('timeline:get-buckets', (_ev, filter: TimelineFilter = 'library') =>
     getTimelineBuckets(db, filter)
   );
@@ -277,6 +359,20 @@ export function registerTimelineIpc(db: Database.Database, mediaServer: LocalMed
     getTimelineRange(db, mediaServer, offset, limit, filter)
   );
   ipcMain.handle('timeline:get-detail', (_ev, mediaId: string) => getMediaDetail(db, mediaServer, mediaId));
+  ipcMain.handle('media:extract-location', (_ev, mediaId: string) => {
+    if (!bridge) return { found: false, candidate: null };
+    return extractLocationFromPhoto(db, bridge, getGazetteer?.() ?? null, mediaId);
+  });
+  ipcMain.handle('media:set-location', (_ev, mediaId: string, input: SetMediaLocationInput) => {
+    setMediaLocation(db, getGazetteer?.() ?? null, mediaId, input);
+    notifyLocationMutated();
+    return getMediaDetail(db, mediaServer, mediaId);
+  });
+  ipcMain.handle('media:clear-location', (_ev, mediaId: string) => {
+    clearMediaLocation(db, mediaId);
+    notifyLocationMutated();
+    return getMediaDetail(db, mediaServer, mediaId);
+  });
   ipcMain.handle('timeline:set-favorite', (_ev, mediaIds: string[], value: boolean) =>
     batchUpdateFlag(db, 'is_favorite', mediaIds, value)
   );

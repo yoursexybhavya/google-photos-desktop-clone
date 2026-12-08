@@ -30,7 +30,9 @@ function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): nu
 export class OfflineGazetteer {
   private readonly db: Database.Database;
   private readonly rtreeQuery: Database.Statement;
+  private readonly labelsQuery: Database.Statement;
   private readonly nameQuery: Database.Statement;
+  private readonly searchQueryStmt: Database.Statement;
 
   constructor(gazetteerPath: string) {
     if (!fs.existsSync(gazetteerPath)) {
@@ -44,12 +46,28 @@ export class OfflineGazetteer {
        WHERE r.min_lat >= ? AND r.max_lat <= ? AND r.min_lon >= ? AND r.max_lon <= ?
        LIMIT 120`
     );
+    this.labelsQuery = this.db.prepare(
+      `SELECT c.geoname_id, c.name, c.admin1_name, c.country_name, c.lat, c.lon, c.population
+       FROM cities_rtree r
+       JOIN cities c ON c.geoname_id = r.id
+       WHERE r.min_lat >= ? AND r.max_lat <= ? AND r.min_lon >= ? AND r.max_lon <= ?
+         AND c.population >= ?
+       ORDER BY c.population DESC
+       LIMIT 85`
+    );
     this.nameQuery = this.db.prepare(
       `SELECT geoname_id, name, admin1_name, country_name, country_code, lat, lon, population
        FROM cities
        WHERE lower(ascii_name) = ? OR lower(name) = ?
        ORDER BY population DESC
        LIMIT 1`
+    );
+    this.searchQueryStmt = this.db.prepare(
+      `SELECT geoname_id, name, admin1_name, country_name, country_code, lat, lon, population
+       FROM cities
+       WHERE lower(ascii_name) LIKE ? OR lower(name) LIKE ? OR lower(country_name) LIKE ?
+       ORDER BY (lower(ascii_name) = ?) DESC, (lower(ascii_name) LIKE ?) DESC, population DESC
+       LIMIT ?`
     );
   }
 
@@ -126,6 +144,113 @@ export class OfflineGazetteer {
       population: row.population,
       distanceKm: 0,
     };
+  }
+
+  /** Lists populated places within viewport bounds filtered by zoom level for offline map labels. */
+  listCityLabels(
+    bounds: { minLat: number; maxLat: number; minLon: number; maxLon: number },
+    zoom: number
+  ): Array<{
+    geonameId: number;
+    name: string;
+    region: string;
+    country: string;
+    lat: number;
+    lon: number;
+    population: number;
+  }> {
+    const minPop =
+      zoom < 3.5
+        ? 1_500_000
+        : zoom < 5.2
+          ? 450_000
+          : zoom < 7.5
+            ? 120_000
+            : zoom < 10.5
+              ? 25_000
+              : 2_000;
+    const rows = this.labelsQuery.all(
+      Math.max(-90, bounds.minLat - 1),
+      Math.min(90, bounds.maxLat + 1),
+      Math.max(-180, bounds.minLon - 2),
+      Math.min(180, bounds.maxLon + 2),
+      minPop
+    ) as Array<{
+      geoname_id: number;
+      name: string;
+      admin1_name: string;
+      country_name: string;
+      lat: number;
+      lon: number;
+      population: number;
+    }>;
+
+    // Spatial cell deduplication so major cities never clump tightly at low zoom levels
+    const cellDeg = zoom < 3.5 ? 14 : zoom < 5.5 ? 4.5 : zoom < 8.5 ? 1.2 : 0.25;
+    const seenCells = new Set<string>();
+    const out: Array<{
+      geonameId: number;
+      name: string;
+      region: string;
+      country: string;
+      lat: number;
+      lon: number;
+      population: number;
+    }> = [];
+    for (const r of rows) {
+      const cellKey = `${Math.floor(r.lat / cellDeg)}:${Math.floor(r.lon / cellDeg)}`;
+      if (seenCells.has(cellKey)) continue;
+      seenCells.add(cellKey);
+      out.push({
+        geonameId: r.geoname_id,
+        name: r.name,
+        region: r.admin1_name,
+        country: r.country_name,
+        lat: r.lat,
+        lon: r.lon,
+        population: r.population,
+      });
+      if (out.length >= 28) break;
+    }
+    return out;
+  }
+
+  /** Prefix/substring place search over offline GeoNames cities and countries. */
+  searchPlaces(
+    rawQuery: string,
+    limit = 10
+  ): Array<{
+    geonameId: number;
+    name: string;
+    region: string;
+    country: string;
+    lat: number;
+    lon: number;
+    population: number;
+  }> {
+    const clean = rawQuery.trim().toLowerCase();
+    if (!clean) return [];
+    const sub = `%${clean}%`;
+    const prefix = `${clean}%`;
+    const safeLimit = Math.max(1, Math.min(30, limit));
+    const rows = this.searchQueryStmt.all(sub, sub, sub, clean, prefix, safeLimit) as Array<{
+      geoname_id: number;
+      name: string;
+      admin1_name: string;
+      country_name: string;
+      lat: number;
+      lon: number;
+      population: number;
+    }>;
+    return rows.map((r) => ({
+      geonameId: r.geoname_id,
+      name: r.name,
+      region: r.admin1_name,
+      country: r.country_name,
+      lat: r.lat,
+      lon: r.lon,
+      population: r.population,
+    }));
   }
 
   close(): void {

@@ -1,10 +1,16 @@
-import React from 'react';
-import type { MediaDetail } from '../../../shared/platform-bridge';
+import React, { Suspense, useEffect, useState } from 'react';
+import type { ExtractedLocationCandidate, MapConfig, MediaDetail } from '../../../shared/platform-bridge';
+import { Icon } from '../../icons';
+
+const LocationEditorModal = React.lazy(() =>
+  import('./LocationEditorModal').then((m) => ({ default: m.LocationEditorModal }))
+);
 
 function formatCaptureDate(tsUtc: number | null, tzOffsetSec: number | null): string {
-  if (tsUtc === null) return 'Undated';
-  const offset = tzOffsetSec ?? 0;
+  if (tsUtc === null || !Number.isFinite(tsUtc)) return 'Undated';
+  const offset = tzOffsetSec !== null && Number.isFinite(tzOffsetSec) ? tzOffsetSec : 0;
   const local = new Date(tsUtc + offset * 1000);
+  if (!Number.isFinite(local.getTime())) return 'Undated';
   const datePart = local.toLocaleDateString('en-US', {
     weekday: 'short',
     month: 'short',
@@ -25,29 +31,186 @@ function formatCaptureDate(tsUtc: number | null, tzOffsetSec: number | null): st
 }
 
 function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   return `${Math.round(bytes / 1024)} KB`;
 }
 
 function formatShutter(exp?: number): string | null {
-  if (!exp || exp <= 0) return null;
+  if (!exp || !Number.isFinite(exp) || exp <= 0) return null;
   if (exp >= 1) return `${exp.toFixed(1)}s`;
   return `1/${Math.round(1 / exp)}s`;
 }
 
-export function InfoPanel({ detail }: { detail: MediaDetail }): React.ReactElement {
+function formatDuration(ms: number | null): string | null {
+  if (!ms || !Number.isFinite(ms) || ms <= 0) return null;
+  const totalSec = Math.round(ms / 1000);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = String(totalSec % 60).padStart(2, '0');
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+}
+
+function buildMiniMapTileInfo(
+  lat: number,
+  lon: number,
+  tileTemplate: string,
+  zoom = 15
+): { url: string; pinLeft: string; pinTop: string } {
+  const n = 2 ** zoom;
+  const clampedLat = Math.max(-85.05, Math.min(85.05, lat));
+  const xFloat = ((lon + 180) / 360) * n;
+  const latRad = (clampedLat * Math.PI) / 180;
+  const yFloat = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+  const x = Math.max(0, Math.min(n - 1, Math.floor(xFloat)));
+  const y = Math.max(0, Math.min(n - 1, Math.floor(yFloat)));
+  const pinLeft = `${Math.min(92, Math.max(8, (xFloat - x) * 100)).toFixed(2)}%`;
+  const pinTop = `${Math.min(90, Math.max(10, (yFloat - y) * 100)).toFixed(2)}%`;
+  const url = tileTemplate
+    .replace('{z}', String(zoom))
+    .replace('{x}', String(x))
+    .replace('{y}', String(y));
+  return { url, pinLeft, pinTop };
+}
+
+function formatGeoSourceBadge(src: string | null): string {
+  switch (src) {
+    case 'exif':
+      return 'EXIF GPS';
+    case 'quicktime':
+      return 'QuickTime';
+    case 'takeout_json':
+      return 'Takeout';
+    case 'manual':
+      return 'Manual';
+    case 'extracted':
+      return 'Extracted';
+    case 'estimated_temporal':
+    case 'estimated_folder':
+      return 'Estimated';
+    default:
+      return 'Indexed';
+  }
+}
+
+interface InfoPanelProps {
+  detail: MediaDetail;
+  onDetailUpdated?: (updated: MediaDetail) => void;
+  onOpenOnMap?: (target: { lat: number; lon: number; zoom?: number; mediaId?: string }) => void;
+}
+
+export function InfoPanel({ detail, onDetailUpdated, onOpenOnMap }: InfoPanelProps): React.ReactElement {
+  const [mapConfig, setMapConfig] = useState<MapConfig | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [showEditor, setShowEditor] = useState(false);
+  const [extracting, setExtracting] = useState(false);
+  const [candidate, setCandidate] = useState<ExtractedLocationCandidate | null>(null);
+  const [extractNote, setExtractNote] = useState<string | null>(null);
+  const [applying, setApplying] = useState(false);
+
+  useEffect(() => {
+    void window.gphotos?.getMapConfig().then(setMapConfig);
+  }, []);
+
+  useEffect(() => {
+    setCandidate(null);
+    setExtractNote(null);
+    setCopied(false);
+  }, [detail.mediaId]);
+
   const camera = [detail.cameraMake, detail.cameraModel].filter(Boolean).join(' ');
   const specs: string[] = [];
-  if (detail.exif?.fNumber) specs.push(`f/${detail.exif.fNumber}`);
+  if (detail.exif?.fNumber && Number.isFinite(detail.exif.fNumber)) specs.push(`f/${detail.exif.fNumber}`);
   const shutter = formatShutter(detail.exif?.exposureTime);
   if (shutter) specs.push(shutter);
-  if (detail.exif?.focalLength) specs.push(`${Math.round(detail.exif.focalLength)} mm`);
-  if (detail.exif?.iso) specs.push(`ISO ${detail.exif.iso}`);
+  if (detail.exif?.focalLength && Number.isFinite(detail.exif.focalLength)) {
+    specs.push(`${Math.round(detail.exif.focalLength)} mm`);
+  }
+  if (detail.exif?.iso && Number.isFinite(detail.exif.iso)) specs.push(`ISO ${detail.exif.iso}`);
+
+  const fileParts: string[] = [];
+  if (Number.isFinite(detail.width) && Number.isFinite(detail.height) && detail.width > 0 && detail.height > 0) {
+    fileParts.push(`${detail.width} × ${detail.height}`);
+  }
+  const durationLabel = formatDuration(detail.durationMs);
+  if (durationLabel) fileParts.push(durationLabel);
+  fileParts.push(formatBytes(detail.sizeBytes));
+  const extLabel = detail.extension.replace(/^\./, '').toUpperCase() || detail.mediaType.toUpperCase();
+  fileParts.push(extLabel);
 
   const placeLabel = [detail.placeCity, detail.placeRegion, detail.placeCountry].filter(Boolean).join(', ');
   const gpsLat = detail.gpsLat;
   const gpsLon = detail.gpsLon;
-  const hasGps = gpsLat !== null && gpsLon !== null;
+  const hasGps = gpsLat !== null && gpsLon !== null && Number.isFinite(gpsLat) && Number.isFinite(gpsLon);
+  const coordText = hasGps ? `${gpsLat.toFixed(6)}, ${gpsLon.toFixed(6)}` : '';
+
+  const miniTile =
+    hasGps && mapConfig?.satelliteTileUrl
+      ? buildMiniMapTileInfo(gpsLat, gpsLon, mapConfig.satelliteTileUrl, 15)
+      : null;
+
+  const presenceLabel =
+    detail.presenceState === 'online'
+      ? 'Online'
+      : detail.presenceState === 'missing'
+        ? 'Source Missing (Cached)'
+        : 'Drive Offline (Cached)';
+
+  const handleCopyCoords = async () => {
+    if (!coordText) return;
+    try {
+      await navigator.clipboard.writeText(coordText);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // ignore clipboard permissions issues
+    }
+  };
+
+  const handleExtractLocation = async () => {
+    if (!window.gphotos) return;
+    setExtracting(true);
+    setExtractNote(null);
+    try {
+      const res = await window.gphotos.extractMediaLocation(detail.mediaId);
+      if (res.found && res.candidate) {
+        setCandidate(res.candidate);
+        setExtractNote(res.candidate.detail);
+      } else {
+        setCandidate(null);
+        setExtractNote('No embedded GPS, text clue, or nearby timestamped photo found.');
+      }
+    } catch (err) {
+      setExtractNote(err instanceof Error ? err.message : 'Location extraction failed.');
+    } finally {
+      setExtracting(false);
+    }
+  };
+
+  const handleApplyCandidate = async () => {
+    if (!candidate || !window.gphotos) return;
+    setApplying(true);
+    try {
+      const updated = await window.gphotos.setMediaLocation(detail.mediaId, {
+        lat: candidate.lat,
+        lon: candidate.lon,
+        placeLabel: candidate.city ?? undefined,
+        source: 'extracted',
+      });
+      if (updated) onDetailUpdated?.(updated);
+      setCandidate(null);
+      setExtractNote('Saved extracted location.');
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const handleOpenMap = () => {
+    if (!hasGps) return;
+    onOpenOnMap?.({ lat: gpsLat, lon: gpsLon, zoom: 17, mediaId: detail.mediaId });
+  };
 
   return (
     <aside data-testid="lightbox-info-panel" className="info-panel">
@@ -62,9 +225,7 @@ export function InfoPanel({ detail }: { detail: MediaDetail }): React.ReactEleme
 
       <div className="info-block">
         <div className="ib-title">{detail.filename}</div>
-        <div className="ib-row tnum">
-          {detail.width} × {detail.height} · {formatBytes(detail.sizeBytes)} · {detail.extension.toUpperCase().slice(1)}
-        </div>
+        <div className="ib-row tnum">{fileParts.join(' · ')}</div>
         {detail.exif?.colorSpace && <div className="ib-sub">Color space: {detail.exif.colorSpace}</div>}
       </div>
 
@@ -76,31 +237,135 @@ export function InfoPanel({ detail }: { detail: MediaDetail }): React.ReactEleme
         </div>
       )}
 
-      {(placeLabel || hasGps) && (
-        <div className="info-block">
-          <div className="ib-title">Location</div>
-          {placeLabel && <div className="ib-row">{placeLabel}</div>}
-          {hasGps && (
-            <>
-              <div className="ib-sub tnum">{gpsLat.toFixed(6)}, {gpsLon.toFixed(6)}</div>
-              <div className="info-map" aria-hidden>
-                <span className="pin" />
-              </div>
-            </>
-          )}
+      <div className="info-block" data-testid="info-location-section">
+        <div className="info-loc-head">
+          <div className="ib-title" style={{ marginBottom: 0 }}>Location</div>
+          <div className="info-loc-btns">
+            {hasGps && (
+              <button
+                type="button"
+                data-testid="info-view-on-map-btn"
+                className="info-mini-btn"
+                onClick={handleOpenMap}
+                title="View spot on HD Satellite Map"
+              >
+                Open Map
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="edit-location-btn"
+              className="info-mini-btn"
+              onClick={() => setShowEditor(true)}
+              title="Edit or paste coordinates"
+            >
+              {hasGps ? 'Edit' : 'Add'}
+            </button>
+          </div>
         </div>
-      )}
+
+        {hasGps ? (
+          <>
+            <div className="info-place-row">
+              <span className="ib-row">{placeLabel || 'Custom Coordinates'}</span>
+              <span className="info-source-tag">{formatGeoSourceBadge(detail.geoSource)}</span>
+            </div>
+            <div className="info-coords-row">
+              <span data-testid="info-coords-text" className="ib-sub tnum code">{coordText}</span>
+              <button
+                type="button"
+                data-testid="copy-coords-btn"
+                className="info-mini-btn"
+                onClick={() => void handleCopyCoords()}
+              >
+                {copied ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+            <button
+              type="button"
+              className="info-map-btn"
+              onClick={handleOpenMap}
+              title="Open location in Apple Satellite Globe view"
+            >
+              <div className="info-map">
+                {miniTile && <img src={miniTile.url} alt="" className="info-map-tile" />}
+                <span
+                  className="pin"
+                  style={{
+                    left: miniTile?.pinLeft ?? '50%',
+                    top: miniTile?.pinTop ?? '50%',
+                  }}
+                />
+              </div>
+            </button>
+          </>
+        ) : (
+          <div className="ib-sub" style={{ marginBottom: 8 }}>
+            No location saved yet
+          </div>
+        )}
+
+        <div className="info-extract-actions">
+          <button
+            type="button"
+            data-testid="extract-location-btn"
+            disabled={extracting}
+            onClick={() => void handleExtractLocation()}
+            className="info-mini-btn is-accent"
+          >
+            <Icon name="scan" size={12} />
+            {extracting ? 'Extracting…' : 'Extract Location'}
+          </button>
+        </div>
+
+        {extractNote && (
+          <div className="info-extract-result" data-testid="extract-location-result">
+            <div className="ib-sub">{extractNote}</div>
+            {candidate && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginTop: 6 }}>
+                <span className="ib-sub tnum">
+                  {candidate.lat.toFixed(5)}, {candidate.lon.toFixed(5)}
+                  {candidate.city ? ` (${candidate.city})` : ''}
+                </span>
+                <button
+                  type="button"
+                  data-testid="apply-extracted-location-btn"
+                  disabled={applying}
+                  onClick={() => void handleApplyCandidate()}
+                  className="info-mini-btn is-accent"
+                >
+                  {applying ? 'Saving…' : 'Save'}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       <div className="info-block">
         <div className="ib-title">Source Storage</div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
           <span>{detail.volumeName}</span>
           <span className={`info-pill ${detail.presenceState === 'online' ? 'online' : 'offline'}`}>
-            {detail.presenceState === 'online' ? 'Online' : 'Drive Offline (Cached)'}
+            {presenceLabel}
           </span>
         </div>
         <div className="ib-sub code">{detail.relativePath}</div>
       </div>
+
+      {showEditor && (
+        <Suspense fallback={null}>
+          <LocationEditorModal
+            mediaId={detail.mediaId}
+            filename={detail.filename}
+            initialLat={detail.gpsLat}
+            initialLon={detail.gpsLon}
+            initialPlace={detail.placeCity}
+            onClose={() => setShowEditor(false)}
+            onSaved={(updated) => onDetailUpdated?.(updated)}
+          />
+        </Suspense>
+      )}
     </aside>
   );
 }

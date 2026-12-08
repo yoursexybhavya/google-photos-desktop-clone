@@ -166,6 +166,29 @@ export type RenameClusterResult =
   | { status: 'merged'; clusterId: string }
   | { status: 'merge_required'; targetCluster: PersonClusterRecord };
 
+export interface FaceScanStatus {
+  running: boolean;
+  totalOnlineEligible: number;
+  scannedOnline: number;
+  remainingOnline: number;
+  unscannedOffline: number;
+  facesTotal: number;
+  clustersTotal: number;
+  processedInRun: number;
+  facesInRun: number;
+  lastError: string | null;
+}
+
+export interface OfflineCacheStats {
+  totalEligible: number;
+  cachedGrid: number;
+  facesCached: number;
+  aiAnnotated: number;
+  warming: boolean;
+  warmProcessed: number;
+  warmTotal: number;
+}
+
 export interface VisionOcrResult {
   ocrText: string;
 }
@@ -438,6 +461,52 @@ export interface MapConfig {
   hasOfflineAssets: boolean;
   pmtilesUrl: string | null;
   glyphsUrl: string | null;
+  satelliteTileUrl: string;
+  attributionText: string;
+  offlineOnly: boolean;
+}
+
+export interface LocationSearchHit {
+  name: string;
+  subtitle: string;
+  lat: number;
+  lon: number;
+  source: 'coordinates' | 'library' | 'gazetteer';
+  photoCount?: number;
+}
+
+export interface ExtractedLocationCandidate {
+  lat: number;
+  lon: number;
+  altM: number | null;
+  city: string | null;
+  region: string | null;
+  country: string | null;
+  method: 'exif' | 'quicktime' | 'takeout_json' | 'ocr_text' | 'folder' | 'temporal';
+  confidence: number;
+  detail: string;
+}
+
+export interface ExtractLocationResult {
+  found: boolean;
+  candidate: ExtractedLocationCandidate | null;
+}
+
+export interface SetMediaLocationInput {
+  lat: number;
+  lon: number;
+  placeLabel?: string;
+  source?: 'manual' | 'extracted';
+}
+
+export interface MapCityLabel {
+  geonameId: number;
+  name: string;
+  region: string;
+  country: string;
+  lat: number;
+  lon: number;
+  population: number;
 }
 
 export interface PlacesTimelineItem extends TimelineItemDescriptor {
@@ -504,6 +573,9 @@ export interface MediaDetail {
   dateSource: string;
   gpsLat: number | null;
   gpsLon: number | null;
+  gpsAltM: number | null;
+  geoSource: string | null;
+  geoConfidence: number | null;
   placeCity: string | null;
   placeRegion: string | null;
   placeCountry: string | null;
@@ -529,6 +601,9 @@ export interface DesktopApi {
   getTimelineBuckets(viewFilter?: TimelineFilter): Promise<TimelineBucket[]>;
   getTimelineRange(offset: number, limit: number, viewFilter?: TimelineFilter): Promise<TimelineItemDescriptor[]>;
   getMediaDetail(mediaId: string): Promise<MediaDetail | null>;
+  extractMediaLocation(mediaId: string): Promise<ExtractLocationResult>;
+  setMediaLocation(mediaId: string, input: SetMediaLocationInput): Promise<MediaDetail | null>;
+  clearMediaLocation(mediaId: string): Promise<MediaDetail | null>;
   setFavorite(mediaIds: string[], value: boolean): Promise<number>;
   setArchived(mediaIds: string[], value: boolean): Promise<number>;
   setTrashed(mediaIds: string[], value: boolean): Promise<number>;
@@ -546,6 +621,8 @@ export interface DesktopApi {
   exportAlbum(albumId: string, destDir: string): Promise<ExportResult>;
   exportMedia(mediaIds: string[], destDir: string): Promise<ExportResult>;
   getMapConfig(): Promise<MapConfig>;
+  getMapCityLabels(bounds: MapBounds, zoom: number): Promise<MapCityLabel[]>;
+  searchLocations(query: string, limit?: number): Promise<LocationSearchHit[]>;
   getPlaceClusters(bounds: MapBounds, zoom: number, includeEstimated: boolean): Promise<PlaceCluster[]>;
   getViewportPlacesItems(bounds: MapBounds, includeEstimated: boolean, limit?: number, offset?: number): Promise<PlacesTimelineItem[]>;
   getPlacesDirectory(includeEstimated: boolean): Promise<PlaceDirectoryEntry[]>;
@@ -559,6 +636,14 @@ export interface DesktopApi {
   splitFacesFromCluster(clusterId: string, faceIds: string[]): Promise<string | null>;
   setPersonHideMode(clusterId: string, hideMode: 'none' | 'show_less' | 'blocked'): Promise<void>;
   scanFaces(includePets?: boolean): Promise<{ processed: number; facesDetected: number; clustersCount: number }>;
+  getFaceScanStatus(): Promise<FaceScanStatus>;
+  startFaceScan(includePets?: boolean): Promise<FaceScanStatus>;
+  stopFaceScan(): Promise<FaceScanStatus>;
+  resetFaceScan(): Promise<FaceScanStatus>;
+  onFaceScanProgress(cb: (status: FaceScanStatus) => void): () => void;
+  getOfflineCacheStats(rootId?: string): Promise<OfflineCacheStats>;
+  warmOfflineCache(rootId?: string): Promise<OfflineCacheStats>;
+  onOfflineCacheProgress(cb: (stats: OfflineCacheStats) => void): () => void;
   runTierAIndexing(): Promise<{ processed: number; embedded: number; ocrFound: number }>;
   searchMedia(query: string): Promise<SearchHit[]>;
   probeAiProviders(): Promise<AiProvidersSnapshot>;

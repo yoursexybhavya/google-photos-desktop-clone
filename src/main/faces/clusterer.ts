@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
 
-export const FACE_COSINE_THRESHOLD = 0.62;
+export const FACE_COSINE_THRESHOLD = 0.5;
+const LARGE_FACE_CLUSTER_SWITCH = 800;
 
 export function float32ArrayToBlob(vec: number[]): Buffer {
   const f32 = new Float32Array(vec.length);
@@ -81,105 +82,126 @@ export function clusterAllFaces(db: Database.Database, threshold = FACE_COSINE_T
     .prepare("SELECT cluster_id, name, hide_mode FROM person_clusters WHERE entity_type = 'human'")
     .all() as Array<{ cluster_id: string; name: string | null; hide_mode: string }>;
   const preservedClusterIds = new Set(existingNamed.filter((c) => c.name !== null || c.hide_mode !== 'none').map((c) => c.cluster_id));
+  const namedClusterIds = new Set(existingNamed.filter((c) => c.name !== null).map((c) => c.cluster_id));
 
   const vectors = new Map<string, Float32Array>();
   for (const f of faces) vectors.set(f.face_id, blobToFloat32Array(f.embedding_blob));
 
-  // Build connected groups using Union-Find that refuses to merge components containing any must_not_link pair
-  const parent = new Map<string, string>();
-  const members = new Map<string, string[]>();
+  const faceNamedId = new Map<string, string>();
   for (const f of faces) {
-    parent.set(f.face_id, f.face_id);
-    members.set(f.face_id, [f.face_id]);
+    if (f.cluster_id && namedClusterIds.has(f.cluster_id)) {
+      faceNamedId.set(f.face_id, f.cluster_id);
+    }
   }
 
-  const find = (x: string): string => {
-    let cur = x;
-    while (parent.get(cur) !== cur) cur = parent.get(cur)!;
-    while (parent.get(x) !== cur) {
-      const next = parent.get(x)!;
-      parent.set(x, cur);
-      x = next;
-    }
-    return cur;
-  };
+  let finalGroups: string[][];
 
-  const canUnion = (ra: string, rb: string): boolean => {
-    if (ra === rb) return false;
-    const ma = members.get(ra)!;
-    const mb = members.get(rb)!;
-    let sumSim = 0;
-    for (const fa of ma) {
-      const va = vectors.get(fa)!;
-      for (const fb of mb) {
-        const [pa, pb] = canonicalPair(fa, fb);
-        if (mustNotLink.has(`${pa}\0${pb}`)) return false;
-        sumSim += cosineSimilarity(va, vectors.get(fb)!);
+  if (faces.length <= LARGE_FACE_CLUSTER_SWITCH) {
+    // Exact graph Union-Find for smaller sets (<= 800 faces)
+    const parent = new Map<string, string>();
+    const members = new Map<string, string[]>();
+    const groupNamed = new Map<string, string | null>();
+    for (const f of faces) {
+      parent.set(f.face_id, f.face_id);
+      members.set(f.face_id, [f.face_id]);
+      groupNamed.set(f.face_id, faceNamedId.get(f.face_id) ?? null);
+    }
+
+    const find = (x: string): string => {
+      let cur = x;
+      while (parent.get(cur) !== cur) cur = parent.get(cur)!;
+      while (parent.get(x) !== cur) {
+        const next = parent.get(x)!;
+        parent.set(x, cur);
+        x = next;
+      }
+      return cur;
+    };
+
+    const canUnion = (ra: string, rb: string): boolean => {
+      if (ra === rb) return false;
+      const na = groupNamed.get(ra);
+      const nb = groupNamed.get(rb);
+      if (na && nb && na !== nb) return false;
+      const ma = members.get(ra)!;
+      const mb = members.get(rb)!;
+      let sumSim = 0;
+      for (const fa of ma) {
+        const va = vectors.get(fa)!;
+        for (const fb of mb) {
+          const [pa, pb] = canonicalPair(fa, fb);
+          if (mustNotLink.has(`${pa}\0${pb}`)) return false;
+          sumSim += cosineSimilarity(va, vectors.get(fb)!);
+        }
+      }
+      return sumSim / (ma.length * mb.length) >= threshold * 0.85;
+    };
+
+    const union = (a: string, b: string, checkConstraints = true) => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra === rb) return;
+      if (checkConstraints && !canUnion(ra, rb)) return;
+      const ma = members.get(ra)!;
+      const mb = members.get(rb)!;
+      const mergedNamed = groupNamed.get(ra) ?? groupNamed.get(rb) ?? null;
+      if (ma.length >= mb.length) {
+        parent.set(rb, ra);
+        ma.push(...mb);
+        members.delete(rb);
+        groupNamed.set(ra, mergedNamed);
+        groupNamed.delete(rb);
+      } else {
+        parent.set(ra, rb);
+        mb.push(...ma);
+        members.delete(ra);
+        groupNamed.set(rb, mergedNamed);
+        groupNamed.delete(ra);
+      }
+    };
+
+    for (const [a, b] of mustLinkPairs) {
+      if (parent.has(a) && parent.has(b)) union(a, b, false);
+    }
+
+    const preservedGroups = new Map<string, string[]>();
+    for (const f of faces) {
+      if (f.cluster_id && (f.is_manual_override === 1 || preservedClusterIds.has(f.cluster_id))) {
+        const arr = preservedGroups.get(f.cluster_id) ?? [];
+        arr.push(f.face_id);
+        preservedGroups.set(f.cluster_id, arr);
       }
     }
-    return sumSim / (ma.length * mb.length) >= threshold * 0.85;
-  };
-
-  const union = (a: string, b: string, checkConstraints = true) => {
-    const ra = find(a);
-    const rb = find(b);
-    if (ra === rb) return;
-    if (checkConstraints && !canUnion(ra, rb)) return;
-    const ma = members.get(ra)!;
-    const mb = members.get(rb)!;
-    if (ma.length >= mb.length) {
-      parent.set(rb, ra);
-      ma.push(...mb);
-      members.delete(rb);
-    } else {
-      parent.set(ra, rb);
-      mb.push(...ma);
-      members.delete(ra);
-    }
-  };
-
-  // Honor explicit must_link constraints first
-  for (const [a, b] of mustLinkPairs) {
-    if (parent.has(a) && parent.has(b)) union(a, b, false);
-  }
-
-  // Group faces that already belong to preserved (named / manual / hidden) clusters together if not blocked
-  const preservedGroups = new Map<string, string[]>();
-  for (const f of faces) {
-    if (f.cluster_id && (f.is_manual_override === 1 || preservedClusterIds.has(f.cluster_id))) {
-      const arr = preservedGroups.get(f.cluster_id) ?? [];
-      arr.push(f.face_id);
-      preservedGroups.set(f.cluster_id, arr);
-    }
-  }
-  for (const groupFaces of preservedGroups.values()) {
-    for (let i = 1; i < groupFaces.length; i++) {
-      union(groupFaces[0], groupFaces[i], true);
-    }
-  }
-
-  // Cosine similarity edges across sorted highest-similarity matches
-  const edges: Array<{ a: string; b: string; sim: number }> = [];
-  for (let i = 0; i < faces.length; i++) {
-    const va = vectors.get(faces[i].face_id)!;
-    for (let j = i + 1; j < faces.length; j++) {
-      const vb = vectors.get(faces[j].face_id)!;
-      const sim = cosineSimilarity(va, vb);
-      if (sim >= threshold) {
-        edges.push({ a: faces[i].face_id, b: faces[j].face_id, sim });
+    for (const groupFaces of preservedGroups.values()) {
+      for (let i = 1; i < groupFaces.length; i++) {
+        union(groupFaces[0], groupFaces[i], true);
       }
     }
-  }
-  edges.sort((x, y) => y.sim - x.sim);
 
-  for (const e of edges) {
-    union(e.a, e.b, true);
+    const edges: Array<{ a: string; b: string; sim: number }> = [];
+    for (let i = 0; i < faces.length; i++) {
+      const va = vectors.get(faces[i].face_id)!;
+      for (let j = i + 1; j < faces.length; j++) {
+        const vb = vectors.get(faces[j].face_id)!;
+        const sim = cosineSimilarity(va, vb);
+        if (sim >= threshold) {
+          edges.push({ a: faces[i].face_id, b: faces[j].face_id, sim });
+        }
+      }
+    }
+    edges.sort((x, y) => y.sim - x.sim);
+
+    for (const e of edges) {
+      union(e.a, e.b, true);
+    }
+    finalGroups = Array.from(members.values());
+  } else {
+    // Scalable O(N * K) quality-seeded centroid clustering for large libraries (> 800 faces)
+    finalGroups = clusterLargeFacesCentroid(faces, vectors, mustNotLink, mustLinkPairs, preservedClusterIds, namedClusterIds, threshold);
   }
 
-  // Persist normalized cluster records back to SQLite
   const now = Date.now();
   const faceRowMap = new Map(faces.map((f) => [f.face_id, f]));
-  const finalGroups = Array.from(members.values());
 
   const tx = db.transaction(() => {
     db.prepare('UPDATE faces SET cluster_id = NULL').run();
@@ -234,4 +256,339 @@ export function clusterAllFaces(db: Database.Database, threshold = FACE_COSINE_T
 
   tx();
   return { clustersCount: finalGroups.length, facesAssigned: faces.length };
+}
+
+interface CentroidGroup {
+  faces: string[];
+  faceSet: Set<string>;
+  namedClusterId: string | null;
+  sumVec: Float32Array;
+  centroid: Float32Array;
+}
+
+function normalizeSumVector(sumVec: Float32Array): Float32Array {
+  const out = new Float32Array(sumVec.length);
+  let normSq = 0;
+  for (let i = 0; i < sumVec.length; i++) normSq += sumVec[i] * sumVec[i];
+  const norm = Math.sqrt(normSq);
+  if (norm > 1e-8) {
+    for (let i = 0; i < sumVec.length; i++) out[i] = sumVec[i] / norm;
+  }
+  return out;
+}
+
+function addVecIntoGroup(g: CentroidGroup, fid: string, vec: Float32Array): void {
+  g.faces.push(fid);
+  g.faceSet.add(fid);
+  for (let i = 0; i < vec.length; i++) g.sumVec[i] += vec[i];
+  g.centroid = normalizeSumVector(g.sumVec);
+}
+
+function groupConflictsWithFace(g: CentroidGroup, fid: string, mustNotMap: Map<string, Set<string>>): boolean {
+  const blocked = mustNotMap.get(fid);
+  if (!blocked || blocked.size === 0) return false;
+  for (const b of blocked) {
+    if (g.faceSet.has(b)) return true;
+  }
+  return false;
+}
+
+function groupsConflict(a: CentroidGroup, b: CentroidGroup, mustNotMap: Map<string, Set<string>>): boolean {
+  if (a.namedClusterId && b.namedClusterId && a.namedClusterId !== b.namedClusterId) return true;
+  const [smaller, larger] = a.faces.length <= b.faces.length ? [a, b] : [b, a];
+  for (const fid of smaller.faces) {
+    if (groupConflictsWithFace(larger, fid, mustNotMap)) return true;
+  }
+  return false;
+}
+
+function clusterLargeFacesCentroid(
+  faces: Array<{ face_id: string; cluster_id: string | null; quality_score: number; is_manual_override: number }>,
+  vectors: Map<string, Float32Array>,
+  mustNotLink: Set<string>,
+  mustLinkPairs: Array<[string, string]>,
+  preservedClusterIds: Set<string>,
+  namedClusterIds: Set<string>,
+  threshold: number
+): string[][] {
+  const mustNotMap = new Map<string, Set<string>>();
+  for (const key of mustNotLink) {
+    const [a, b] = key.split('\0');
+    if (!mustNotMap.has(a)) mustNotMap.set(a, new Set());
+    if (!mustNotMap.has(b)) mustNotMap.set(b, new Set());
+    mustNotMap.get(a)!.add(b);
+    mustNotMap.get(b)!.add(a);
+  }
+
+  const assigned = new Set<string>();
+  const groups: CentroidGroup[] = [];
+
+  const createGroup = (seedId: string, namedClusterId: string | null = null): CentroidGroup => {
+    const vec = vectors.get(seedId)!;
+    const sumVec = new Float32Array(vec);
+    const g: CentroidGroup = {
+      faces: [seedId],
+      faceSet: new Set([seedId]),
+      namedClusterId,
+      sumVec,
+      centroid: normalizeSumVector(sumVec),
+    };
+    groups.push(g);
+    assigned.add(seedId);
+    return g;
+  };
+
+  // Seed preserved (named / manual / hidden) groups first
+  const preservedBuckets = new Map<string, string[]>();
+  for (const f of faces) {
+    if (f.cluster_id && (f.is_manual_override === 1 || preservedClusterIds.has(f.cluster_id))) {
+      const arr = preservedBuckets.get(f.cluster_id) ?? [];
+      arr.push(f.face_id);
+      preservedBuckets.set(f.cluster_id, arr);
+    }
+  }
+  for (const [cid, fids] of preservedBuckets) {
+    const namedId = namedClusterIds.has(cid) ? cid : null;
+    const g = createGroup(fids[0], namedId);
+    for (let i = 1; i < fids.length; i++) {
+      if (!groupConflictsWithFace(g, fids[i], mustNotMap)) {
+        addVecIntoGroup(g, fids[i], vectors.get(fids[i])!);
+        assigned.add(fids[i]);
+      }
+    }
+  }
+
+  // Honor must_link pairs
+  const faceToGroup = new Map<string, CentroidGroup>();
+  for (const g of groups) {
+    for (const fid of g.faces) faceToGroup.set(fid, g);
+  }
+  for (const [a, b] of mustLinkPairs) {
+    if (!vectors.has(a) || !vectors.has(b)) continue;
+    const ga = faceToGroup.get(a);
+    const gb = faceToGroup.get(b);
+    if (!ga && !gb) {
+      const g = createGroup(a, null);
+      addVecIntoGroup(g, b, vectors.get(b)!);
+      assigned.add(b);
+      faceToGroup.set(a, g);
+      faceToGroup.set(b, g);
+    } else if (ga && !gb) {
+      addVecIntoGroup(ga, b, vectors.get(b)!);
+      assigned.add(b);
+      faceToGroup.set(b, ga);
+    } else if (!ga && gb) {
+      addVecIntoGroup(gb, a, vectors.get(a)!);
+      assigned.add(a);
+      faceToGroup.set(a, gb);
+    } else if (ga && gb && ga !== gb) {
+      for (const fid of gb.faces) {
+        addVecIntoGroup(ga, fid, vectors.get(fid)!);
+        faceToGroup.set(fid, ga);
+      }
+      gb.faces = [];
+      gb.faceSet.clear();
+    }
+  }
+
+  // Assign remaining faces sorted by highest quality_score so crisp frontal faces anchor centroids
+  const remaining = faces
+    .filter((f) => !assigned.has(f.face_id))
+    .sort((a, b) => b.quality_score - a.quality_score);
+
+  for (const f of remaining) {
+    const vec = vectors.get(f.face_id)!;
+    let bestGroup: CentroidGroup | null = null;
+    let bestSim = threshold;
+    for (const g of groups) {
+      if (g.faces.length === 0) continue;
+      const sim = cosineSimilarity(vec, g.centroid);
+      if (sim >= bestSim && !groupConflictsWithFace(g, f.face_id, mustNotMap)) {
+        bestSim = sim;
+        bestGroup = g;
+      }
+    }
+    if (bestGroup) {
+      addVecIntoGroup(bestGroup, f.face_id, vec);
+      assigned.add(f.face_id);
+    } else {
+      createGroup(f.face_id, null);
+    }
+  }
+
+  // Merge compatible centroids in O(K^2)
+  const mergeThresh = Math.max(threshold, 0.52);
+  let activeGroups = groups.filter((g) => g.faces.length > 0).sort((a, b) => b.faces.length - a.faces.length);
+  for (let i = 0; i < activeGroups.length; i++) {
+    const gi = activeGroups[i];
+    if (gi.faces.length === 0) continue;
+    for (let j = i + 1; j < activeGroups.length; j++) {
+      const gj = activeGroups[j];
+      if (gj.faces.length === 0) continue;
+      if (cosineSimilarity(gi.centroid, gj.centroid) >= mergeThresh && !groupsConflict(gi, gj, mustNotMap)) {
+        for (const fid of gj.faces) addVecIntoGroup(gi, fid, vectors.get(fid)!);
+        gi.namedClusterId = gi.namedClusterId ?? gj.namedClusterId;
+        gj.faces = [];
+        gj.faceSet.clear();
+      }
+    }
+  }
+  activeGroups = activeGroups.filter((g) => g.faces.length > 0);
+  return activeGroups.map((g) => g.faces);
+}
+
+/**
+ * Incrementally assigns a batch of newly detected faces to existing or newly created person clusters
+ * in O(batch * clusters) time so live UI clusters update smoothly during progressive scanning.
+ */
+export function assignIncrementalFaces(
+  db: Database.Database,
+  newFaceIds: string[],
+  threshold = FACE_COSINE_THRESHOLD
+): { clustersCount: number; updatedClusterIds: string[] } {
+  if (newFaceIds.length === 0) {
+    const total = (
+      db.prepare("SELECT COUNT(*) AS c FROM person_clusters WHERE entity_type = 'human' AND face_count > 0").get() as { c: number }
+    ).c;
+    return { clustersCount: total, updatedClusterIds: [] };
+  }
+
+  const existingClusters = db
+    .prepare(
+      `SELECT cluster_id, cover_face_id, centroid_blob, face_count
+       FROM person_clusters
+       WHERE entity_type = 'human' AND centroid_blob IS NOT NULL`
+    )
+    .all() as Array<{
+    cluster_id: string;
+    cover_face_id: string | null;
+    centroid_blob: Buffer;
+    face_count: number;
+  }>;
+
+  const coverQualities = new Map<string, number>();
+  const coverIds = existingClusters.map((c) => c.cover_face_id).filter((id): id is string => Boolean(id));
+  if (coverIds.length > 0) {
+    const placeholders = coverIds.map(() => '?').join(',');
+    const qRows = db
+      .prepare(`SELECT face_id, quality_score FROM faces WHERE face_id IN (${placeholders})`)
+      .all(...coverIds) as Array<{ face_id: string; quality_score: number }>;
+    for (const q of qRows) coverQualities.set(q.face_id, q.quality_score);
+  }
+
+  const placeholdersNew = newFaceIds.map(() => '?').join(',');
+  const newFaces = db
+    .prepare(
+      `SELECT face_id, media_id, quality_score, embedding_blob
+       FROM faces
+       WHERE face_id IN (${placeholdersNew})
+       ORDER BY quality_score DESC`
+    )
+    .all(...newFaceIds) as Array<{
+    face_id: string;
+    media_id: string;
+    quality_score: number;
+    embedding_blob: Buffer;
+  }>;
+
+  interface LiveCluster {
+    clusterId: string;
+    coverFaceId: string;
+    coverQuality: number;
+    faceCount: number;
+    sumVec: Float32Array;
+    centroid: Float32Array;
+    dirty: boolean;
+    isNew: boolean;
+  }
+
+  const live: LiveCluster[] = existingClusters.map((c) => {
+    const cent = blobToFloat32Array(c.centroid_blob);
+    const sumVec = new Float32Array(cent.length);
+    const weight = Math.max(1, c.face_count);
+    for (let i = 0; i < cent.length; i++) sumVec[i] = cent[i] * weight;
+    return {
+      clusterId: c.cluster_id,
+      coverFaceId: c.cover_face_id ?? '',
+      coverQuality: c.cover_face_id ? (coverQualities.get(c.cover_face_id) ?? 0) : -1,
+      faceCount: c.face_count,
+      sumVec,
+      centroid: cent,
+      dirty: false,
+      isNew: false,
+    };
+  });
+
+  const assignments: Array<{ faceId: string; clusterId: string }> = [];
+  for (const f of newFaces) {
+    const vec = blobToFloat32Array(f.embedding_blob);
+    let best: LiveCluster | null = null;
+    let bestSim = threshold;
+    for (const c of live) {
+      const sim = cosineSimilarity(vec, c.centroid);
+      if (sim >= bestSim) {
+        bestSim = sim;
+        best = c;
+      }
+    }
+
+    if (best) {
+      best.faceCount += 1;
+      for (let i = 0; i < vec.length; i++) best.sumVec[i] += vec[i];
+      best.centroid = normalizeSumVector(best.sumVec);
+      if (f.quality_score > best.coverQuality || !best.coverFaceId) {
+        best.coverFaceId = f.face_id;
+        best.coverQuality = f.quality_score;
+      }
+      best.dirty = true;
+      assignments.push({ faceId: f.face_id, clusterId: best.clusterId });
+    } else {
+      const clusterId = crypto.randomUUID();
+      const created: LiveCluster = {
+        clusterId,
+        coverFaceId: f.face_id,
+        coverQuality: f.quality_score,
+        faceCount: 1,
+        sumVec: new Float32Array(vec),
+        centroid: normalizeSumVector(vec),
+        dirty: true,
+        isNew: true,
+      };
+      live.push(created);
+      assignments.push({ faceId: f.face_id, clusterId });
+    }
+  }
+
+  const now = Date.now();
+  const updatedClusterIds: string[] = [];
+  const tx = db.transaction(() => {
+    const insCluster = db.prepare(
+      `INSERT INTO person_clusters (cluster_id, name, cover_face_id, entity_type, hide_mode, centroid_blob, face_count, updated_at)
+       VALUES (?, NULL, ?, 'human', 'none', ?, ?, ?)`
+    );
+    const updCluster = db.prepare(
+      `UPDATE person_clusters SET cover_face_id = ?, centroid_blob = ?, face_count = ?, updated_at = ? WHERE cluster_id = ?`
+    );
+    const updFace = db.prepare('UPDATE faces SET cluster_id = ? WHERE face_id = ?');
+
+    for (const c of live) {
+      if (!c.dirty) continue;
+      updatedClusterIds.push(c.clusterId);
+      const centBuf = Buffer.from(c.centroid.buffer, c.centroid.byteOffset, c.centroid.byteLength);
+      if (c.isNew) {
+        insCluster.run(c.clusterId, c.coverFaceId, centBuf, c.faceCount, now);
+      } else {
+        updCluster.run(c.coverFaceId, centBuf, c.faceCount, now, c.clusterId);
+      }
+    }
+    for (const a of assignments) {
+      updFace.run(a.clusterId, a.faceId);
+    }
+  });
+  tx();
+
+  const total = (
+    db.prepare("SELECT COUNT(*) AS c FROM person_clusters WHERE entity_type = 'human' AND face_count > 0").get() as { c: number }
+  ).c;
+  return { clustersCount: total, updatedClusterIds };
 }

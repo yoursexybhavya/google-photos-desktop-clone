@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { ipcMain } from 'electron';
+import { BrowserWindow, ipcMain } from 'electron';
 import type Database from 'better-sqlite3';
 import {
+  FaceScanStatus,
   MediaType,
   PersonClusterRecord,
   PersonFaceSample,
@@ -16,6 +17,7 @@ import { resolveAppResource } from '../db/database';
 import { LocalMediaServer } from '../media-server';
 import { ThumbCacheManager } from '../cache/thumb-cache';
 import {
+  assignIncrementalFaces,
   blobToFloat32Array,
   canonicalPair,
   clusterAllFaces,
@@ -267,7 +269,8 @@ export async function detectAndClusterMediaIds(
   appSupportDir: string,
   thumbCache: ThumbCacheManager,
   mediaIds: string[],
-  includePets = false
+  includePets = false,
+  options: { incremental?: boolean } = {}
 ): Promise<{ processed: number; facesDetected: number; clustersCount: number }> {
   const modelPath = resolveAppResource(appSupportDir, path.join('models', 'w600k_r50.mlmodelc'));
   if (!fs.existsSync(modelPath)) {
@@ -278,6 +281,7 @@ export async function detectAndClusterMediaIds(
 
   let facesDetected = 0;
   let processed = 0;
+  const insertedFaceIds: string[] = [];
 
   const insFace = db.prepare(
     `INSERT INTO faces (face_id, media_id, cluster_id, bbox_norm_json, quality_score, embedding_blob, created_at)
@@ -287,6 +291,7 @@ export async function detectAndClusterMediaIds(
     `INSERT INTO person_clusters (cluster_id, name, cover_face_id, entity_type, hide_mode, centroid_blob, face_count, updated_at)
      VALUES (?, ?, ?, 'pet', 'none', ?, 1, ?)`
   );
+  const markScanned = db.prepare('UPDATE media_items SET face_scanned_at = ? WHERE media_id = ?');
 
   for (const mediaId of mediaIds) {
     const row = db
@@ -301,11 +306,18 @@ export async function detectAndClusterMediaIds(
 
     if (!row) continue;
 
-    let inputPath = thumbCache.getCachedPath(mediaId, 'preview');
-    if (!fs.existsSync(inputPath) && row.is_online && row.last_mount_path) {
-      inputPath = row.last_mount_path === '/' ? `/${row.relative_path}` : path.join(row.last_mount_path, row.relative_path);
+    // Prefer original source when drive is mounted so Vision gets full-resolution / up to 2048px landmarks;
+    // fall back to locally cached preview only if original isn't accessible.
+    let inputPath = '';
+    if (row.is_online && row.last_mount_path) {
+      const origPath = row.last_mount_path === '/' ? `/${row.relative_path}` : path.join(row.last_mount_path, row.relative_path);
+      if (fs.existsSync(origPath)) inputPath = origPath;
     }
-    if (!fs.existsSync(inputPath)) continue;
+    if (!inputPath) {
+      const cachedPreview = thumbCache.getCachedPath(mediaId, 'preview');
+      if (fs.existsSync(cachedPreview)) inputPath = cachedPreview;
+    }
+    if (!inputPath) continue;
 
     const detection = await bridge.detectFaces({
       sourcePath: inputPath,
@@ -328,6 +340,7 @@ export async function detectAndClusterMediaIds(
           float32ArrayToBlob(f.embedding),
           now
         );
+        insertedFaceIds.push(f.faceId);
         facesDetected++;
       }
       if (includePets && detection.pets) {
@@ -338,12 +351,93 @@ export async function detectAndClusterMediaIds(
           insFace.run(p.faceId, mediaId, petClusterId, JSON.stringify(p.bboxNorm), p.confidence, zeroVec, now);
         }
       }
+      markScanned.run(now, mediaId);
     });
     tx();
+
+    // Ensure 384px grid thumbnail is persisted on local SSD whenever faces are found so Person views stay browseable offline
+    if (row.is_online && (detection.faces.length > 0 || (includePets && (detection.pets?.length ?? 0) > 0))) {
+      await thumbCache.ensureThumbnail(mediaId, 'grid').catch(() => undefined);
+    }
   }
 
-  const clustered = clusterAllFaces(db);
-  return { processed, facesDetected, clustersCount: clustered.clustersCount };
+  const clustersCount = options.incremental
+    ? assignIncrementalFaces(db, insertedFaceIds).clustersCount
+    : clusterAllFaces(db).clustersCount;
+  return { processed, facesDetected, clustersCount };
+}
+
+interface InternalScanState {
+  running: boolean;
+  cancelRequested: boolean;
+  processedInRun: number;
+  facesInRun: number;
+  lastError: string | null;
+}
+
+export function computeFaceScanStatus(
+  db: Database.Database,
+  state: Partial<InternalScanState> = {}
+): FaceScanStatus {
+  const totalOnlineEligible = (
+    db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM media_items m
+         JOIN volumes v ON v.volume_id = m.volume_id
+         WHERE m.media_type IN ('photo', 'raw') AND m.is_trashed = 0 AND m.is_hidden_companion = 0
+           AND v.is_online = 1 AND m.presence_state = 'online'`
+      )
+      .get() as { c: number }
+  ).c;
+
+  const scannedOnline = (
+    db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM media_items m
+         JOIN volumes v ON v.volume_id = m.volume_id
+         WHERE m.media_type IN ('photo', 'raw') AND m.is_trashed = 0 AND m.is_hidden_companion = 0
+           AND v.is_online = 1 AND m.presence_state = 'online'
+           AND m.face_scanned_at IS NOT NULL`
+      )
+      .get() as { c: number }
+  ).c;
+
+  const unscannedOffline = (
+    db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM media_items m
+         JOIN volumes v ON v.volume_id = m.volume_id
+         WHERE m.media_type IN ('photo', 'raw') AND m.is_trashed = 0 AND m.is_hidden_companion = 0
+           AND (v.is_online = 0 OR m.presence_state != 'online')
+           AND m.face_scanned_at IS NULL`
+      )
+      .get() as { c: number }
+  ).c;
+
+  const facesTotal = (db.prepare('SELECT COUNT(*) AS c FROM faces').get() as { c: number }).c;
+  const clustersTotal = (
+    db.prepare("SELECT COUNT(*) AS c FROM person_clusters WHERE entity_type = 'human' AND face_count > 0").get() as { c: number }
+  ).c;
+
+  return {
+    running: Boolean(state.running),
+    totalOnlineEligible,
+    scannedOnline,
+    remainingOnline: Math.max(0, totalOnlineEligible - scannedOnline),
+    unscannedOffline,
+    facesTotal,
+    clustersTotal,
+    processedInRun: state.processedInRun ?? 0,
+    facesInRun: state.facesInRun ?? 0,
+    lastError: state.lastError ?? null,
+  };
+}
+
+function emitFaceScanProgress(status: FaceScanStatus): void {
+  if (typeof BrowserWindow?.getAllWindows !== 'function') return;
+  for (const win of BrowserWindow.getAllWindows()) {
+    win.webContents.send('people:scan-progress', status);
+  }
 }
 
 export function registerPeopleIpc(
@@ -353,6 +447,15 @@ export function registerPeopleIpc(
   thumbCache: ThumbCacheManager,
   appSupportDir: string
 ): void {
+  const scanState: InternalScanState & { activePromise: Promise<void> | null } = {
+    running: false,
+    cancelRequested: false,
+    processedInRun: 0,
+    facesInRun: 0,
+    lastError: null,
+    activePromise: null,
+  };
+
   ipcMain.handle('people:list-clusters', (_ev, showPets = false, includeHidden = false) =>
     listPersonClusters(db, mediaServer, { showPets, includeHidden })
   );
@@ -374,12 +477,108 @@ export function registerPeopleIpc(
     db.prepare('UPDATE person_clusters SET hide_mode = ?, updated_at = ? WHERE cluster_id = ?').run(hideMode, Date.now(), clusterId);
     for (const mid of affectedMedia) rebuildFtsRow(db, mid);
   });
+
+  ipcMain.handle('people:get-scan-status', () => computeFaceScanStatus(db, scanState));
+
+  ipcMain.handle('people:start-scan', (_ev, includePets = false) => {
+    if (scanState.running) return computeFaceScanStatus(db, scanState);
+    scanState.running = true;
+    scanState.cancelRequested = false;
+    scanState.processedInRun = 0;
+    scanState.facesInRun = 0;
+    scanState.lastError = null;
+
+    const initialStatus = computeFaceScanStatus(db, scanState);
+    emitFaceScanProgress(initialStatus);
+
+    const runLoop = async () => {
+      try {
+        while (!scanState.cancelRequested) {
+          const chunk = db
+            .prepare(
+              `SELECT m.media_id
+               FROM media_items m
+               JOIN volumes v ON v.volume_id = m.volume_id
+               WHERE m.media_type IN ('photo', 'raw')
+                 AND m.is_trashed = 0
+                 AND m.is_hidden_companion = 0
+                 AND m.face_scanned_at IS NULL
+                 AND v.is_online = 1
+                 AND m.presence_state = 'online'
+               ORDER BY m.capture_ts_utc DESC NULLS LAST
+               LIMIT 20`
+            )
+            .all() as Array<{ media_id: string }>;
+
+          if (chunk.length === 0) break;
+
+          const res = await detectAndClusterMediaIds(
+            db,
+            bridge,
+            appSupportDir,
+            thumbCache,
+            chunk.map((r) => r.media_id),
+            includePets,
+            { incremental: true }
+          );
+          scanState.processedInRun += res.processed;
+          scanState.facesInRun += res.facesDetected;
+
+          if (res.processed === 0) break; // Avoid tight loop if remaining items have unreadable paths
+
+          emitFaceScanProgress(computeFaceScanStatus(db, scanState));
+          await new Promise((r) => setTimeout(r, 15));
+        }
+
+        if (!scanState.cancelRequested && scanState.processedInRun > 0) {
+          clusterAllFaces(db);
+        }
+      } catch (err) {
+        scanState.lastError = err instanceof Error ? err.message : String(err);
+      } finally {
+        scanState.running = false;
+        scanState.cancelRequested = false;
+        scanState.activePromise = null;
+        emitFaceScanProgress(computeFaceScanStatus(db, scanState));
+      }
+    };
+
+    scanState.activePromise = runLoop();
+    return initialStatus;
+  });
+
+  ipcMain.handle('people:stop-scan', () => {
+    if (scanState.running) scanState.cancelRequested = true;
+    return computeFaceScanStatus(db, scanState);
+  });
+
+  ipcMain.handle('people:reset-scan', async () => {
+    if (scanState.running && scanState.activePromise) {
+      scanState.cancelRequested = true;
+      await scanState.activePromise.catch(() => undefined);
+    }
+    const tx = db.transaction(() => {
+      db.prepare('DELETE FROM faces WHERE is_manual_override = 0').run();
+      db.prepare('UPDATE media_items SET face_scanned_at = NULL').run();
+      db.prepare("DELETE FROM person_clusters WHERE entity_type = 'human' AND cluster_id NOT IN (SELECT DISTINCT cluster_id FROM faces WHERE cluster_id IS NOT NULL)").run();
+    });
+    tx();
+    clusterAllFaces(db);
+    scanState.processedInRun = 0;
+    scanState.facesInRun = 0;
+    scanState.lastError = null;
+    const status = computeFaceScanStatus(db, scanState);
+    emitFaceScanProgress(status);
+    return status;
+  });
+
   ipcMain.handle('people:scan-unprocessed', async (_ev, includePets = false) => {
     const rows = db
       .prepare(
-        `SELECT media_id FROM media_items
-         WHERE media_type IN ('photo', 'raw') AND is_trashed = 0
-           AND media_id NOT IN (SELECT DISTINCT media_id FROM faces)`
+        `SELECT m.media_id FROM media_items m
+         JOIN volumes v ON v.volume_id = m.volume_id
+         WHERE m.media_type IN ('photo', 'raw') AND m.is_trashed = 0 AND m.is_hidden_companion = 0
+           AND m.face_scanned_at IS NULL AND v.is_online = 1 AND m.presence_state = 'online'`
       )
       .all() as Array<{ media_id: string }>;
     return detectAndClusterMediaIds(

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import type { DrivesSnapshot, ScanSummary } from '../../../shared/platform-bridge';
+import type { DrivesSnapshot, OfflineCacheStats, ScanSummary } from '../../../shared/platform-bridge';
 import { Icon, type IconName } from '../../icons';
 
 function formatBytes(bytes: number | null): string {
@@ -15,22 +15,41 @@ function formatTime(ms: number | null): string {
 
 export function DrivesView(): React.ReactElement {
   const [snapshot, setSnapshot] = useState<DrivesSnapshot>({ volumes: [], watchRoots: [] });
+  const [cacheStats, setCacheStats] = useState<OfflineCacheStats | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [lastSummary, setLastSummary] = useState<ScanSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (!window.gphotos) return;
-    const data = await window.gphotos.listDrives();
+    const [data, stats] = await Promise.all([
+      window.gphotos.listDrives(),
+      window.gphotos.getOfflineCacheStats(),
+    ]);
     setSnapshot(data);
+    setCacheStats(stats);
   }, []);
 
   useEffect(() => {
     void refresh();
-    return window.gphotos?.onDrivesUpdated(() => {
+    const unsubDrives = window.gphotos?.onDrivesUpdated(() => {
       void refresh();
     });
+    const unsubCache = window.gphotos?.onOfflineCacheProgress((st) => {
+      setCacheStats(st);
+    });
+    return () => {
+      unsubDrives?.();
+      unsubCache?.();
+    };
   }, [refresh]);
+
+  const handleWarmCache = async () => {
+    if (!window.gphotos) return;
+    setError(null);
+    const stats = await window.gphotos.warmOfflineCache();
+    setCacheStats(stats);
+  };
 
   const handleAddFolder = async () => {
     if (!window.gphotos) return;
@@ -89,6 +108,55 @@ export function DrivesView(): React.ReactElement {
 
       {error && (
         <div className="note error">{error}</div>
+      )}
+
+      {cacheStats && cacheStats.totalEligible > 0 && (
+        <div className="offline-vault-card">
+          <div className="ovc-head">
+            <div>
+              <div className="ovc-title">Local Offline SSD Cache</div>
+              <div className="ovc-sub">
+                All People clusters, face crops, AI descriptions, search vectors, and 256px grid thumbnails persist on your Mac SSD when external drives disconnect — reconnecting never re-runs face or AI scans on already indexed photos.
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={cacheStats.warming || cacheStats.cachedGrid >= cacheStats.totalEligible || !snapshot.volumes.some((v) => v.isOnline)}
+              onClick={() => void handleWarmCache()}
+              className="btn btn-sm btn-accent-ghost"
+            >
+              {cacheStats.warming
+                ? `Caching ${cacheStats.warmProcessed}/${cacheStats.warmTotal}…`
+                : cacheStats.cachedGrid >= cacheStats.totalEligible
+                  ? '100% Offline Ready'
+                  : 'Cache Thumbs for Offline'}
+            </button>
+          </div>
+          <div className="ovc-metrics">
+            <div className="ovc-metric">
+              <strong className="tnum">
+                {cacheStats.cachedGrid.toLocaleString()} / {cacheStats.totalEligible.toLocaleString()}
+              </strong>
+              <span>Grid Thumbs Cached ({Math.round((cacheStats.cachedGrid / Math.max(1, cacheStats.totalEligible)) * 100)}%)</span>
+            </div>
+            <div className="ovc-metric">
+              <strong className="tnum">{cacheStats.facesCached.toLocaleString()}</strong>
+              <span>Face-Indexed Photos Stored</span>
+            </div>
+            <div className="ovc-metric">
+              <strong className="tnum">{cacheStats.aiAnnotated.toLocaleString()}</strong>
+              <span>AI Tags Cached</span>
+            </div>
+          </div>
+          {cacheStats.warming && cacheStats.warmTotal > 0 && (
+            <div className="psc-bar" style={{ marginTop: 10 }}>
+              <div
+                className="psc-fill is-active"
+                style={{ width: `${Math.min(100, Math.round((cacheStats.warmProcessed / cacheStats.warmTotal) * 100))}%` }}
+              />
+            </div>
+          )}
+        </div>
       )}
 
       {lastSummary && (
