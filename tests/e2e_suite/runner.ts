@@ -2,7 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as esbuild from 'esbuild';
-import { captureSourceBaseline, verifySourceFoldersUnchanged } from './lib/readonly-guard';
+import {
+  captureSourceBaseline,
+  type SourceBaseline,
+  verifySourceFoldersUnchanged,
+} from './lib/readonly-guard';
 import type { RunnerReport, TestCase, TestResult, TestSuite } from './types';
 
 interface CliOptions {
@@ -34,12 +38,18 @@ function parseArgs(argv: string[]): CliOptions {
     } else if (arg === '--smoke') {
       smoke = true;
     } else if (arg.startsWith('--tier=')) {
-      const vals = arg
-        .slice('--tier='.length)
-        .split(',')
-        .map((s) => Number(s.trim()))
-        .filter((n) => [1, 2, 3, 4].includes(n));
-      tiers = new Set(vals);
+      const raw = arg.slice('--tier='.length).trim();
+      if (!raw) {
+        throw new Error('Invalid --tier=; expected comma-separated integers from 1,2,3,4');
+      }
+      const parsed = new Set<number>();
+      for (const part of raw.split(',').map((s) => s.trim())) {
+        if (!/^[1-4]$/.test(part)) {
+          throw new Error(`Invalid --tier value "${part}" in "${arg}"; expected 1, 2, 3, or 4`);
+        }
+        parsed.add(Number(part));
+      }
+      tiers = parsed;
     } else if (arg.startsWith('--section=')) {
       const vals = arg
         .slice('--section='.length)
@@ -141,6 +151,12 @@ async function runWithTimeout<T>(promise: Promise<T>, timeoutMs: number, label: 
   }
 }
 
+function isRunnableInMode(tc: TestCase, mode: CliOptions['mode']): boolean {
+  if (mode === 'synthetic' && tc.requiresLiveSnapshot) return false;
+  if (mode === 'live' && !tc.requiresLiveSnapshot) return false;
+  return true;
+}
+
 function matchesFilter(tc: TestCase, suite: TestSuite, opts: CliOptions): boolean {
   if (opts.tiers && !opts.tiers.has(tc.tier)) return false;
   if (opts.sections && !opts.sections.has(tc.section.toLowerCase())) return false;
@@ -229,8 +245,14 @@ async function main(): Promise<void> {
   const startedAt = new Date();
   const logOut = opts.json ? (...args: unknown[]) => console.error(...args) : (...args: unknown[]) => console.log(...args);
 
-  logOut(`Capturing read-only source folder baseline before E2E run...`);
-  const baseline = captureSourceBaseline();
+  const runnableCount = selected.filter((s) => isRunnableInMode(s.testCase, opts.mode)).length;
+  let baseline: SourceBaseline | null = null;
+  if (runnableCount > 0) {
+    logOut(`Capturing read-only source folder baseline before E2E run...`);
+    baseline = captureSourceBaseline();
+  } else {
+    logOut(`No runnable tests matched; skipping read-only source folder baseline.`);
+  }
 
   const results: TestResult[] = [];
   let readonlyGuardPassed = true;
@@ -316,13 +338,15 @@ async function main(): Promise<void> {
       }
     }
   } finally {
-    try {
-      verifySourceFoldersUnchanged(baseline);
-      logOut(`Read-only source folder guard: PASS`);
-    } catch (err) {
-      readonlyGuardPassed = false;
-      readonlyGuardError = err instanceof Error ? err.message : String(err);
-      logOut(`Read-only source folder guard: FAIL\n${readonlyGuardError}`);
+    if (baseline !== null) {
+      try {
+        verifySourceFoldersUnchanged(baseline);
+        logOut(`Read-only source folder guard: PASS`);
+      } catch (err) {
+        readonlyGuardPassed = false;
+        readonlyGuardError = err instanceof Error ? err.message : String(err);
+        logOut(`Read-only source folder guard: FAIL\n${readonlyGuardError}`);
+      }
     }
   }
 

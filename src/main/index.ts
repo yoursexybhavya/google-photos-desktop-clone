@@ -166,7 +166,7 @@ if (app && typeof app.whenReady === 'function') {
     closePlacesGazetteer = placesHooks.closeGazetteer;
     registerAppIpc(dbs, bridge, mediaServer);
     registerDrivesIpc(dbs.libraryDb, bridge, placesHooks.refreshPlaces, thumbCache);
-    registerTimelineIpc(dbs.libraryDb, mediaServer, bridge, placesHooks.getGazetteer);
+    registerTimelineIpc(dbs.libraryDb, mediaServer, bridge, placesHooks.getGazetteer, thumbCache, dbs.appSupportDir);
     registerAlbumsIpc(dbs.libraryDb, mediaServer);
     registerPeopleIpc(dbs.libraryDb, bridge, mediaServer, thumbCache, dbs.appSupportDir);
     registerSearchAndDedupeIpc(dbs.libraryDb, dbs.vectorsDb, bridge, mediaServer, thumbCache, dbs.appSupportDir);

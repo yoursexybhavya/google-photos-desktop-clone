@@ -299,9 +299,11 @@ export interface TierEnrichmentResult {
   error?: string;
 }
 
+export type ExploreCategoryKey = 'documents' | 'receipts' | 'screenshots' | 'videos' | 'places' | 'favorites';
+
 export interface ExploreSummary {
   categories: Array<{
-    key: string;
+    key: ExploreCategoryKey;
     label: string;
     count: number;
     coverThumbUrl: string | null;
@@ -309,6 +311,33 @@ export interface ExploreSummary {
   }>;
   topTags: Array<{ tag: string; count: number }>;
   suggestedAlbums: Array<{ title: string; count: number; mediaIds: string[] }>;
+}
+
+export interface ExploreCategoryItemsResult {
+  key: ExploreCategoryKey;
+  label: string;
+  totalCount: number;
+  items: TimelineItemDescriptor[];
+}
+
+export interface CopyImageResult {
+  ok: boolean;
+  source: 'original' | 'cached_preview' | 'error';
+  message?: string;
+}
+
+export interface DownloadItemResult {
+  ok: boolean;
+  canceled?: boolean;
+  savedPath?: string;
+  source?: 'original' | 'cached_preview';
+  message?: string;
+}
+
+export interface RevealInFinderResult {
+  ok: boolean;
+  path?: string;
+  message?: string;
 }
 
 export interface AskPhotosResult {
@@ -543,6 +572,8 @@ export interface TimelineItemDescriptor {
   thumbUrl: string;
 }
 
+export type MediaItemSummary = TimelineItemDescriptor;
+
 export interface StackMemberDetail {
   mediaId: string;
   filename: string;
@@ -610,6 +641,9 @@ export interface DesktopApi {
   extractMediaLocation(mediaId: string): Promise<ExtractLocationResult>;
   setMediaLocation(mediaId: string, input: SetMediaLocationInput): Promise<MediaDetail | null>;
   clearMediaLocation(mediaId: string): Promise<MediaDetail | null>;
+  copyMediaImage(mediaId: string): Promise<CopyImageResult>;
+  downloadMediaItem(mediaId: string): Promise<DownloadItemResult>;
+  revealInFinder(mediaId: string): Promise<RevealInFinderResult>;
   setFavorite(mediaIds: string[], value: boolean): Promise<number>;
   setArchived(mediaIds: string[], value: boolean): Promise<number>;
   setTrashed(mediaIds: string[], value: boolean): Promise<number>;
@@ -632,7 +666,7 @@ export interface DesktopApi {
   getPlaceClusters(bounds: MapBounds, zoom: number, includeEstimated: boolean): Promise<PlaceCluster[]>;
   getViewportPlacesItems(bounds: MapBounds, includeEstimated: boolean, limit?: number, offset?: number): Promise<PlacesTimelineItem[]>;
   getPlacesDirectory(includeEstimated: boolean): Promise<PlaceDirectoryEntry[]>;
-  getCityItems(country: string, city: string, includeEstimated: boolean): Promise<PlacesTimelineItem[]>;
+  getCityItems(country: string, city: string, includeEstimated: boolean, region?: string): Promise<PlacesTimelineItem[]>;
   runEstimatedLocations(): Promise<{ temporalCount: number; folderCount: number }>;
   listPersonClusters(showPets?: boolean, includeHidden?: boolean): Promise<PersonClusterRecord[]>;
   getMergeCandidates(clusterId: string): Promise<MergeCandidateRecord[]>;
@@ -661,6 +695,11 @@ export interface DesktopApi {
   runTierBEnrichment(provider: TierBProviderId, limit?: number, model?: string): Promise<TierEnrichmentResult>;
   runTierCEnrichment(provider: TierCProviderId, confirmed: boolean, limit?: number, model?: string): Promise<TierEnrichmentResult>;
   getExploreSummary(): Promise<ExploreSummary>;
+  getExploreCategoryItems(
+    categoryKey: ExploreCategoryKey,
+    limit?: number,
+    offset?: number
+  ): Promise<ExploreCategoryItemsResult>;
   askPhotos(question: string, preferredProvider?: 'auto' | 'offline' | TierBProviderId | TierCProviderId): Promise<AskPhotosResult>;
   runDedupeScan(): Promise<{ exactGroups: number; nearGroups: number; pngRejectedPairs: number }>;
   listDuplicateGroups(): Promise<DuplicateGroupRecord[]>;

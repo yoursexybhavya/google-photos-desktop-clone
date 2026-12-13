@@ -3,6 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import * as sqliteVec from 'sqlite-vec';
+import {
+  hasStrongScreenshotEvidence,
+  isDocumentFilename,
+  isDocumentRelativePath,
+  V2_SUPPRESS_LABELS,
+} from '../utils/smart-collections';
 
 export interface AppDatabases {
   libraryDb: Database.Database;
@@ -11,7 +17,263 @@ export interface AppDatabases {
   close(): void;
 }
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
+
+const V2_GENUINE_DOC_LABELS = new Set([
+  'document',
+  'printed_page',
+  'handwriting',
+  'receipt',
+  'invoice',
+  'tax_form',
+  'bank_statement',
+  'newspaper',
+  'form',
+  'ticket',
+  'boarding_pass',
+  'id_card',
+]);
+
+function parseLowerLabels(labelsJson: string | null): string[] {
+  if (!labelsJson) return [];
+  try {
+    const parsed = JSON.parse(labelsJson);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((x): x is string => typeof x === 'string').map((s) => s.toLowerCase());
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Idempotent V2 cleanup migration: scrubs false-positive document/textile/video/screenshot
+ * flags without mutating genuine documents, receipts, screenshots, albums, faces, or locations.
+ */
+export function applyV2DocumentCleanupMigration(libraryDb: Database.Database): void {
+  const tx = libraryDb.transaction(() => {
+    // 1. Videos are never documents or screenshots
+    libraryDb
+      .prepare(
+        "UPDATE media_items SET is_document = 0, is_screenshot = 0 WHERE media_type = 'video' AND (is_document = 1 OR is_screenshot = 1)"
+      )
+      .run();
+
+    const faceMediaIds = new Set(
+      (libraryDb.prepare('SELECT DISTINCT media_id FROM faces').all() as Array<{ media_id: string }>).map((r) => r.media_id)
+    );
+
+    // 2. Unify screenshot flags, scrub sticky false-positive is_screenshot rows, and keep screenshots out of Documents unless explicit receipt/folder
+    const screenRows = libraryDb
+      .prepare(
+        `SELECT m.media_id, m.filename, m.relative_path, m.extension, m.media_type,
+                m.width, m.height, m.camera_make, m.camera_model,
+                m.is_screenshot, m.is_document,
+                a.doc_type, a.labels_json,
+                CASE WHEN a.media_id IS NOT NULL THEN 1 ELSE 0 END AS has_ai
+         FROM media_items m
+         LEFT JOIN ai_annotations a ON a.media_id = m.media_id
+         WHERE a.doc_type = 'screenshot' OR m.is_screenshot = 1`
+      )
+      .all() as Array<{
+      media_id: string;
+      filename: string;
+      relative_path: string;
+      extension: string;
+      media_type: string;
+      width: number;
+      height: number;
+      camera_make: string | null;
+      camera_model: string | null;
+      is_screenshot: number;
+      is_document: number;
+      doc_type: string | null;
+      labels_json: string | null;
+      has_ai: number;
+    }>;
+
+    const setScreenOnly = libraryDb.prepare('UPDATE media_items SET is_screenshot = 1, is_document = 0 WHERE media_id = ?');
+    const setScreenKeepDoc = libraryDb.prepare('UPDATE media_items SET is_screenshot = 1 WHERE media_id = ?');
+    const clearScreenFlag = libraryDb.prepare('UPDATE media_items SET is_screenshot = 0 WHERE media_id = ?');
+    const clearDocFlag = libraryDb.prepare('UPDATE media_items SET is_document = 0 WHERE media_id = ?');
+    const clearAnnDocType = libraryDb.prepare('UPDATE ai_annotations SET doc_type = NULL WHERE media_id = ?');
+
+    for (const r of screenRows) {
+      if (r.media_type === 'video') {
+        if (r.is_screenshot === 1) clearScreenFlag.run(r.media_id);
+        if (r.doc_type === 'screenshot') clearAnnDocType.run(r.media_id);
+        continue;
+      }
+
+      const inDocsFolder = isDocumentRelativePath(r.relative_path);
+      const hasDocName = isDocumentFilename(r.filename);
+      const strongScreen = hasStrongScreenshotEvidence(r);
+      const labels = parseLowerLabels(r.labels_json);
+      const hasSuppress = labels.some((l) => V2_SUPPRESS_LABELS.has(l));
+      const hasFaces = faceMediaIds.has(r.media_id);
+
+      if (r.doc_type === 'screenshot') {
+        if (!inDocsFolder && !hasDocName) {
+          if (r.is_screenshot !== 1 || r.is_document !== 0) {
+            setScreenOnly.run(r.media_id);
+          }
+        } else if (r.is_screenshot !== 1) {
+          setScreenKeepDoc.run(r.media_id);
+        }
+      } else if (!strongScreen && (hasFaces || hasSuppress || r.has_ai === 1)) {
+        if (r.is_screenshot === 1) {
+          clearScreenFlag.run(r.media_id);
+        }
+      } else if (r.is_document === 1 && r.doc_type !== 'receipt' && !inDocsFolder && !hasDocName) {
+        clearDocFlag.run(r.media_id);
+      }
+    }
+
+    // 3. Scrub polluted ai_annotations doc_type = 'document' | 'receipt' rows (e.g. "textile" false positives)
+    const docAnnRows = libraryDb
+      .prepare(
+        `SELECT a.media_id, a.doc_type, a.ocr_text, a.labels_json,
+                m.filename, m.relative_path, m.media_type, m.is_screenshot
+         FROM ai_annotations a
+         JOIN media_items m ON m.media_id = a.media_id
+         WHERE a.doc_type IN ('document', 'receipt')`
+      )
+      .all() as Array<{
+      media_id: string;
+      doc_type: 'document' | 'receipt';
+      ocr_text: string | null;
+      labels_json: string | null;
+      filename: string;
+      relative_path: string;
+      media_type: string;
+      is_screenshot: number;
+    }>;
+
+    for (const r of docAnnRows) {
+      const labels = parseLowerLabels(r.labels_json);
+      const hasGenuineDoc = labels.some((l) => V2_GENUINE_DOC_LABELS.has(l));
+      const hasSuppress = labels.some((l) => V2_SUPPRESS_LABELS.has(l));
+      const hasFaces = faceMediaIds.has(r.media_id);
+      const ocrLen = (r.ocr_text ?? '').trim().length;
+      const inDocsFolder = isDocumentRelativePath(r.relative_path);
+      const hasDocName = isDocumentFilename(r.filename);
+
+      let shouldClear = false;
+      if (r.media_type === 'video') {
+        shouldClear = true;
+      } else if (r.is_screenshot === 1 && r.doc_type !== 'receipt' && !inDocsFolder && !hasDocName) {
+        shouldClear = true;
+      } else if (r.doc_type === 'receipt') {
+        shouldClear =
+          ((hasFaces || hasSuppress) && ocrLen < 30 && !inDocsFolder && !hasDocName) ||
+          (!hasGenuineDoc && ocrLen === 0 && !inDocsFolder && !hasDocName);
+      } else {
+        shouldClear =
+          (!hasGenuineDoc && !inDocsFolder && !hasDocName) ||
+          ((hasFaces || hasSuppress) && ocrLen < 30 && !inDocsFolder && !hasDocName) ||
+          (ocrLen < 15 && !labels.includes('handwriting') && !labels.includes('receipt') && !inDocsFolder && !hasDocName);
+      }
+
+      if (shouldClear) {
+        clearDocFlag.run(r.media_id);
+        clearAnnDocType.run(r.media_id);
+      }
+    }
+
+    // 4. Clear stray is_document = 1 rows that have no ai_annotations doc_type and no /documents/ or doc filename evidence
+    const unannotatedDocs = libraryDb
+      .prepare(
+        `SELECT m.media_id, m.filename, m.relative_path
+         FROM media_items m
+         LEFT JOIN ai_annotations a ON a.media_id = m.media_id
+         WHERE m.is_document = 1 AND (a.media_id IS NULL OR a.doc_type IS NULL)`
+      )
+      .all() as Array<{ media_id: string; filename: string; relative_path: string }>;
+
+    for (const r of unannotatedDocs) {
+      const inDocsFolder = isDocumentRelativePath(r.relative_path);
+      const hasDocName = isDocumentFilename(r.filename);
+      if (!inDocsFolder && !hasDocName) {
+        clearDocFlag.run(r.media_id);
+      }
+    }
+
+    // 5. Idempotently resync person_clusters face_count and cover_face_id strictly from active faces
+    const now = Date.now();
+    libraryDb
+      .prepare(
+        `UPDATE person_clusters
+         SET
+           face_count = (
+             SELECT COUNT(*)
+             FROM faces f
+             JOIN media_items m ON m.media_id = f.media_id
+             WHERE f.cluster_id = person_clusters.cluster_id
+               AND m.is_trashed = 0
+               AND m.is_hidden_companion = 0
+           ),
+           cover_face_id = CASE
+             WHEN cover_face_id IS NOT NULL AND EXISTS (
+               SELECT 1
+               FROM faces f
+               JOIN media_items m ON m.media_id = f.media_id
+               WHERE f.face_id = person_clusters.cover_face_id
+                 AND f.cluster_id = person_clusters.cluster_id
+                 AND m.is_trashed = 0
+                 AND m.is_hidden_companion = 0
+             ) THEN cover_face_id
+             ELSE (
+               SELECT f.face_id
+               FROM faces f
+               JOIN media_items m ON m.media_id = f.media_id
+               WHERE f.cluster_id = person_clusters.cluster_id
+                 AND m.is_trashed = 0
+                 AND m.is_hidden_companion = 0
+               ORDER BY f.quality_score DESC
+               LIMIT 1
+             )
+           END,
+           updated_at = ?
+         WHERE face_count != (
+             SELECT COUNT(*)
+             FROM faces f
+             JOIN media_items m ON m.media_id = f.media_id
+             WHERE f.cluster_id = person_clusters.cluster_id
+               AND m.is_trashed = 0
+               AND m.is_hidden_companion = 0
+           )
+           OR cover_face_id IS NOT (
+             CASE
+               WHEN cover_face_id IS NOT NULL AND EXISTS (
+                 SELECT 1
+                 FROM faces f
+                 JOIN media_items m ON m.media_id = f.media_id
+                 WHERE f.face_id = person_clusters.cover_face_id
+                   AND f.cluster_id = person_clusters.cluster_id
+                   AND m.is_trashed = 0
+                   AND m.is_hidden_companion = 0
+               ) THEN cover_face_id
+               ELSE (
+                 SELECT f.face_id
+                 FROM faces f
+                 JOIN media_items m ON m.media_id = f.media_id
+                 WHERE f.cluster_id = person_clusters.cluster_id
+                   AND m.is_trashed = 0
+                   AND m.is_hidden_companion = 0
+                 ORDER BY f.quality_score DESC
+                 LIMIT 1
+               )
+             END
+           )`
+      )
+      .run(now);
+
+    libraryDb
+      .prepare('INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)')
+      .run(SCHEMA_VERSION, now);
+  });
+
+  tx();
+}
 
 export function getDefaultAppSupportDir(): string {
   if (process.env.GPHOTOS_DATA_DIR) {
@@ -77,15 +339,15 @@ export function openDatabases(appSupportDir = getDefaultAppSupportDir()): AppDat
   libraryDb.exec(
     "CREATE INDEX IF NOT EXISTS idx_media_face_scan ON media_items(is_trashed, media_type, face_scanned_at) WHERE is_trashed = 0 AND media_type IN ('photo', 'raw');"
   );
+  libraryDb.exec('CREATE INDEX IF NOT EXISTS idx_faces_cluster ON faces(cluster_id);');
+  libraryDb.exec('CREATE INDEX IF NOT EXISTS idx_faces_media ON faces(media_id);');
 
   const currentVersion = libraryDb
     .prepare('SELECT version FROM schema_migrations WHERE version = ?')
     .get(SCHEMA_VERSION) as { version: number } | undefined;
 
   if (!currentVersion) {
-    libraryDb
-      .prepare('INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)')
-      .run(SCHEMA_VERSION, Date.now());
+    applyV2DocumentCleanupMigration(libraryDb);
   }
 
   const vectorsDb = new Database(vectorsPath);

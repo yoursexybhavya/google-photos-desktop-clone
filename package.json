@@ -26,6 +26,7 @@
     "test:perf50k": "npm run build && npx esbuild tests/perf/benchmark-50k.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --external:electron --outfile=dist-electron/benchmark-50k.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/benchmark-50k.test.cjs",
     "test:readonly": "npm run build:main && npx esbuild tests/e2e/readonly-drive-audit.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --external:electron --outfile=dist-electron/readonly-drive-audit.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/readonly-drive-audit.test.cjs",
     "test:phase9": "npm run build && npx esbuild tests/win-worker-phase9.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --external:electron --outfile=dist-electron/win-worker-phase9.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/win-worker-phase9.test.cjs",
+    "test:m1": "npm run build:main && npx esbuild tests/m1-phase1-fixes.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --external:electron --outfile=dist-electron/m1-phase1-fixes.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/m1-phase1-fixes.test.cjs",
     "package:mac": "bash scripts/bundle-macos.sh",
     "package:win": "npx electron-builder --config electron-builder.win.yml --win",
     "smoke": "GPHOTOS_SMOKE_TEST=1 ./node_modules/.bin/electron ."

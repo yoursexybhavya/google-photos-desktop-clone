@@ -151,6 +151,9 @@ CREATE TABLE IF NOT EXISTS faces (
     created_at          INTEGER NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_faces_cluster ON faces(cluster_id);
+CREATE INDEX IF NOT EXISTS idx_faces_media ON faces(media_id);
+
 CREATE TABLE IF NOT EXISTS face_constraints (
     face_id_a           TEXT NOT NULL REFERENCES faces(face_id) ON DELETE CASCADE,
     face_id_b           TEXT NOT NULL REFERENCES faces(face_id) ON DELETE CASCADE,

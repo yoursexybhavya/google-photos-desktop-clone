@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { dialog, ipcMain } from 'electron';
 import type Database from 'better-sqlite3';
 import {
@@ -175,6 +176,19 @@ export function getAlbumItems(
   }));
 }
 
+export async function pickExportDestination(
+  openDialog: () => Promise<{ canceled: boolean; filePaths: string[] }>
+): Promise<string | null> {
+  const e2eExportDir = process.env.FOTOSK_E2E_EXPORT_DIR?.trim();
+  if (e2eExportDir) {
+    fs.mkdirSync(e2eExportDir, { recursive: true });
+    return e2eExportDir;
+  }
+  const res = await openDialog();
+  if (res.canceled || res.filePaths.length === 0) return null;
+  return res.filePaths[0];
+}
+
 export function registerAlbumsIpc(db: Database.Database, mediaServer: LocalMediaServer): void {
   ipcMain.handle('albums:list', () => listAlbums(db, mediaServer));
   ipcMain.handle('albums:create', (_ev, title: string, description?: string, initialMediaIds?: string[]) =>
@@ -212,14 +226,14 @@ export function registerAlbumsIpc(db: Database.Database, mediaServer: LocalMedia
     return getSmartCollectionCounts(db);
   });
 
-  ipcMain.handle('export:pick-destination', async (): Promise<string | null> => {
-    const res = await dialog.showOpenDialog({
-      properties: ['openDirectory', 'createDirectory'],
-      title: 'Choose Destination Folder for Export',
-    });
-    if (res.canceled || res.filePaths.length === 0) return null;
-    return res.filePaths[0];
-  });
+  ipcMain.handle('export:pick-destination', async (): Promise<string | null> =>
+    pickExportDestination(() =>
+      dialog.showOpenDialog({
+        properties: ['openDirectory', 'createDirectory'],
+        title: 'Choose Destination Folder for Export',
+      })
+    )
+  );
 
   ipcMain.handle('export:album', async (_ev, albumId: string, destDir: string): Promise<ExportResult> => {
     const rows = db

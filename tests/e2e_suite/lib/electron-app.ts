@@ -12,6 +12,7 @@ export interface LaunchOptions {
   updateUrl?: string;
   env?: Record<string, string | undefined>;
   timeoutMs?: number;
+  viewport?: { width: number; height: number; deviceScaleFactor?: number };
 }
 
 export interface FotoskAppHandle {
@@ -25,6 +26,12 @@ export interface FotoskAppHandle {
   readonly pageErrors: string[];
   readonly mainStderr: string[];
   assertNoUncaughtErrors: (allowPatterns?: RegExp[]) => void;
+  setWindowBounds: (bounds: {
+    width: number;
+    height: number;
+    deviceScaleFactor?: number;
+  }) => Promise<void>;
+  resetWindowBounds: () => Promise<void>;
   close: () => Promise<void>;
 }
 
@@ -46,6 +53,9 @@ const LEGACY_TEST_ENV_VARS = [
   'GPHOTOS_E2E_PHASE5',
   'GPHOTOS_UPDATE_MANIFEST_URL',
   'FOTOSK_GITHUB_REPO',
+  'FOTOSK_E2E_SAVE_PATH',
+  'FOTOSK_E2E_EXPORT_DIR',
+  'FOTOSK_OFFLINE_ONLY',
 ];
 
 function resolveAppExecutable(
@@ -336,6 +346,14 @@ export async function launchFotoskApp(options: LaunchOptions): Promise<FotoskApp
       'FOTOSK renderer mount (#root > * and window.gphotos)'
     );
 
+    if (options.viewport) {
+      await cdp.setViewport(
+        options.viewport.width,
+        options.viewport.height,
+        options.viewport.deviceScaleFactor ?? 1
+      );
+    }
+
     const attachedCdp = cdp;
     return {
       pid: child.pid ?? -1,
@@ -360,6 +378,16 @@ export async function launchFotoskApp(options: LaunchOptions): Promise<FotoskApp
             ].join('\n')
           );
         }
+      },
+      setWindowBounds: async (bounds) => {
+        await attachedCdp.setViewport(
+          bounds.width,
+          bounds.height,
+          bounds.deviceScaleFactor ?? 1
+        );
+      },
+      resetWindowBounds: async () => {
+        await attachedCdp.clearViewport();
       },
       close: cleanupProcess,
     };

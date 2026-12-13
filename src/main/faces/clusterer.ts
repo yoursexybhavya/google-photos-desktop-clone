@@ -90,9 +90,11 @@ export function canonicalPair(a: string, b: string): [string, string] {
 export function clusterAllFaces(db: Database.Database, threshold = FACE_COSINE_THRESHOLD): { clustersCount: number; facesAssigned: number } {
   const allFaces = db
     .prepare(
-      `SELECT face_id, media_id, cluster_id, quality_score, bbox_norm_json, embedding_blob, is_manual_override
-       FROM faces
-       ORDER BY created_at ASC`
+      `SELECT f.face_id, f.media_id, f.cluster_id, f.quality_score, f.bbox_norm_json, f.embedding_blob, f.is_manual_override,
+              (m.is_trashed = 0 AND m.is_hidden_companion = 0) AS is_active
+       FROM faces f
+       JOIN media_items m ON m.media_id = f.media_id
+       ORDER BY f.created_at ASC`
     )
     .all() as Array<{
     face_id: string;
@@ -102,6 +104,7 @@ export function clusterAllFaces(db: Database.Database, threshold = FACE_COSINE_T
     bbox_norm_json: string;
     embedding_blob: Buffer;
     is_manual_override: number;
+    is_active: number;
   }>;
 
   if (allFaces.length === 0) return { clustersCount: 0, facesAssigned: 0 };
@@ -143,6 +146,7 @@ export function clusterAllFaces(db: Database.Database, threshold = FACE_COSINE_T
     db.transaction(() => {
       db.prepare('UPDATE faces SET cluster_id = NULL').run();
       db.prepare("DELETE FROM person_clusters WHERE entity_type = 'human' AND name IS NULL AND hide_mode = 'none'").run();
+      db.prepare("UPDATE person_clusters SET face_count = 0, cover_face_id = NULL WHERE entity_type = 'human'").run();
     })();
     return { clustersCount: 0, facesAssigned: 0 };
   }
@@ -295,19 +299,26 @@ export function clusterAllFaces(db: Database.Database, threshold = FACE_COSINE_T
       if (!clusterId) clusterId = crypto.randomUUID();
       usedClusterIds.add(clusterId);
 
-      let coverFace = group[0];
+      let coverFace: string | null = null;
       let bestQuality = -1;
+      let activeCount = 0;
+      const activeVecs: Float32Array[] = [];
       const groupVecs: Float32Array[] = [];
       for (const fid of group) {
         const row = faceRowMap.get(fid)!;
-        if (row.quality_score > bestQuality) {
-          bestQuality = row.quality_score;
-          coverFace = fid;
+        const vec = vectors.get(fid)!;
+        groupVecs.push(vec);
+        if (row.is_active === 1) {
+          activeCount++;
+          activeVecs.push(vec);
+          if (row.quality_score > bestQuality) {
+            bestQuality = row.quality_score;
+            coverFace = fid;
+          }
         }
-        groupVecs.push(vectors.get(fid)!);
       }
-      const centroid = computeNormalizedCentroid(groupVecs);
-      insCluster.run(clusterId, coverFace, centroid, group.length, now);
+      const centroid = computeNormalizedCentroid(activeVecs.length > 0 ? activeVecs : groupVecs);
+      insCluster.run(clusterId, coverFace, centroid, activeCount, now);
       for (const fid of group) {
         assignFace.run(clusterId, fid);
       }
@@ -318,7 +329,10 @@ export function clusterAllFaces(db: Database.Database, threshold = FACE_COSINE_T
   });
 
   tx();
-  return { clustersCount: finalGroups.length, facesAssigned: faces.length };
+  const clustersCount = (
+    db.prepare("SELECT COUNT(*) AS c FROM person_clusters WHERE entity_type = 'human' AND face_count > 0").get() as { c: number }
+  ).c;
+  return { clustersCount, facesAssigned: faces.length };
 }
 
 interface CentroidGroup {
@@ -597,34 +611,51 @@ export function assignIncrementalFaces(
 
   const coverQualities = new Map<string, number>();
   const coverIds = existingClusters.map((c) => c.cover_face_id).filter((id): id is string => Boolean(id));
-  if (coverIds.length > 0) {
-    const placeholders = coverIds.map(() => '?').join(',');
+  const CHUNK_SIZE = 500;
+  for (let i = 0; i < coverIds.length; i += CHUNK_SIZE) {
+    const chunk = coverIds.slice(i, i + CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(',');
     const qRows = db
-      .prepare(`SELECT face_id, quality_score FROM faces WHERE face_id IN (${placeholders})`)
-      .all(...coverIds) as Array<{ face_id: string; quality_score: number }>;
+      .prepare(
+        `SELECT f.face_id, f.quality_score
+         FROM faces f
+         JOIN media_items m ON m.media_id = f.media_id
+         WHERE f.face_id IN (${placeholders})
+           AND m.is_trashed = 0 AND m.is_hidden_companion = 0`
+      )
+      .all(...chunk) as Array<{ face_id: string; quality_score: number }>;
     for (const q of qRows) coverQualities.set(q.face_id, q.quality_score);
   }
 
-  const placeholdersNew = newFaceIds.map(() => '?').join(',');
-  const newFaces = (
-    db
+  type NewFaceRow = {
+    face_id: string;
+    media_id: string;
+    quality_score: number;
+    embedding_blob: Buffer;
+    is_active: number;
+  };
+  const rawNewFaces: NewFaceRow[] = [];
+  for (let i = 0; i < newFaceIds.length; i += CHUNK_SIZE) {
+    const chunk = newFaceIds.slice(i, i + CHUNK_SIZE);
+    const placeholdersNew = chunk.map(() => '?').join(',');
+    const rows = db
       .prepare(
-        `SELECT face_id, media_id, quality_score, embedding_blob
-         FROM faces
-         WHERE face_id IN (${placeholdersNew})
-         ORDER BY quality_score DESC`
+        `SELECT f.face_id, f.media_id, f.quality_score, f.embedding_blob,
+                (m.is_trashed = 0 AND m.is_hidden_companion = 0) AS is_active
+         FROM faces f
+         JOIN media_items m ON m.media_id = f.media_id
+         WHERE f.face_id IN (${placeholdersNew})`
       )
-      .all(...newFaceIds) as Array<{
-      face_id: string;
-      media_id: string;
-      quality_score: number;
-      embedding_blob: Buffer;
-    }>
-  ).filter((f) => f.quality_score >= CLUSTERING_MIN_QUALITY);
+      .all(...chunk) as NewFaceRow[];
+    rawNewFaces.push(...rows);
+  }
+  const newFaces = rawNewFaces
+    .filter((f) => f.quality_score >= CLUSTERING_MIN_QUALITY)
+    .sort((a, b) => b.quality_score - a.quality_score);
 
   interface LiveCluster {
     clusterId: string;
-    coverFaceId: string;
+    coverFaceId: string | null;
     coverQuality: number;
     faceCount: number;
     sumVec: Float32Array;
@@ -638,10 +669,11 @@ export function assignIncrementalFaces(
     const sumVec = new Float32Array(cent.length);
     const weight = Math.max(1, c.face_count);
     for (let i = 0; i < cent.length; i++) sumVec[i] = cent[i] * weight;
+    const hasValidCover = Boolean(c.cover_face_id && coverQualities.has(c.cover_face_id));
     return {
       clusterId: c.cluster_id,
-      coverFaceId: c.cover_face_id ?? '',
-      coverQuality: c.cover_face_id ? (coverQualities.get(c.cover_face_id) ?? 0) : -1,
+      coverFaceId: hasValidCover ? c.cover_face_id : null,
+      coverQuality: hasValidCover ? coverQualities.get(c.cover_face_id!)! : -1,
       faceCount: c.face_count,
       sumVec,
       centroid: cent,
@@ -664,24 +696,27 @@ export function assignIncrementalFaces(
     }
 
     if (best) {
-      best.faceCount += 1;
-      if (f.quality_score >= CORE_CENTROID_MIN_QUALITY || best.faceCount <= 4) {
-        for (let i = 0; i < vec.length; i++) best.sumVec[i] += vec[i];
-        best.centroid = normalizeSumVector(best.sumVec);
+      if (f.is_active === 1) {
+        best.faceCount += 1;
+        if (f.quality_score >= CORE_CENTROID_MIN_QUALITY || best.faceCount <= 4) {
+          for (let i = 0; i < vec.length; i++) best.sumVec[i] += vec[i];
+          best.centroid = normalizeSumVector(best.sumVec);
+        }
+        if (f.quality_score > best.coverQuality || !best.coverFaceId) {
+          best.coverFaceId = f.face_id;
+          best.coverQuality = f.quality_score;
+        }
+        best.dirty = true;
       }
-      if (f.quality_score > best.coverQuality || !best.coverFaceId) {
-        best.coverFaceId = f.face_id;
-        best.coverQuality = f.quality_score;
-      }
-      best.dirty = true;
       assignments.push({ faceId: f.face_id, clusterId: best.clusterId });
     } else {
       const clusterId = crypto.randomUUID();
+      const isActive = f.is_active === 1;
       const created: LiveCluster = {
         clusterId,
-        coverFaceId: f.face_id,
-        coverQuality: f.quality_score,
-        faceCount: 1,
+        coverFaceId: isActive ? f.face_id : null,
+        coverQuality: isActive ? f.quality_score : -1,
+        faceCount: isActive ? 1 : 0,
         sumVec: new Float32Array(vec),
         centroid: normalizeSumVector(vec),
         dirty: true,

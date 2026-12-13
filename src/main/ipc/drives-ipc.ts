@@ -14,6 +14,7 @@ import type { ThumbCacheManager } from '../cache/thumb-cache';
 import { markVolumeOffline, registerWatchRoot, scanWatchRoot } from '../indexer/fast-reconnect';
 import { runPairingPass } from '../indexer/pairing';
 import { refreshBaselineSmartFlags } from '../utils/smart-collections';
+import { syncAllPersonClusterCounts } from './timeline-ipc';
 
 function getDrivesSnapshot(db: Database.Database): DrivesSnapshot {
   const volRows = db
@@ -263,7 +264,22 @@ export function registerDrivesIpc(
   });
 
   ipcMain.handle('drives:remove-watch-root', (_ev, rootId: string): void => {
-    db.prepare('DELETE FROM watch_roots WHERE root_id = ?').run(rootId);
+    db.transaction(() => {
+      db.prepare(
+        `UPDATE media_items
+         SET stack_id = NULL, is_hidden_companion = 0
+         WHERE stack_id IN (
+           SELECT stack_id FROM media_stacks
+           WHERE top_pick_media_id IN (SELECT media_id FROM media_items WHERE root_id = ?)
+         )`
+      ).run(rootId);
+      db.prepare(
+        `DELETE FROM media_stacks
+         WHERE top_pick_media_id IN (SELECT media_id FROM media_items WHERE root_id = ?)`
+      ).run(rootId);
+      db.prepare('DELETE FROM watch_roots WHERE root_id = ?').run(rootId);
+      syncAllPersonClusterCounts(db);
+    })();
     notifyRenderer();
   });
 

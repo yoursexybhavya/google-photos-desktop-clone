@@ -49,6 +49,13 @@ export interface SyntheticSeedOptions {
   aiAnnotated?: number;
   withRecentlyAddedSpread?: boolean;
   preCacheOnlineThumbs?: boolean;
+  includeExifSample?: boolean;
+  includeSouthAmericaCluster?: boolean;
+  includeClassificationEdgeCases?: boolean;
+  sharedTagCount?: number;
+  includeGridOnlyOfflineItem?: boolean;
+  includePeopleAuditEdges?: boolean;
+  includeZeroFavorites?: boolean;
 }
 
 export interface SeededLibraryResult {
@@ -77,6 +84,20 @@ export interface SeededLibraryResult {
   aiMediaIds: string[];
   undatedId: string | null;
   recentlyAddedId: string | null;
+  exifPhotoId: string | null;
+  southAmericaIds: string[];
+  archivedDocId: string | null;
+  archivedScreenshotId: string | null;
+  archivedFavoriteId: string | null;
+  textileNonDocId: string | null;
+  docTypeScreenshotId: string | null;
+  noisyTagIds: string[];
+  noisyTagCount: number;
+  sharedTagName: string | null;
+  sharedTagMediaIds: string[];
+  gridOnlyOfflineId: string | null;
+  trashedFacePhotoId: string | null;
+  hiddenCompanionFacePhotoId: string | null;
   counts: {
     totalMediaItems: number;
     visibleLibraryItems: number;
@@ -411,6 +432,13 @@ function writeCachedThumbs(appSupportDir: string, mediaId: string, jpegBuf: Buff
   fs.writeFileSync(previewPath, jpegBuf);
 }
 
+function writeCachedGridThumbOnly(appSupportDir: string, mediaId: string, jpegBuf: Buffer): void {
+  const shard = mediaId.slice(0, 2).toLowerCase();
+  const gridPath = path.join(appSupportDir, 'cache', 'grid', shard, `${mediaId}.jpg`);
+  fs.mkdirSync(path.dirname(gridPath), { recursive: true });
+  fs.writeFileSync(gridPath, jpegBuf);
+}
+
 function writeCachedFaceCrop(appSupportDir: string, faceId: string, jpegBuf: Buffer): void {
   const shard = faceId.slice(0, 2).toLowerCase();
   const facePath = path.join(appSupportDir, 'cache', 'faces', shard, `${faceId}.jpg`);
@@ -418,25 +446,45 @@ function writeCachedFaceCrop(appSupportDir: string, faceId: string, jpegBuf: Buf
   fs.writeFileSync(facePath, jpegBuf);
 }
 
-const GEO_ANCHORS: Array<{ lat: number; lon: number; country: string; region: string; city: string }> = [
-  { lat: 26.2956, lon: 73.0012, country: 'India', region: 'Rajasthan', city: 'Jodhpur' },
-  { lat: 35.6762, lon: 139.6503, country: 'Japan', region: 'Tokyo', city: 'Tokyo' },
-  { lat: 37.7749, lon: -122.4194, country: 'United States', region: 'California', city: 'San Francisco' },
-  { lat: 48.8566, lon: 2.3522, country: 'France', region: 'Ile-de-France', city: 'Paris' },
-  { lat: -33.8688, lon: 151.2093, country: 'Australia', region: 'New South Wales', city: 'Sydney' },
-];
+export interface GeoAnchor {
+  lat: number;
+  lon: number;
+  country: string;
+  region: string;
+  city: string;
+}
+
+export const JODHPUR: GeoAnchor = { lat: 26.2956, lon: 73.0012, country: 'India', region: 'Rajasthan', city: 'Jodhpur' };
+export const TOKYO: GeoAnchor = { lat: 35.6762, lon: 139.6503, country: 'Japan', region: 'Tokyo', city: 'Tokyo' };
+export const SF: GeoAnchor = { lat: 37.7749, lon: -122.4194, country: 'United States', region: 'California', city: 'San Francisco' };
+export const PARIS: GeoAnchor = { lat: 48.8566, lon: 2.3522, country: 'France', region: 'Ile-de-France', city: 'Paris' };
+export const SYDNEY: GeoAnchor = { lat: -33.8688, lon: 151.2093, country: 'Australia', region: 'New South Wales', city: 'Sydney' };
+export const SOUTH_AMERICA: GeoAnchor = { lat: -23.5505, lon: -46.6333, country: 'Brazil', region: 'São Paulo', city: 'São Paulo' };
+
+export const GEO_ANCHORS: GeoAnchor[] = [JODHPUR, TOKYO, SF, PARIS, SYDNEY, SOUTH_AMERICA];
+
+const DEFAULT_SAMPLE_EXIF_JSON = JSON.stringify({
+  lensModel: 'iPhone 16 Pro back triple camera 6.765mm f/1.78',
+  iso: 100,
+  fNumber: 1.78,
+  exposureTime: 0.004,
+  focalLength: 24,
+  flash: 16,
+  colorSpace: 'Display P3',
+});
 
 export function seedSyntheticLibrary(
   appSupportDir: string,
   sampleMediaDir: string,
   options: SyntheticSeedOptions = {}
 ): SeededLibraryResult {
+  const includeZeroFavorites = options.includeZeroFavorites ?? false;
   const cfg = {
     photos: options.photos ?? 12,
     videos: options.videos ?? 3,
     screenshots: options.screenshots ?? 3,
     documents: options.documents ?? 3,
-    favorites: options.favorites ?? 3,
+    favorites: includeZeroFavorites ? 0 : (options.favorites ?? 3),
     archived: options.archived ?? 2,
     trashed: options.trashed ?? 2,
     livePairs: options.livePairs ?? 2,
@@ -453,6 +501,13 @@ export function seedSyntheticLibrary(
     aiAnnotated: options.aiAnnotated ?? 4,
     withRecentlyAddedSpread: options.withRecentlyAddedSpread ?? true,
     preCacheOnlineThumbs: options.preCacheOnlineThumbs ?? false,
+    includeExifSample: options.includeExifSample ?? true,
+    includeSouthAmericaCluster: options.includeSouthAmericaCluster ?? true,
+    includeClassificationEdgeCases: options.includeClassificationEdgeCases ?? true,
+    sharedTagCount: options.sharedTagCount ?? 0,
+    includeGridOnlyOfflineItem: options.includeGridOnlyOfflineItem ?? true,
+    includePeopleAuditEdges: options.includePeopleAuditEdges ?? true,
+    includeZeroFavorites,
   };
 
   fs.mkdirSync(sampleMediaDir, { recursive: true });
@@ -482,6 +537,27 @@ export function seedSyntheticLibrary(
   const aiMediaIds: string[] = [];
   let undatedId: string | null = null;
   let recentlyAddedId: string | null = null;
+  let exifPhotoId: string | null = null;
+  const southAmericaIds: string[] = [];
+  let archivedDocId: string | null = null;
+  let archivedScreenshotId: string | null = null;
+  let archivedFavoriteId: string | null = null;
+  let textileNonDocId: string | null = null;
+  let docTypeScreenshotId: string | null = null;
+  const noisyTagIds: string[] = [];
+  let sharedTagName: string | null = null;
+  const sharedTagMediaIds: string[] = [];
+  let gridOnlyOfflineId: string | null = null;
+  let trashedFacePhotoId: string | null = null;
+  let hiddenCompanionFacePhotoId: string | null = null;
+  const edgeAiTargets: Array<{
+    mediaId: string;
+    ocrText: string | null;
+    labels: string[];
+    caption: string;
+    docType: string | null;
+    seed: number;
+  }> = [];
 
   try {
     const now = Date.UTC(2026, 6, 15, 12, 0, 0);
@@ -503,7 +579,7 @@ export function seedSyntheticLibrary(
       )
       .run(rootOnlineId, volOnlineId, now);
 
-    if (cfg.offlineItems > 0) {
+    if (cfg.offlineItems > 0 || cfg.includeGridOnlyOfflineItem) {
       libraryDb
         .prepare(
           `INSERT INTO volumes (volume_id, display_name, fs_type, is_external, is_read_only, last_mount_path, total_bytes, is_online, last_seen_at)
@@ -526,7 +602,7 @@ export function seedSyntheticLibrary(
         capture_ts_utc, tz_offset_sec, date_source, date_confidence,
         gps_lat, gps_lon, gps_alt_m, geo_source, geo_confidence,
         place_country, place_region, place_city, s2_l4, s2_l8, s2_l12, s2_l15,
-        camera_make, camera_model, live_companion_id, stack_id,
+        camera_make, camera_model, exif_json, live_companion_id, stack_id,
         is_favorite, is_archived, is_trashed, is_screenshot, is_document, is_hidden_companion,
         presence_state, indexed_at
       ) VALUES (
@@ -536,7 +612,7 @@ export function seedSyntheticLibrary(
         ?, ?, ?, ?,
         ?, ?, NULL, ?, ?,
         ?, ?, ?, ?, ?, ?, ?,
-        ?, ?, NULL, NULL,
+        ?, ?, ?, NULL, NULL,
         ?, ?, ?, ?, ?, ?,
         ?, ?
       )`
@@ -583,6 +659,7 @@ export function seedSyntheticLibrary(
       indexedAt?: number;
       cameraMake?: string | null;
       cameraModel?: string | null;
+      exifJson?: string | null;
     }): number => {
       seq += 1;
       const lat = params.lat ?? null;
@@ -623,8 +700,9 @@ export function seedSyntheticLibrary(
         s2?.s2L8 ?? null,
         s2?.s2L12 ?? null,
         s2?.s2L15 ?? null,
-        params.cameraMake ?? 'Apple',
-        params.cameraModel ?? 'iPhone 16 Pro',
+        params.cameraMake !== undefined ? params.cameraMake : 'Apple',
+        params.cameraModel !== undefined ? params.cameraModel : 'iPhone 16 Pro',
+        params.exifJson ?? null,
         params.isFavorite ? 1 : 0,
         params.isArchived ? 1 : 0,
         params.isTrashed ? 1 : 0,
@@ -684,6 +762,7 @@ export function seedSyntheticLibrary(
         }
       }
 
+      const isExifSample = cfg.includeExifSample && i === 0;
       insertItem({
         mediaId: id,
         relPath: `photos/${filename}`,
@@ -703,13 +782,38 @@ export function seedSyntheticLibrary(
         city: geo?.city ?? null,
         isFavorite: isFav,
         indexedAt,
+        exifJson: isExifSample ? DEFAULT_SAMPLE_EXIF_JSON : null,
       });
 
       photoIds.push(id);
+      if (isExifSample) exifPhotoId = id;
       if (isFav) favoriteIds.push(id);
       if (geo) geotaggedIds.push(id);
       if (isAntimeridian) antimeridianIds.push(id);
       if (isRecentOverride) recentlyAddedId = id;
+    }
+
+    if (cfg.includeExifSample && !exifPhotoId) {
+      const exifFallbackId = 'synth-exif-001';
+      const filename = 'EXIF_001.jpg';
+      const absPath = path.join(sampleMediaDir, 'photos', filename);
+      writeSampleJpeg(absPath, 160, 120, palette[0], 99);
+      insertItem({
+        mediaId: exifFallbackId,
+        relPath: `photos/${filename}`,
+        filename,
+        ext: '.jpg',
+        mime: 'image/jpeg',
+        mediaType: 'photo',
+        sizeBytes: fs.statSync(absPath).size,
+        width: 160,
+        height: 120,
+        captureTsUtc: Date.UTC(2026, 5, 20, 14, 30, 0),
+        tzOffsetSec: 19800,
+        exifJson: DEFAULT_SAMPLE_EXIF_JSON,
+      });
+      photoIds.push(exifFallbackId);
+      exifPhotoId = exifFallbackId;
     }
 
     // 2. Estimated-location candidate (non-GPS photo inside dated place folder + close to Jodhpur anchor timestamp)
@@ -733,6 +837,40 @@ export function seedSyntheticLibrary(
         tzOffsetSec: 19800,
       });
       photoIds.push(estId);
+    }
+
+    // 2b. South America geo cluster (for R6 3D globe far-side occlusion tests)
+    if (cfg.includeSouthAmericaCluster) {
+      for (let i = 0; i < 2; i++) {
+        const id = `synth-geo-sa-${String(i + 1).padStart(3, '0')}`;
+        const filename = `SA_${String(i + 1).padStart(2, '0')}.jpg`;
+        const relPath = `places/${filename}`;
+        const absPath = path.join(sampleMediaDir, relPath);
+        writeSampleJpeg(absPath, 160, 120, [75, 155, 195], 120 + i);
+        insertItem({
+          mediaId: id,
+          relPath,
+          filename,
+          ext: '.jpg',
+          mime: 'image/jpeg',
+          mediaType: 'photo',
+          sizeBytes: fs.statSync(absPath).size,
+          width: 160,
+          height: 120,
+          captureTsUtc: Date.UTC(2026, 4, 22 + i, 15, 0, 0),
+          tzOffsetSec: -10800,
+          lat: SOUTH_AMERICA.lat + i * 0.0005,
+          lon: SOUTH_AMERICA.lon + i * 0.0005,
+          geoSource: 'exif',
+          geoConfidence: 1.0,
+          country: SOUTH_AMERICA.country,
+          region: SOUTH_AMERICA.region,
+          city: SOUTH_AMERICA.city,
+        });
+        photoIds.push(id);
+        geotaggedIds.push(id);
+        southAmericaIds.push(id);
+      }
     }
 
     // 3. Videos
@@ -959,6 +1097,230 @@ export function seedSyntheticLibrary(
       stackIds.push(stackId);
     }
 
+    // 9b. Classification edge cases (archived+flagged, textile non-doc, doc_type='screenshot', noisy tags)
+    if (cfg.includeClassificationEdgeCases) {
+      {
+        const id = 'synth-edge-arch-doc-001';
+        const filename = 'ARCH_RECEIPT_001.jpg';
+        const relPath = `archive/${filename}`;
+        const absPath = path.join(sampleMediaDir, relPath);
+        writeSampleJpeg(absPath, 140, 180, [225, 220, 205], 1301);
+        insertItem({
+          mediaId: id,
+          relPath,
+          filename,
+          ext: '.jpg',
+          mime: 'image/jpeg',
+          mediaType: 'photo',
+          sizeBytes: fs.statSync(absPath).size,
+          width: 140,
+          height: 180,
+          captureTsUtc: Date.UTC(2026, 2, 10, 10, 0, 0),
+          isArchived: true,
+          isDocument: true,
+        });
+        archivedIds.push(id);
+        archivedDocId = id;
+        edgeAiTargets.push({
+          mediaId: id,
+          ocrText: 'ARCHIVED RECEIPT $19.99',
+          labels: ['receipt', 'document'],
+          caption: 'Archived paper receipt',
+          docType: 'receipt',
+          seed: 101,
+        });
+      }
+
+      {
+        const id = 'synth-edge-arch-shot-001';
+        const filename = 'ARCH_SHOT_001.png';
+        const relPath = `archive/${filename}`;
+        const absPath = path.join(sampleMediaDir, relPath);
+        writeSamplePng(absPath, 180, 120, [85, 95, 175], 1302);
+        insertItem({
+          mediaId: id,
+          relPath,
+          filename,
+          ext: '.png',
+          mime: 'image/png',
+          mediaType: 'photo',
+          sizeBytes: fs.statSync(absPath).size,
+          width: 180,
+          height: 120,
+          captureTsUtc: Date.UTC(2026, 2, 11, 10, 0, 0),
+          isArchived: true,
+          isScreenshot: true,
+          cameraMake: null,
+          cameraModel: null,
+        });
+        archivedIds.push(id);
+        archivedScreenshotId = id;
+        edgeAiTargets.push({
+          mediaId: id,
+          ocrText: 'Archived App Screenshot',
+          labels: ['screenshot', 'ui'],
+          caption: 'Archived application screenshot',
+          docType: 'screenshot',
+          seed: 102,
+        });
+      }
+
+      if (!cfg.includeZeroFavorites) {
+        const id = 'synth-edge-arch-fav-001';
+        const filename = 'ARCH_FAV_001.jpg';
+        const relPath = `archive/${filename}`;
+        const absPath = path.join(sampleMediaDir, relPath);
+        writeSampleJpeg(absPath, 160, 120, [175, 115, 95], 1303);
+        insertItem({
+          mediaId: id,
+          relPath,
+          filename,
+          ext: '.jpg',
+          mime: 'image/jpeg',
+          mediaType: 'photo',
+          sizeBytes: fs.statSync(absPath).size,
+          width: 160,
+          height: 120,
+          captureTsUtc: Date.UTC(2026, 2, 12, 10, 0, 0),
+          isArchived: true,
+          isFavorite: true,
+        });
+        archivedIds.push(id);
+        archivedFavoriteId = id;
+      }
+
+      {
+        const id = 'synth-edge-textile-001';
+        const filename = 'OUTDOOR_TEXTILE_001.jpg';
+        const relPath = `photos/${filename}`;
+        const absPath = path.join(sampleMediaDir, relPath);
+        writeSampleJpeg(absPath, 160, 120, [195, 130, 80], 1304);
+        insertItem({
+          mediaId: id,
+          relPath,
+          filename,
+          ext: '.jpg',
+          mime: 'image/jpeg',
+          mediaType: 'photo',
+          sizeBytes: fs.statSync(absPath).size,
+          width: 160,
+          height: 120,
+          captureTsUtc: Date.UTC(2026, 5, 1, 13, 0, 0),
+          isDocument: false,
+          isScreenshot: false,
+        });
+        photoIds.push(id);
+        textileNonDocId = id;
+        edgeAiTargets.push({
+          mediaId: id,
+          ocrText: null,
+          labels: ['textile', 'people', 'outdoor'],
+          caption: 'People wearing colorful textile outdoors',
+          docType: null,
+          seed: 103,
+        });
+      }
+
+      {
+        const id = 'synth-edge-doctypeshot-001';
+        const filename = 'capture_ui_001.png';
+        const relPath = `edge/${filename}`;
+        const absPath = path.join(sampleMediaDir, relPath);
+        writeSamplePng(absPath, 180, 120, [75, 115, 165], 1305);
+        insertItem({
+          mediaId: id,
+          relPath,
+          filename,
+          ext: '.png',
+          mime: 'image/png',
+          mediaType: 'photo',
+          sizeBytes: fs.statSync(absPath).size,
+          width: 180,
+          height: 120,
+          captureTsUtc: Date.UTC(2026, 5, 2, 13, 0, 0),
+          isScreenshot: false,
+          isDocument: false,
+          cameraMake: null,
+          cameraModel: null,
+        });
+        docTypeScreenshotId = id;
+        edgeAiTargets.push({
+          mediaId: id,
+          ocrText: 'Window Panel Controls',
+          labels: ['screenshot', 'ui'],
+          caption: 'UI panel capture',
+          docType: 'screenshot',
+          seed: 104,
+        });
+      }
+
+      for (let i = 0; i < 3; i++) {
+        const id = `synth-edge-noisy-${String(i + 1).padStart(3, '0')}`;
+        const filename = `NOISY_TAG_${String(i + 1).padStart(3, '0')}.jpg`;
+        const relPath = `edge/${filename}`;
+        const absPath = path.join(sampleMediaDir, relPath);
+        writeSampleJpeg(absPath, 160, 120, [130, 110, 95], 1310 + i);
+        insertItem({
+          mediaId: id,
+          relPath,
+          filename,
+          ext: '.jpg',
+          mime: 'image/jpeg',
+          mediaType: 'photo',
+          sizeBytes: fs.statSync(absPath).size,
+          width: 160,
+          height: 120,
+          captureTsUtc: Date.UTC(2026, 5, 3 + i, 13, 0, 0),
+          isDocument: false,
+          isScreenshot: false,
+        });
+        photoIds.push(id);
+        noisyTagIds.push(id);
+        edgeAiTargets.push({
+          mediaId: id,
+          ocrText: null,
+          labels: ['material', 'wood processed', 'structure'],
+          caption: 'Architectural wood detail',
+          docType: null,
+          seed: 105 + i,
+        });
+      }
+    }
+
+    // 9c. Optional >40 shared-tag items (for Suggested Smart Album >40 cap verification)
+    if (cfg.sharedTagCount > 0) {
+      sharedTagName = 'heritage';
+      for (let i = 0; i < cfg.sharedTagCount; i++) {
+        const id = `synth-edge-shared-${String(i + 1).padStart(3, '0')}`;
+        const filename = `SHARED_TAG_${String(i + 1).padStart(3, '0')}.jpg`;
+        const relPath = `edge/${filename}`;
+        const absPath = path.join(sampleMediaDir, relPath);
+        writeSampleJpeg(absPath, 120, 90, palette[i % palette.length], 1700 + (i % 5));
+        insertItem({
+          mediaId: id,
+          relPath,
+          filename,
+          ext: '.jpg',
+          mime: 'image/jpeg',
+          mediaType: 'photo',
+          sizeBytes: fs.statSync(absPath).size,
+          width: 120,
+          height: 90,
+          captureTsUtc: Date.UTC(2026, 4, 1 + (i % 28), 9, 0, 0),
+        });
+        photoIds.push(id);
+        sharedTagMediaIds.push(id);
+        edgeAiTargets.push({
+          mediaId: id,
+          ocrText: null,
+          labels: [sharedTagName],
+          caption: 'Heritage site photograph',
+          docType: null,
+          seed: 200 + (i % 10),
+        });
+      }
+    }
+
     // 10. Months spread (>=150 months for DateScrubber testing)
     const existingMonths = new Set<string>();
     const existingMonthRows = libraryDb
@@ -1066,6 +1428,33 @@ export function seedSyntheticLibrary(
       if (!isVideo && !offlinePhotoId) offlinePhotoId = id;
     }
 
+    if (cfg.includeGridOnlyOfflineItem) {
+      const id = 'synth-offline-gridonly-01';
+      const filename = 'OFFLINE_GRIDONLY_01.jpg';
+      const jpgThumb = generateJpegBuffer(160, 120, [145, 95, 175], 1250);
+      writeCachedGridThumbOnly(appSupportDir, id, jpgThumb);
+
+      insertItem({
+        mediaId: id,
+        volumeId: volOfflineId,
+        rootId: rootOfflineId,
+        relPath: filename,
+        filename,
+        ext: '.jpg',
+        mime: 'image/jpeg',
+        mediaType: 'photo',
+        sizeBytes: 140_000,
+        width: 160,
+        height: 120,
+        captureTsUtc: Date.UTC(2026, 4, 19, 11, 0, 0),
+        dateSource: 'exif_dto',
+        presenceState: 'drive_offline',
+      });
+
+      offlineMediaIds.push(id);
+      gridOnlyOfflineId = id;
+    }
+
     // 13. Albums (populated + empty)
     for (let i = 0; i < cfg.albums; i++) {
       const albumId = `synth-album-${String(i + 1).padStart(2, '0')}`;
@@ -1168,6 +1557,87 @@ export function seedSyntheticLibrary(
       faceIds.push(faceId);
     });
 
+    // 14b. People audit edges (faces on a trashed item and a hidden-companion item)
+    const targetClusterId = clusterIds.find((id) => id !== blockedClusterId) ?? null;
+    if (cfg.includePeopleAuditEdges && targetClusterId) {
+      const targetCentroid = makeNormalizedEmbedding(1);
+      const insertEdgeFaceStmt = libraryDb.prepare(
+        `INSERT INTO faces (face_id, media_id, cluster_id, bbox_norm_json, quality_score, embedding_blob, is_manual_override, created_at)
+         VALUES (?, ?, ?, ?, 0.85, ?, 0, ?)`
+      );
+
+      {
+        const mId = 'synth-edge-trashed-face-001';
+        const filename = 'TRASHED_FACE_001.jpg';
+        const relPath = `trash/${filename}`;
+        const absPath = path.join(sampleMediaDir, relPath);
+        writeSampleJpeg(absPath, 160, 120, [150, 80, 80], 1401);
+        insertItem({
+          mediaId: mId,
+          relPath,
+          filename,
+          ext: '.jpg',
+          mime: 'image/jpeg',
+          mediaType: 'photo',
+          sizeBytes: fs.statSync(absPath).size,
+          width: 160,
+          height: 120,
+          captureTsUtc: Date.UTC(2026, 1, 15, 12, 0, 0),
+          isTrashed: true,
+        });
+        trashedIds.push(mId);
+        trashedFacePhotoId = mId;
+
+        const faceId = 'synth-face-edge-trashed';
+        const faceJpg = generateJpegBuffer(96, 96, palette[0], 1601);
+        writeCachedFaceCrop(appSupportDir, faceId, faceJpg);
+        insertEdgeFaceStmt.run(
+          faceId,
+          mId,
+          targetClusterId,
+          JSON.stringify({ x: 0.25, y: 0.2, w: 0.3, h: 0.4 }),
+          toFloat32Blob(targetCentroid),
+          now
+        );
+        faceIds.push(faceId);
+      }
+
+      {
+        const mId = 'synth-edge-hidden-face-001';
+        const filename = 'HIDDEN_FACE_001.jpg';
+        const relPath = `live/${filename}`;
+        const absPath = path.join(sampleMediaDir, relPath);
+        writeSampleJpeg(absPath, 160, 120, [95, 135, 175], 1402);
+        insertItem({
+          mediaId: mId,
+          relPath,
+          filename,
+          ext: '.jpg',
+          mime: 'image/jpeg',
+          mediaType: 'photo',
+          sizeBytes: fs.statSync(absPath).size,
+          width: 160,
+          height: 120,
+          captureTsUtc: Date.UTC(2026, 1, 16, 12, 0, 0),
+          isHiddenCompanion: true,
+        });
+        hiddenCompanionFacePhotoId = mId;
+
+        const faceId = 'synth-face-edge-hidden';
+        const faceJpg = generateJpegBuffer(96, 96, palette[1], 1602);
+        writeCachedFaceCrop(appSupportDir, faceId, faceJpg);
+        insertEdgeFaceStmt.run(
+          faceId,
+          mId,
+          targetClusterId,
+          JSON.stringify({ x: 0.25, y: 0.2, w: 0.3, h: 0.4 }),
+          toFloat32Blob(targetCentroid),
+          now
+        );
+        faceIds.push(faceId);
+      }
+    }
+
     // 15. AI Annotations + vec_media embeddings (includes receipt, screenshot, shared labels >= 2 for Explore Smart Albums)
     const aiTargets: Array<{
       mediaId: string;
@@ -1200,7 +1670,9 @@ export function seedSyntheticLibrary(
     }
     for (let i = 0; i < Math.max(0, cfg.aiAnnotated - aiTargets.length); i++) {
       const mId = photoIds[i];
-      if (!mId || aiTargets.some((t) => t.mediaId === mId)) continue;
+      if (!mId || aiTargets.some((t) => t.mediaId === mId) || edgeAiTargets.some((t) => t.mediaId === mId)) {
+        continue;
+      }
       aiTargets.push({
         mediaId: mId,
         ocrText: i === 0 ? 'Jodhpur Blue City Heritage Sign' : 'Sunset Promenade Walk',
@@ -1212,7 +1684,7 @@ export function seedSyntheticLibrary(
     }
 
     const rowIdLookupStmt = libraryDb.prepare('SELECT rowid FROM media_items WHERE media_id = ?');
-    for (const target of aiTargets) {
+    for (const target of [...aiTargets, ...edgeAiTargets]) {
       libraryDb
         .prepare(
           `INSERT INTO ai_annotations (media_id, provider_tier, ocr_text, labels_json, caption, doc_type, quality_score, updated_at)
@@ -1282,6 +1754,20 @@ export function seedSyntheticLibrary(
       aiMediaIds,
       undatedId,
       recentlyAddedId,
+      exifPhotoId,
+      southAmericaIds,
+      archivedDocId,
+      archivedScreenshotId,
+      archivedFavoriteId,
+      textileNonDocId,
+      docTypeScreenshotId,
+      noisyTagIds,
+      noisyTagCount: noisyTagIds.length,
+      sharedTagName,
+      sharedTagMediaIds,
+      gridOnlyOfflineId,
+      trashedFacePhotoId,
+      hiddenCompanionFacePhotoId,
       counts: {
         totalMediaItems: mediaIds.length,
         visibleLibraryItems: visibleCount,

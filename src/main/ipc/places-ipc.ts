@@ -16,13 +16,27 @@ import { OfflineGazetteer, populatePlaceMetadata } from '../geo/gazetteer';
 import { estimateMissingLocations } from '../geo/estimated-location';
 import { searchLocations } from '../geo/location-service';
 
-function clusterGroupExpr(zoom: number): string {
-  if (zoom < 4) return 'CAST(m.s2_l4 AS TEXT)';
-  if (zoom < 8) return 'CAST(m.s2_l8 AS TEXT)';
-  if (zoom < 12) return 'CAST(m.s2_l12 AS TEXT)';
-  if (zoom < 15.5) return 'CAST(m.s2_l15 AS TEXT)';
-  if (zoom < 17.5) return "printf('%.4f:%.4f', m.gps_lat, m.gps_lon)";
-  return "printf('%.5f:%.5f', m.gps_lat, m.gps_lon)";
+interface ClusterSqlParts {
+  cellSelectExpr: string;
+  groupExpr: string;
+  s2NotNullPredicate: string;
+}
+
+function clusterSqlParts(zoom: number): ClusterSqlParts {
+  if (zoom < 4) {
+    return { cellSelectExpr: 'CAST(m.s2_l4 AS TEXT)', groupExpr: 'm.s2_l4', s2NotNullPredicate: 'm.s2_l4 IS NOT NULL' };
+  }
+  if (zoom < 8) {
+    return { cellSelectExpr: 'CAST(m.s2_l8 AS TEXT)', groupExpr: 'm.s2_l8', s2NotNullPredicate: 'm.s2_l8 IS NOT NULL' };
+  }
+  if (zoom < 12) {
+    return { cellSelectExpr: 'CAST(m.s2_l12 AS TEXT)', groupExpr: 'm.s2_l12', s2NotNullPredicate: 'm.s2_l12 IS NOT NULL' };
+  }
+  if (zoom < 15.5) {
+    return { cellSelectExpr: 'CAST(m.s2_l15 AS TEXT)', groupExpr: 'm.s2_l15', s2NotNullPredicate: 'm.s2_l15 IS NOT NULL' };
+  }
+  const pointExpr = zoom < 17.5 ? "printf('%.4f:%.4f', m.gps_lat, m.gps_lon)" : "printf('%.5f:%.5f', m.gps_lat, m.gps_lon)";
+  return { cellSelectExpr: pointExpr, groupExpr: pointExpr, s2NotNullPredicate: 'm.s2_l4 IS NOT NULL' };
 }
 
 function geoFilterClause(includeEstimated: boolean): string {
@@ -38,7 +52,7 @@ export function getPlaceClusters(
   zoom: number,
   includeEstimated: boolean
 ): PlaceCluster[] {
-  const groupExpr = clusterGroupExpr(zoom);
+  const { cellSelectExpr, groupExpr, s2NotNullPredicate } = clusterSqlParts(zoom);
   const geoWhere = geoFilterClause(includeEstimated);
   const isGlobalSpan = bounds.maxLat - bounds.minLat >= 150 && bounds.maxLon - bounds.minLon >= 300;
 
@@ -46,7 +60,7 @@ export function getPlaceClusters(
     isGlobalSpan
       ? db
           .prepare(
-            `SELECT ${groupExpr} AS cell_id,
+            `SELECT ${cellSelectExpr} AS cell_id,
                     COUNT(*) AS cnt,
                     MIN(m.media_id) AS cover_media_id,
                     AVG(m.gps_lat) AS avg_lat,
@@ -54,13 +68,13 @@ export function getPlaceClusters(
                     MAX(CASE WHEN m.geo_source LIKE 'estimated_%' THEN 1 ELSE 0 END) AS has_estimated
              FROM media_items m
              WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0
-               AND m.s2_l4 IS NOT NULL AND m.gps_lat IS NOT NULL AND m.gps_lon IS NOT NULL AND ${geoWhere}
+               AND ${s2NotNullPredicate} AND m.gps_lat IS NOT NULL AND m.gps_lon IS NOT NULL AND ${geoWhere}
              GROUP BY ${groupExpr}`
           )
           .all()
       : db
           .prepare(
-            `SELECT ${groupExpr} AS cell_id,
+            `SELECT ${cellSelectExpr} AS cell_id,
                     COUNT(*) AS cnt,
                     MIN(m.media_id) AS cover_media_id,
                     AVG(m.gps_lat) AS avg_lat,
@@ -70,7 +84,7 @@ export function getPlaceClusters(
              CROSS JOIN media_items m ON m.rowid = r.rowid_ref
              WHERE r.min_lat >= ? AND r.max_lat <= ? AND r.min_lon >= ? AND r.max_lon <= ?
                AND m.is_trashed = 0 AND m.is_hidden_companion = 0
-               AND m.s2_l4 IS NOT NULL AND m.gps_lat IS NOT NULL AND m.gps_lon IS NOT NULL AND ${geoWhere}
+               AND ${s2NotNullPredicate} AND m.gps_lat IS NOT NULL AND m.gps_lon IS NOT NULL AND ${geoWhere}
              GROUP BY ${groupExpr}`
           )
           .all(bounds.minLat, bounds.maxLat, bounds.minLon, bounds.maxLon)
@@ -102,12 +116,18 @@ export function getViewportPlacesItems(
   limit = 200,
   offset = 0
 ): PlacesTimelineItem[] {
+  const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(100_000, Math.floor(limit))) : 200;
+  const safeOffset = Number.isFinite(offset) ? Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.floor(offset))) : 0;
   const geoWhere = geoFilterClause(includeEstimated);
   const rows = db
     .prepare(
       `SELECT m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.aspect_ratio, m.media_type,
               m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms,
-              m.gps_lat, m.gps_lon, m.geo_source
+              m.gps_lat, m.gps_lon, m.geo_source,
+              CASE WHEN m.stack_id IS NOT NULL
+                THEN (SELECT COUNT(*) FROM media_items s WHERE s.stack_id = m.stack_id AND s.is_trashed = 0)
+                ELSE 1
+              END AS stack_count
        FROM media_rtree r
        JOIN media_items m ON m.rowid = r.rowid_ref
        WHERE r.min_lat >= ? AND r.max_lat <= ? AND r.min_lon >= ? AND r.max_lon <= ?
@@ -115,7 +135,7 @@ export function getViewportPlacesItems(
        ORDER BY m.capture_ts_utc IS NULL ASC, m.capture_ts_utc DESC
        LIMIT ? OFFSET ?`
     )
-    .all(bounds.minLat, bounds.maxLat, bounds.minLon, bounds.maxLon, limit, offset) as Array<Record<string, unknown>>;
+    .all(bounds.minLat, bounds.maxLat, bounds.minLon, bounds.maxLon, safeLimit, safeOffset) as Array<Record<string, unknown>>;
 
   return rows.map((r) => ({
     id: String(r.media_id),
@@ -124,7 +144,7 @@ export function getViewportPlacesItems(
     ar: Number(r.aspect_ratio) > 0 ? Number(r.aspect_ratio) : 1,
     mediaType: r.media_type as MediaType,
     stackId: typeof r.stack_id === 'string' ? r.stack_id : null,
-    stackCount: 1,
+    stackCount: typeof r.stack_count === 'number' && r.stack_count > 0 ? r.stack_count : 1,
     liveCompanionId: typeof r.live_companion_id === 'string' ? r.live_companion_id : null,
     isFav: Boolean(r.is_favorite),
     isOffline: String(r.presence_state) !== 'online',
@@ -167,6 +187,54 @@ export function getPlacesDirectory(
     lat: r.avg_lat,
     lon: r.avg_lon,
     coverThumbUrl: mediaServer.getMediaUrl(r.cover_media_id, 'grid'),
+  }));
+}
+
+export function getCityItems(
+  db: Database.Database,
+  mediaServer: Pick<LocalMediaServer, 'getMediaUrl'>,
+  country: string,
+  city: string,
+  includeEstimated: boolean,
+  region?: string
+): PlacesTimelineItem[] {
+  const geoWhere = geoFilterClause(includeEstimated);
+  const regionSql = region !== undefined ? " AND COALESCE(m.place_region, '') = ?" : '';
+  const params: Array<string> = region !== undefined ? [country, city, region] : [country, city];
+
+  const rows = db
+    .prepare(
+      `SELECT m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.aspect_ratio, m.media_type,
+              m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms,
+              m.gps_lat, m.gps_lon, m.geo_source,
+              CASE WHEN m.stack_id IS NOT NULL
+                THEN (SELECT COUNT(*) FROM media_items s WHERE s.stack_id = m.stack_id AND s.is_trashed = 0)
+                ELSE 1
+              END AS stack_count
+       FROM media_items m
+       WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0
+         AND m.gps_lat IS NOT NULL AND m.gps_lon IS NOT NULL AND ${geoWhere}
+         AND COALESCE(m.place_country, 'Unknown') = ? AND COALESCE(m.place_city, 'Unknown City') = ?${regionSql}
+       ORDER BY m.capture_ts_utc IS NULL ASC, m.capture_ts_utc DESC`
+    )
+    .all(...params) as Array<Record<string, unknown>>;
+
+  return rows.map((r) => ({
+    id: String(r.media_id),
+    ts: typeof r.capture_ts_utc === 'number' ? r.capture_ts_utc : null,
+    tzOffsetSec: typeof r.tz_offset_sec === 'number' ? r.tz_offset_sec : null,
+    ar: Number(r.aspect_ratio) > 0 ? Number(r.aspect_ratio) : 1,
+    mediaType: r.media_type as MediaType,
+    stackId: typeof r.stack_id === 'string' ? r.stack_id : null,
+    stackCount: typeof r.stack_count === 'number' && r.stack_count > 0 ? r.stack_count : 1,
+    liveCompanionId: typeof r.live_companion_id === 'string' ? r.live_companion_id : null,
+    isFav: Boolean(r.is_favorite),
+    isOffline: String(r.presence_state) !== 'online',
+    durationMs: typeof r.duration_ms === 'number' ? r.duration_ms : null,
+    thumbUrl: mediaServer.getMediaUrl(String(r.media_id), 'grid'),
+    lat: typeof r.gps_lat === 'number' ? r.gps_lat : null,
+    lon: typeof r.gps_lon === 'number' ? r.gps_lon : null,
+    geoSource: typeof r.geo_source === 'string' ? r.geo_source : null,
   }));
 }
 
@@ -226,38 +294,11 @@ export function registerPlacesIpc(
     getPlacesDirectory(db, mediaServer, includeEstimated)
   );
 
-  ipcMain.handle('places:get-city-items', (_ev, country: string, city: string, includeEstimated: boolean) => {
-    const geoWhere = geoFilterClause(includeEstimated);
-    const rows = db
-      .prepare(
-        `SELECT m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.aspect_ratio, m.media_type,
-                m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms,
-                m.gps_lat, m.gps_lon, m.geo_source
-         FROM media_items m
-         WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND ${geoWhere}
-           AND COALESCE(m.place_country, 'Unknown') = ? AND COALESCE(m.place_city, 'Unknown City') = ?
-         ORDER BY m.capture_ts_utc IS NULL ASC, m.capture_ts_utc DESC`
-      )
-      .all(country, city) as Array<Record<string, unknown>>;
-
-    return rows.map((r) => ({
-      id: String(r.media_id),
-      ts: typeof r.capture_ts_utc === 'number' ? r.capture_ts_utc : null,
-      tzOffsetSec: typeof r.tz_offset_sec === 'number' ? r.tz_offset_sec : null,
-      ar: Number(r.aspect_ratio) > 0 ? Number(r.aspect_ratio) : 1,
-      mediaType: r.media_type as MediaType,
-      stackId: typeof r.stack_id === 'string' ? r.stack_id : null,
-      stackCount: 1,
-      liveCompanionId: typeof r.live_companion_id === 'string' ? r.live_companion_id : null,
-      isFav: Boolean(r.is_favorite),
-      isOffline: String(r.presence_state) !== 'online',
-      durationMs: typeof r.duration_ms === 'number' ? r.duration_ms : null,
-      thumbUrl: mediaServer.getMediaUrl(String(r.media_id), 'grid'),
-      lat: typeof r.gps_lat === 'number' ? r.gps_lat : null,
-      lon: typeof r.gps_lon === 'number' ? r.gps_lon : null,
-      geoSource: typeof r.geo_source === 'string' ? r.geo_source : null,
-    }));
-  });
+  ipcMain.handle(
+    'places:get-city-items',
+    (_ev, country: string, city: string, includeEstimated: boolean, region?: string) =>
+      getCityItems(db, mediaServer, country, city, includeEstimated, region)
+  );
 
   ipcMain.handle('places:run-estimated', () => {
     const g = getGazetteer();

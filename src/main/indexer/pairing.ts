@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { MediaType } from '../../shared/platform-bridge';
+import { syncAffectedPersonClusterCounts } from '../ipc/timeline-ipc';
 
 interface PairingCandidate {
   media_id: string;
@@ -82,9 +83,21 @@ export function runPairingPass(db: Database.Database, rootId?: string): PairingS
   const now = Date.now();
 
   const tx = db.transaction(() => {
-    // Clear previous pairing links for target scope cleanly before recomputing
+    const pairingScopeWhere =
+      "(stack_id IS NULL OR stack_id IN (SELECT stack_id FROM media_stacks WHERE stack_type IN ('edited_pair', 'raw_pair')))";
+    const previouslyHiddenRows = (
+      rootId
+        ? db
+            .prepare(`SELECT media_id FROM media_items WHERE root_id = ? AND is_hidden_companion = 1 AND ${pairingScopeWhere}`)
+            .all(rootId)
+        : db.prepare(`SELECT media_id FROM media_items WHERE is_hidden_companion = 1 AND ${pairingScopeWhere}`).all()
+    ) as Array<{ media_id: string }>;
+    const affectedHiddenIds = new Set<string>(previouslyHiddenRows.map((r) => r.media_id));
+
+    // Clear previous pairing links for target scope cleanly before recomputing (preserving non-pairing stacks)
     if (rootId) {
-      db.prepare('UPDATE media_items SET live_companion_id = NULL, is_hidden_companion = 0 WHERE root_id = ?').run(rootId);
+      db.prepare(`UPDATE media_items SET is_hidden_companion = 0 WHERE root_id = ? AND ${pairingScopeWhere}`).run(rootId);
+      db.prepare('UPDATE media_items SET live_companion_id = NULL WHERE root_id = ?').run(rootId);
       const oldStacks = db
         .prepare(
           `SELECT DISTINCT s.stack_id FROM media_stacks s
@@ -99,7 +112,8 @@ export function runPairingPass(db: Database.Database, rootId?: string): PairingS
         delStack.run(s.stack_id);
       }
     } else {
-      db.prepare('UPDATE media_items SET live_companion_id = NULL, is_hidden_companion = 0').run();
+      db.prepare(`UPDATE media_items SET is_hidden_companion = 0 WHERE ${pairingScopeWhere}`).run();
+      db.prepare('UPDATE media_items SET live_companion_id = NULL').run();
       const oldStacks = db
         .prepare("SELECT stack_id FROM media_stacks WHERE stack_type IN ('edited_pair', 'raw_pair')")
         .all() as Array<{ stack_id: string }>;
@@ -157,6 +171,7 @@ export function runPairingPass(db: Database.Database, rootId?: string): PairingS
             setLiveStmt.run(matchClip.media_id, still.media_id);
             setHiddenStmt.run(matchClip.media_id);
             hiddenIds.add(matchClip.media_id);
+            affectedHiddenIds.add(matchClip.media_id);
             livePhotoPairs++;
           }
         }
@@ -195,6 +210,7 @@ export function runPairingPass(db: Database.Database, rootId?: string): PairingS
             assignStackStmt.run(stackId, orig.media_id);
             setHiddenStmt.run(orig.media_id);
             hiddenIds.add(orig.media_id);
+            affectedHiddenIds.add(orig.media_id);
             stackedIds.set(edited.media_id, stackId);
             stackedIds.set(orig.media_id, stackId);
             editedPairs++;
@@ -221,10 +237,15 @@ export function runPairingPass(db: Database.Database, rootId?: string): PairingS
           assignStackStmt.run(stackId, raw.media_id);
           setHiddenStmt.run(raw.media_id);
           hiddenIds.add(raw.media_id);
+          affectedHiddenIds.add(raw.media_id);
           stackedIds.set(raw.media_id, stackId);
           rawPairs++;
         }
       }
+    }
+
+    if (affectedHiddenIds.size > 0) {
+      syncAffectedPersonClusterCounts(db, Array.from(affectedHiddenIds));
     }
   });
 

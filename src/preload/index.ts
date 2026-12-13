@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type {
   AlbumSortMode,
   DesktopApi,
+  ExploreCategoryKey,
   FaceScanStatus,
   MapBounds,
   OfflineCacheStats,
@@ -25,6 +26,9 @@ const api: DesktopApi = {
   setMediaLocation: (mediaId: string, input: SetMediaLocationInput) =>
     ipcRenderer.invoke('media:set-location', mediaId, input),
   clearMediaLocation: (mediaId: string) => ipcRenderer.invoke('media:clear-location', mediaId),
+  copyMediaImage: (mediaId: string) => ipcRenderer.invoke('media:copy-image', mediaId),
+  downloadMediaItem: (mediaId: string) => ipcRenderer.invoke('media:download-item', mediaId),
+  revealInFinder: (mediaId: string) => ipcRenderer.invoke('media:reveal-in-finder', mediaId),
   setFavorite: (mediaIds: string[], value: boolean) => ipcRenderer.invoke('timeline:set-favorite', mediaIds, value),
   setArchived: (mediaIds: string[], value: boolean) => ipcRenderer.invoke('timeline:set-archived', mediaIds, value),
   setTrashed: (mediaIds: string[], value: boolean) => ipcRenderer.invoke('timeline:set-trashed', mediaIds, value),
@@ -54,8 +58,8 @@ const api: DesktopApi = {
   getViewportPlacesItems: (bounds: MapBounds, includeEstimated: boolean, limit = 200, offset = 0) =>
     ipcRenderer.invoke('places:get-viewport-items', bounds, includeEstimated, limit, offset),
   getPlacesDirectory: (includeEstimated: boolean) => ipcRenderer.invoke('places:get-directory', includeEstimated),
-  getCityItems: (country: string, city: string, includeEstimated: boolean) =>
-    ipcRenderer.invoke('places:get-city-items', country, city, includeEstimated),
+  getCityItems: (country: string, city: string, includeEstimated: boolean, region?: string) =>
+    ipcRenderer.invoke('places:get-city-items', country, city, includeEstimated, region),
   runEstimatedLocations: () => ipcRenderer.invoke('places:run-estimated'),
   listPersonClusters: (showPets = false, includeHidden = false) =>
     ipcRenderer.invoke('people:list-clusters', showPets, includeHidden),
@@ -103,6 +107,8 @@ const api: DesktopApi = {
   runTierCEnrichment: (provider: TierCProviderId, confirmed: boolean, limit = 30, model?: string) =>
     ipcRenderer.invoke('ai:run-tier-c', provider, confirmed, limit, model),
   getExploreSummary: () => ipcRenderer.invoke('ai:get-explore-summary'),
+  getExploreCategoryItems: (categoryKey: ExploreCategoryKey, limit?: number, offset?: number) =>
+    ipcRenderer.invoke('ai:get-category-items', categoryKey, limit, offset),
   askPhotos: (question: string, preferredProvider = 'auto') =>
     ipcRenderer.invoke('ai:ask-photos', question, preferredProvider),
   runDedupeScan: () => ipcRenderer.invoke('dupes:run-scan'),

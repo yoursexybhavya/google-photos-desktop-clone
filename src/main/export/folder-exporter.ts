@@ -37,6 +37,115 @@ function uniqueDestPath(destDir: string, filename: string, usedNames: Set<string
   return path.join(destDir, candidate);
 }
 
+function resolveRealPath(targetPath: string): string {
+  return typeof fs.realpathSync.native === 'function'
+    ? fs.realpathSync.native(targetPath)
+    : fs.realpathSync(targetPath);
+}
+
+function isSameFilePath(srcPath: string, dstPath: string, srcStat: fs.Stats): boolean {
+  if (path.resolve(srcPath) === path.resolve(dstPath)) {
+    return true;
+  }
+  const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32';
+  const sameNormalizedPath = (a: string, b: string): boolean =>
+    caseInsensitive ? a.toLowerCase() === b.toLowerCase() : a === b;
+
+  let srcReal: string;
+  try {
+    srcReal = resolveRealPath(srcPath);
+  } catch {
+    srcReal = path.resolve(srcPath);
+  }
+  if (fs.existsSync(dstPath)) {
+    try {
+      const dstReal = resolveRealPath(dstPath);
+      if (srcReal === dstReal) return true;
+    } catch {
+      // Ignore realpath failure and check stat/parent below
+    }
+    try {
+      const dstStat = fs.statSync(dstPath);
+      if (srcStat.dev === dstStat.dev && srcStat.ino === dstStat.ino) {
+        return true;
+      }
+    } catch {
+      // Ignore stat failure
+    }
+  } else {
+    const dstDir = path.dirname(dstPath);
+    if (fs.existsSync(dstDir)) {
+      try {
+        const srcParentReal = resolveRealPath(path.dirname(srcPath));
+        const dstParentReal = resolveRealPath(dstDir);
+        const srcCandidate = path.join(srcParentReal, path.basename(srcPath));
+        const dstCandidate = path.join(dstParentReal, path.basename(dstPath));
+        if (sameNormalizedPath(srcCandidate, dstCandidate) || sameNormalizedPath(srcReal, dstCandidate)) {
+          return true;
+        }
+      } catch {
+        // Ignore realpath failure
+      }
+    }
+  }
+  return false;
+}
+
+export async function copySingleMediaFile(
+  srcPath: string,
+  dstPath: string,
+  srcFsType: string,
+  options: { forceCopy?: boolean; overwrite?: boolean } = {}
+): Promise<{ method: 'apfs_clone' | 'copy' }> {
+  if (path.resolve(srcPath) === path.resolve(dstPath)) {
+    throw new Error('Destination path cannot be the same as source file.');
+  }
+  const srcStat = fs.statSync(srcPath);
+  if (isSameFilePath(srcPath, dstPath, srcStat)) {
+    throw new Error('Destination path refers to the same underlying file as the source.');
+  }
+
+  const destDir = path.dirname(dstPath);
+  fs.mkdirSync(destDir, { recursive: true });
+  const destStat = fs.statSync(destDir);
+
+  if (options.overwrite) {
+    let hasDestEntry = false;
+    try {
+      fs.lstatSync(dstPath);
+      hasDestEntry = true;
+    } catch {
+      hasDestEntry = false;
+    }
+    if (hasDestEntry) {
+      fs.unlinkSync(dstPath);
+    }
+  }
+
+  const sameApfsVolume =
+    process.platform === 'darwin' &&
+    !options.forceCopy &&
+    srcFsType.toLowerCase() === 'apfs' &&
+    srcStat.dev === destStat.dev;
+
+  if (sameApfsVolume) {
+    try {
+      await execFileAsync('/bin/cp', ['-c', '-p', srcPath, dstPath]);
+      return { method: 'apfs_clone' };
+    } catch {
+      // Fall through to standard copy if APFS clone not permitted across firmlinks/snapshots
+    }
+  }
+
+  await fs.promises.copyFile(srcPath, dstPath);
+  try {
+    await fs.promises.utimes(dstPath, srcStat.atime, srcStat.mtime);
+  } catch {
+    // Non-fatal metadata preservation fallback
+  }
+  return { method: 'copy' };
+}
+
 /**
  * Optional user-triggered folder exporter reusing claude-photo-sorter's cp -c -p APFS
  * zero-byte clone strategy on matching APFS volumes, falling back cleanly cross-volume.
@@ -53,7 +162,6 @@ export async function exportMediaToFolder(
   }
 
   fs.mkdirSync(destDir, { recursive: true });
-  const destStat = fs.statSync(destDir);
   const placeholders = mediaIds.map(() => '?').join(',');
   const rows = db
     .prepare(
@@ -87,33 +195,13 @@ export async function exportMediaToFolder(
       continue;
     }
 
-    const srcStat = fs.statSync(srcPath);
     const dstPath = uniqueDestPath(destDir, row.filename, usedNames);
-    const sameApfsVolume =
-      process.platform === 'darwin' &&
-      !options.forceCopy &&
-      row.fs_type.toLowerCase() === 'apfs' &&
-      srcStat.dev === destStat.dev;
-
-    if (sameApfsVolume) {
-      try {
-        await execFileAsync('/bin/cp', ['-c', '-p', srcPath, dstPath]);
-        apfsClonedCount++;
-        exportedCount++;
-        exportedPaths.push(dstPath);
-        continue;
-      } catch {
-        // Fall through to standard copy if APFS clone not permitted across firmlinks/snapshots
-      }
+    const copyRes = await copySingleMediaFile(srcPath, dstPath, row.fs_type, { forceCopy: options.forceCopy });
+    if (copyRes.method === 'apfs_clone') {
+      apfsClonedCount++;
+    } else {
+      copiedCount++;
     }
-
-    await fs.promises.copyFile(srcPath, dstPath);
-    try {
-      await fs.promises.utimes(dstPath, srcStat.atime, srcStat.mtime);
-    } catch {
-      // Non-fatal metadata preservation fallback
-    }
-    copiedCount++;
     exportedCount++;
     exportedPaths.push(dstPath);
   }

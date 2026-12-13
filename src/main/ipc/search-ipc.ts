@@ -9,6 +9,12 @@ import type { ThumbCacheManager } from '../cache/thumb-cache';
 import type { LocalMediaServer } from '../media-server';
 import { listDuplicateGroups, runDedupePass } from '../ai/bk-tree-dedupe';
 import { hybridSearch, upsertMediaEmbedding } from '../ai/vector-search';
+import {
+  hasStrongScreenshotEvidence,
+  isDocumentFilename,
+  isDocumentRelativePath,
+} from '../utils/smart-collections';
+import { syncAffectedPersonClusterCounts } from './timeline-ipc';
 
 export async function runTierAIndexing(
   libraryDb: Database.Database,
@@ -25,14 +31,18 @@ export async function runTierAIndexing(
     targetMediaIds && targetMediaIds.length > 0
       ? libraryDb
           .prepare(
-            `SELECT m.rowid, m.media_id, m.relative_path, m.media_type, m.sniffed_mime, v.last_mount_path, v.is_online
+            `SELECT m.rowid, m.media_id, m.filename, m.relative_path, m.extension, m.media_type,
+                    m.width, m.height, m.camera_make, m.camera_model,
+                    m.sniffed_mime, v.last_mount_path, v.is_online
              FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
              WHERE m.media_id IN (${targetMediaIds.map(() => '?').join(',')}) AND m.is_trashed = 0`
           )
           .all(...targetMediaIds)
       : libraryDb
           .prepare(
-            `SELECT m.rowid, m.media_id, m.relative_path, m.media_type, m.sniffed_mime, v.last_mount_path, v.is_online
+            `SELECT m.rowid, m.media_id, m.filename, m.relative_path, m.extension, m.media_type,
+                    m.width, m.height, m.camera_make, m.camera_model,
+                    m.sniffed_mime, v.last_mount_path, v.is_online
              FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
              WHERE m.is_trashed = 0 AND m.media_type IN ('photo', 'raw')
                AND m.media_id NOT IN (SELECT media_id FROM ai_annotations)`
@@ -41,8 +51,14 @@ export async function runTierAIndexing(
   ) as Array<{
     rowid: number;
     media_id: string;
+    filename: string;
     relative_path: string;
+    extension: string;
     media_type: string;
+    width: number;
+    height: number;
+    camera_make: string | null;
+    camera_model: string | null;
     sniffed_mime: string;
     last_mount_path: string | null;
     is_online: number;
@@ -52,16 +68,90 @@ export async function runTierAIndexing(
   let embedded = 0;
   let ocrFound = 0;
 
+  const GENUINE_DOC_LABELS = new Set([
+    'receipt',
+    'invoice',
+    'tax_form',
+    'bank_statement',
+    'document',
+    'printed_page',
+    'handwriting',
+    'newspaper',
+    'form',
+    'boarding_pass',
+    'id_card',
+  ]);
+  const SUPPRESS_DOC_LABELS = new Set([
+    'people',
+    'person',
+    'human',
+    'adult',
+    'child',
+    'baby',
+    'toddler',
+    'teenager',
+    'portrait',
+    'selfie',
+    'crowd',
+    'outdoor',
+    'landscape',
+    'mountain',
+    'beach',
+    'ocean',
+    'sea',
+    'sky',
+    'tree',
+    'forest',
+    'grass',
+    'plant',
+    'flower',
+    'garden',
+    'park',
+    'street',
+    'road',
+    'animal',
+    'dog',
+    'cat',
+    'bird',
+    'pet',
+    'wildlife',
+    'clothing',
+    'apparel',
+    'textile',
+    'fabric',
+    'shirt',
+    'jacket',
+    'dress',
+    'sari',
+    'jeans',
+    'footwear',
+    'shoes',
+    'furniture',
+    'cabinet',
+    'bed',
+    'bedroom',
+    'sofa',
+    'curtain',
+    'pillow',
+    'cake',
+    'birthday_cake',
+    'food',
+    'dessert',
+    'celebration',
+  ]);
+  const DOC_OCR_CUE_RE = /\b(receipt|invoice|subtotal|total|tax|amount|bill|statement|form|newspaper|boarding\s+pass|balance\s+due|qty)\b/i;
+
   const upsertAi = libraryDb.prepare(
     `INSERT INTO ai_annotations (media_id, provider_tier, ocr_text, labels_json, doc_type, updated_at)
      VALUES (?, 'tier_a_vision', ?, ?, ?, ?)
      ON CONFLICT(media_id) DO UPDATE SET
        ocr_text = COALESCE(excluded.ocr_text, ai_annotations.ocr_text),
        labels_json = COALESCE(excluded.labels_json, ai_annotations.labels_json),
-       doc_type = COALESCE(excluded.doc_type, ai_annotations.doc_type),
+       doc_type = excluded.doc_type,
        updated_at = excluded.updated_at`
   );
-  const setDocFlag = libraryDb.prepare('UPDATE media_items SET is_document = 1 WHERE media_id = ?');
+  const setSmartFlags = libraryDb.prepare('UPDATE media_items SET is_screenshot = ?, is_document = ? WHERE media_id = ?');
+  const hasFaceStmt = libraryDb.prepare('SELECT 1 FROM faces WHERE media_id = ? LIMIT 1');
 
   for (const r of rows) {
     let inputPath = thumbCache.getCachedPath(r.media_id, 'preview');
@@ -88,10 +178,44 @@ export async function runTierAIndexing(
     if (ocrClean.length > 0) ocrFound++;
 
     const labelStrings = clsRes.labels.map((l) => l.label);
+    const lowerLabels = labelStrings.map((l) => l.toLowerCase());
+    const hasFaces = Boolean(hasFaceStmt.get(r.media_id));
+    const hasSuppress = lowerLabels.some((l) => SUPPRESS_DOC_LABELS.has(l));
+    const hasGenuineDoc = lowerLabels.some((l) => GENUINE_DOC_LABELS.has(l));
+
+    const hasStrongDocEvidence = isDocumentRelativePath(r.relative_path) || isDocumentFilename(r.filename);
+    const hasBaselineScreen =
+      r.media_type !== 'video' && hasStrongScreenshotEvidence({ ...r, doc_type: null });
+
+    let verifiedDocType: string | null = null;
+    let shouldSetDoc = false;
+    let shouldSetScreen = false;
+
+    if (r.media_type !== 'video' && clsRes.docType === 'screenshot') {
+      verifiedDocType = 'screenshot';
+      shouldSetScreen = true;
+    } else if (r.media_type !== 'video' && (clsRes.isDocument || clsRes.docType === 'receipt' || clsRes.docType === 'document')) {
+      const candidateType = clsRes.docType === 'receipt' ? 'receipt' : 'document';
+      const suppressed =
+        !hasGenuineDoc ||
+        (hasBaselineScreen && candidateType !== 'receipt' && !hasStrongDocEvidence) ||
+        ((hasFaces || hasSuppress) &&
+          (ocrClean.length < 30 || (candidateType !== 'receipt' && !DOC_OCR_CUE_RE.test(ocrClean))));
+      if (!suppressed) {
+        verifiedDocType = candidateType;
+        shouldSetDoc = true;
+      }
+    }
+
+    const hasStrongScreen =
+      r.media_type !== 'video' && hasStrongScreenshotEvidence({ ...r, doc_type: verifiedDocType });
+    const nextScreen = r.media_type !== 'video' && (shouldSetScreen || hasStrongScreen) ? 1 : 0;
+    const nextDoc = r.media_type !== 'video' && (shouldSetDoc || hasStrongDocEvidence) ? 1 : 0;
+
     const now = Date.now();
     libraryDb.transaction(() => {
-      upsertAi.run(r.media_id, ocrClean || null, JSON.stringify(labelStrings), clsRes.docType, now);
-      if (clsRes.isDocument) setDocFlag.run(r.media_id);
+      upsertAi.run(r.media_id, ocrClean || null, JSON.stringify(labelStrings), verifiedDocType, now);
+      setSmartFlags.run(nextScreen, nextDoc, r.media_id);
       rebuildFtsRow(libraryDb, r.media_id);
     })();
 
@@ -128,6 +252,21 @@ export async function runHybridSearch(
   return hybridSearch(libraryDb, vectorsDb, mediaServer, query, textEmbedding, 80);
 }
 
+export function keepDuplicatePick(libraryDb: Database.Database, stackId: string, keeperId: string): void {
+  const tx = libraryDb.transaction(() => {
+    const stackMediaIds = (
+      libraryDb.prepare('SELECT media_id FROM media_items WHERE stack_id = ?').all(stackId) as Array<{ media_id: string }>
+    ).map((r) => r.media_id);
+    libraryDb.prepare('UPDATE media_stacks SET top_pick_media_id = ? WHERE stack_id = ?').run(keeperId, stackId);
+    libraryDb.prepare('UPDATE media_items SET is_hidden_companion = CASE WHEN media_id = ? THEN 0 ELSE 1 END WHERE stack_id = ?').run(
+      keeperId,
+      stackId
+    );
+    syncAffectedPersonClusterCounts(libraryDb, stackMediaIds);
+  });
+  tx();
+}
+
 export function registerSearchAndDedupeIpc(
   libraryDb: Database.Database,
   vectorsDb: Database.Database,
@@ -145,13 +284,6 @@ export function registerSearchAndDedupeIpc(
   ipcMain.handle('dupes:run-scan', () => runDedupePass(libraryDb, bridge, 4));
   ipcMain.handle('dupes:list-groups', () => listDuplicateGroups(libraryDb, mediaServer));
   ipcMain.handle('dupes:keep-pick', (_ev, stackId: string, keeperId: string) => {
-    const tx = libraryDb.transaction(() => {
-      libraryDb.prepare('UPDATE media_stacks SET top_pick_media_id = ? WHERE stack_id = ?').run(keeperId, stackId);
-      libraryDb.prepare('UPDATE media_items SET is_hidden_companion = CASE WHEN media_id = ? THEN 0 ELSE 1 END WHERE stack_id = ?').run(
-        keeperId,
-        stackId
-      );
-    });
-    tx();
+    keepDuplicatePick(libraryDb, stackId, keeperId);
   });
 }

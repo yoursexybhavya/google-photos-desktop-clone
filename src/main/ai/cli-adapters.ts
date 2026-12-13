@@ -190,8 +190,10 @@ export function persistSheetAnnotations(
         qScore,
         now
       );
-      if (item.doc_type === 'receipt' || item.doc_type === 'document' || item.doc_type === 'screenshot') {
-        db.prepare('UPDATE media_items SET is_document = 1 WHERE media_id = ?').run(mediaId);
+      if (item.doc_type === 'screenshot') {
+        db.prepare('UPDATE media_items SET is_screenshot = 1, is_document = 0 WHERE media_id = ?').run(mediaId);
+      } else if (item.doc_type === 'receipt' || item.doc_type === 'document') {
+        db.prepare("UPDATE media_items SET is_document = 1 WHERE media_id = ? AND media_type != 'video'").run(mediaId);
       }
       if (item.suggested_album?.trim()) albums.add(item.suggested_album.trim());
       rebuildFtsRow(db, mediaId);

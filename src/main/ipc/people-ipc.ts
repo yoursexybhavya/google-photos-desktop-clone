@@ -86,10 +86,14 @@ export function getPersonMedia(
   const rows = db
     .prepare(
       `SELECT DISTINCT m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.aspect_ratio, m.media_type,
-                       m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms
+                       m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms,
+                       CASE WHEN m.stack_id IS NOT NULL
+                         THEN (SELECT COUNT(*) FROM media_items s WHERE s.stack_id = m.stack_id AND s.is_trashed = 0)
+                         ELSE 1
+                       END AS stack_count
        FROM faces f
        JOIN media_items m ON m.media_id = f.media_id
-       WHERE f.cluster_id = ? AND m.is_trashed = 0
+       WHERE f.cluster_id = ? AND m.is_trashed = 0 AND m.is_hidden_companion = 0
        ORDER BY m.capture_ts_utc IS NULL ASC, m.capture_ts_utc DESC`
     )
     .all(clusterId) as Array<Record<string, unknown>>;
@@ -101,7 +105,7 @@ export function getPersonMedia(
     ar: Number(r.aspect_ratio) > 0 ? Number(r.aspect_ratio) : 1,
     mediaType: r.media_type as MediaType,
     stackId: typeof r.stack_id === 'string' ? r.stack_id : null,
-    stackCount: 1,
+    stackCount: typeof r.stack_count === 'number' && r.stack_count > 0 ? r.stack_count : 1,
     liveCompanionId: typeof r.live_companion_id === 'string' ? r.live_companion_id : null,
     isFav: Boolean(r.is_favorite),
     isOffline: String(r.presence_state) !== 'online',
@@ -120,7 +124,7 @@ export function getPersonFaces(
       `SELECT f.face_id, f.media_id, f.quality_score, m.filename
        FROM faces f
        JOIN media_items m ON m.media_id = f.media_id
-       WHERE f.cluster_id = ? AND m.is_trashed = 0
+       WHERE f.cluster_id = ? AND m.is_trashed = 0 AND m.is_hidden_companion = 0
        ORDER BY f.quality_score DESC`
     )
     .all(clusterId) as Array<{ face_id: string; media_id: string; quality_score: number; filename: string }>;
@@ -136,11 +140,25 @@ export function getPersonFaces(
 
 function refreshClusterSummaryAndFts(db: Database.Database, clusterId: string, touchedMediaIds: string[]): void {
   const rows = db
-    .prepare('SELECT face_id, quality_score, embedding_blob FROM faces WHERE cluster_id = ? ORDER BY quality_score DESC')
+    .prepare(
+      `SELECT f.face_id, f.quality_score, f.embedding_blob
+       FROM faces f
+       JOIN media_items m ON m.media_id = f.media_id
+       WHERE f.cluster_id = ? AND m.is_trashed = 0 AND m.is_hidden_companion = 0
+       ORDER BY f.quality_score DESC`
+    )
     .all(clusterId) as Array<{ face_id: string; quality_score: number; embedding_blob: Buffer }>;
 
   if (rows.length === 0) {
-    db.prepare('DELETE FROM person_clusters WHERE cluster_id = ?').run(clusterId);
+    const anyFaces = db.prepare('SELECT 1 FROM faces WHERE cluster_id = ? LIMIT 1').get(clusterId);
+    if (!anyFaces) {
+      db.prepare('DELETE FROM person_clusters WHERE cluster_id = ?').run(clusterId);
+    } else {
+      db.prepare('UPDATE person_clusters SET cover_face_id = NULL, face_count = 0, updated_at = ? WHERE cluster_id = ?').run(
+        Date.now(),
+        clusterId
+      );
+    }
   } else {
     const centroid = computeNormalizedCentroid(rows.map((r) => blobToFloat32Array(r.embedding_blob)));
     db.prepare('UPDATE person_clusters SET cover_face_id = ?, centroid_blob = ?, face_count = ?, updated_at = ? WHERE cluster_id = ?').run(
@@ -372,7 +390,7 @@ export async function detectAndClusterMediaIds(
       .prepare(
         `SELECT m.media_id, m.relative_path, m.media_type, m.sniffed_mime, v.last_mount_path, v.is_online
          FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
-         WHERE m.media_id = ? AND m.media_type IN ('photo', 'raw') AND m.is_trashed = 0`
+         WHERE m.media_id = ? AND m.media_type IN ('photo', 'raw') AND m.is_trashed = 0 AND m.is_hidden_companion = 0`
       )
       .get(mediaId) as
       | { media_id: string; relative_path: string; media_type: string; sniffed_mime: string; last_mount_path: string | null; is_online: number }

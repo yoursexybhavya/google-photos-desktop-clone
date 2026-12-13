@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import type { DuplicateGroupRecord, PlatformBridge } from '../../shared/platform-bridge';
+import { syncAffectedPersonClusterCounts } from '../ipc/timeline-ipc';
 import type { LocalMediaServer } from '../media-server';
 
 function popcount32(x: number): number {
@@ -322,6 +323,7 @@ export async function runDedupePass(
       'INSERT INTO media_stacks (stack_id, stack_type, top_pick_media_id, created_at) VALUES (?, ?, ?, ?)'
     );
     const assignStack = db.prepare('UPDATE media_items SET stack_id = ?, is_hidden_companion = ? WHERE media_id = ?');
+    const modifiedMediaIds: string[] = [];
 
     for (const members of components.values()) {
       if (members.length < 2) continue;
@@ -337,10 +339,14 @@ export async function runDedupePass(
       const stackId = crypto.randomUUID();
       insStack.run(stackId, stackType, keeper.media_id, now);
       assignStack.run(stackId, 0, keeper.media_id);
+      modifiedMediaIds.push(keeper.media_id);
       for (let i = 1; i < members.length; i++) {
         assignStack.run(stackId, 1, members[i].media_id);
+        modifiedMediaIds.push(members[i].media_id);
       }
     }
+
+    syncAffectedPersonClusterCounts(db, modifiedMediaIds);
   });
   tx();
 

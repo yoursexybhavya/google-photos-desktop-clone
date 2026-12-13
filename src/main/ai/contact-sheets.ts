@@ -82,7 +82,8 @@ export async function buildContactSheets(
     if (!fs.existsSync(thumbPath)) continue;
 
     const people = (getPeopleStmt.all(r.media_id) as Array<{ name: string }>).map((p) => p.name).join(', ');
-    const dateIso = r.capture_ts_utc ? new Date(r.capture_ts_utc * 1000).toISOString().slice(0, 10) : 'undated';
+    const d = r.capture_ts_utc ? new Date(r.capture_ts_utc) : null;
+    const dateIso = d && !Number.isNaN(d.getTime()) ? d.toISOString().slice(0, 10) : 'undated';
     const placeLabel = [r.place_city, r.place_country].filter(Boolean).join(', ');
     const ocrSnippet = (r.ocr_text ?? '').replace(/\s+/g, ' ').trim().slice(0, 90);
 

@@ -61,16 +61,87 @@ enum VisionAiEngine {
             .prefix(12)
             .map { ["label": $0.identifier, "confidence": Double($0.confidence)] }
 
-        let docKeys = Set(["receipt", "document", "text", "paper", "invoice", "note", "screenshot", "letter", "page"])
+        let receiptKeys: Set<String> = ["receipt", "invoice", "tax_form", "bank_statement"]
+        let screenshotKeys: Set<String> = ["screenshot", "screen_capture"]
+        let documentKeys: Set<String> = ["document", "printed_page", "handwriting", "newspaper", "form", "boarding_pass", "id_card"]
+        let suppressKeys: Set<String> = [
+            "people", "person", "human", "adult", "child", "baby", "toddler", "teenager", "portrait", "selfie", "crowd",
+            "outdoor", "landscape", "mountain", "beach", "ocean", "sea", "sky", "tree", "forest", "grass", "plant",
+            "flower", "garden", "park", "street", "road",
+            "animal", "dog", "cat", "bird", "pet", "wildlife",
+            "clothing", "apparel", "textile", "fabric", "shirt", "jacket", "dress", "sari", "jeans", "footwear", "shoes",
+            "furniture", "cabinet", "bed", "bedroom", "sofa", "curtain", "pillow",
+            "cake", "birthday_cake", "food", "dessert", "celebration"
+        ]
+
+        var hasReceipt = false
+        var screenshotScore: Float = 0
+        var documentScore: Float = 0
+        var printedPageScore: Float = 0
+        var hasSuppress = false
+
+        for obs in req.results ?? [] {
+            let lower = obs.identifier.lowercased()
+            if obs.confidence >= 0.25 {
+                if receiptKeys.contains(lower) {
+                    hasReceipt = true
+                } else if screenshotKeys.contains(lower) {
+                    screenshotScore = max(screenshotScore, obs.confidence)
+                } else if documentKeys.contains(lower) {
+                    documentScore = max(documentScore, obs.confidence)
+                    if lower == "printed_page" || lower == "handwriting" || lower == "form" {
+                        printedPageScore = max(printedPageScore, obs.confidence)
+                    }
+                }
+            }
+            if obs.confidence >= 0.20 && suppressKeys.contains(lower) {
+                hasSuppress = true
+            }
+        }
+
+        let hasScreenshot = screenshotScore >= 0.25
+        let hasDocumentLabel = documentScore >= 0.25
+        let documentBeatsScreenshot = hasDocumentLabel && documentScore > screenshotScore && (
+            printedPageScore >= 0.30 || (documentScore - screenshotScore) >= 0.08 || screenshotScore < 0.35
+        )
+
         var isDocument = false
         var docType: String?
-        for obs in req.results ?? [] where obs.confidence >= 0.25 {
-            let lower = obs.identifier.lowercased()
-            if docKeys.contains(where: { lower.contains($0) }) {
-                isDocument = true
-                if lower.contains("receipt") || lower.contains("invoice") { docType = "receipt" }
-                else if lower.contains("screenshot") { docType = "screenshot" }
-                else if docType == nil { docType = "document" }
+        if hasReceipt {
+            isDocument = true
+            docType = "receipt"
+        } else if hasScreenshot && !documentBeatsScreenshot {
+            isDocument = false
+            docType = "screenshot"
+        } else if hasDocumentLabel {
+            isDocument = true
+            docType = "document"
+        }
+
+        if isDocument {
+            let faceReq = VNDetectFaceRectanglesRequest()
+            let faceHandler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
+            try? faceHandler.perform([faceReq])
+            let hasFaces = !(faceReq.results ?? []).isEmpty
+
+            if hasSuppress || hasFaces {
+                let textReq = VNRecognizeTextRequest()
+                textReq.recognitionLevel = .accurate
+                textReq.usesLanguageCorrection = true
+                let textHandler = VNImageRequestHandler(cgImage: cgImage, orientation: .up, options: [:])
+                try? textHandler.perform([textReq])
+                let ocrText = (textReq.results ?? [])
+                    .compactMap { $0.topCandidates(1).first?.string }
+                    .joined(separator: "\n")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let lowerOcr = ocrText.lowercased()
+                let docCuePattern = #"\b(receipt|invoice|subtotal|total|tax|amount|bill|statement|form|newspaper|boarding\s+pass|balance\s+due|qty)\b"#
+                let hasExplicitOcrCue = lowerOcr.range(of: docCuePattern, options: .regularExpression) != nil
+                let confirmed = ocrText.count >= 30 && (docType == "receipt" || hasExplicitOcrCue)
+                if !confirmed {
+                    isDocument = false
+                    docType = nil
+                }
             }
         }
 

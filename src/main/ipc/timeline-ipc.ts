@@ -1,27 +1,41 @@
-import { BrowserWindow, ipcMain } from 'electron';
+import fs from 'node:fs';
+import path from 'node:path';
+import { BrowserWindow, ClipboardItem, clipboard, dialog, ipcMain, nativeImage, shell } from 'electron';
 import type Database from 'better-sqlite3';
 import {
+  CopyImageResult,
+  DownloadItemResult,
   ExifDetails,
   MediaDetail,
   MediaType,
   PlatformBridge,
+  RevealInFinderResult,
   SetMediaLocationInput,
   StackMemberDetail,
   TimelineBucket,
   TimelineFilter,
   TimelineItemDescriptor,
 } from '../../shared/platform-bridge';
+import { ThumbCacheManager } from '../cache/thumb-cache';
+import { getDefaultAppSupportDir } from '../db/database';
+import { copySingleMediaFile } from '../export/folder-exporter';
 import { LocalMediaServer } from '../media-server';
 import type { OfflineGazetteer } from '../geo/gazetteer';
 import { clearMediaLocation, extractLocationFromPhoto, setMediaLocation } from '../geo/location-service';
 
 export type { TimelineFilter };
 
+// Safe numeric range for SQLite strftime(..., 'unixepoch') after applying tz_offset_sec (years 0001..9999)
+const MIN_VALID_TS_MS = -62135596800000;
+const MAX_VALID_TS_MS = 253402214400000;
+
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-function formatMonthLabel(ym: string): string {
-  if (ym === 'undated') return 'Undated';
-  const [y, m] = ym.split('-');
+function formatMonthLabel(ym: string | null | undefined): string {
+  if (!ym || ym === 'undated') return 'Undated';
+  const parts = ym.split('-');
+  if (parts.length !== 2) return ym;
+  const [y, m] = parts;
   const mIdx = Number(m) - 1;
   return `${MONTH_NAMES[mIdx] ?? m} ${y}`;
 }
@@ -33,21 +47,21 @@ function localOffsetSec(): number {
 function buildFilterWhere(filter: TimelineFilter): string {
   switch (filter) {
     case 'favorites':
-      return 'is_trashed = 0 AND is_archived = 0 AND is_hidden_companion = 0 AND is_favorite = 1';
+      return 'm.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.is_favorite = 1';
     case 'archive':
-      return 'is_trashed = 0 AND is_archived = 1 AND is_hidden_companion = 0';
+      return 'm.is_trashed = 0 AND m.is_archived = 1 AND m.is_hidden_companion = 0';
     case 'trash':
-      return 'is_trashed = 1 AND is_hidden_companion = 0';
+      return 'm.is_trashed = 1 AND m.is_hidden_companion = 0';
     case 'videos':
-      return "is_trashed = 0 AND is_archived = 0 AND is_hidden_companion = 0 AND media_type = 'video'";
+      return "m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.media_type = 'video'";
     case 'screenshots':
-      return 'is_trashed = 0 AND is_archived = 0 AND is_hidden_companion = 0 AND is_screenshot = 1';
+      return "m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND (m.is_screenshot = 1 OR EXISTS (SELECT 1 FROM ai_annotations a WHERE a.media_id = m.media_id AND a.doc_type = 'screenshot'))";
     case 'documents':
-      return 'is_trashed = 0 AND is_archived = 0 AND is_hidden_companion = 0 AND is_document = 1';
+      return "m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.is_document = 1 AND m.media_type != 'video'";
     case 'recently_added':
-      return 'is_trashed = 0 AND is_archived = 0 AND is_hidden_companion = 0';
+      return 'm.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0';
     default:
-      return 'is_trashed = 0 AND is_archived = 0 AND is_hidden_companion = 0';
+      return 'm.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0';
   }
 }
 
@@ -58,54 +72,105 @@ export function getTimelineBuckets(db: Database.Database, filter: TimelineFilter
     const tzSec = localOffsetSec();
     const rows = db
       .prepare(
-        `SELECT strftime('%Y-%m', (indexed_at + ? * 1000) / 1000.0, 'unixepoch') AS ym,
+        `SELECT strftime('%Y-%m', (m.indexed_at + ? * 1000) / 1000.0, 'unixepoch') AS ym,
                 COUNT(*) AS cnt
-         FROM media_items
-         WHERE ${where} AND indexed_at IS NOT NULL
+         FROM media_items m
+         WHERE ${where} AND m.indexed_at IS NOT NULL AND m.indexed_at BETWEEN ? AND ?
          GROUP BY ym
          ORDER BY ym DESC`
       )
-      .all(tzSec) as Array<{ ym: string; cnt: number }>;
+      .all(tzSec, MIN_VALID_TS_MS, MAX_VALID_TS_MS) as Array<{ ym: string | null; cnt: number }>;
+
+    const outOfRangeRow = db
+      .prepare(
+        `SELECT
+           (SELECT COUNT(*) FROM media_items m WHERE ${where} AND m.indexed_at < ?) +
+           (SELECT COUNT(*) FROM media_items m WHERE ${where} AND m.indexed_at > ?) AS cnt`
+      )
+      .get(MIN_VALID_TS_MS, MAX_VALID_TS_MS) as { cnt: number };
+
+    const undatedRow = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM media_items m WHERE ${where} AND m.indexed_at IS NULL`)
+      .get() as { cnt: number };
 
     const buckets: TimelineBucket[] = [];
     let offset = 0;
     for (const r of rows) {
       buckets.push({
-        bucketKey: r.ym,
+        bucketKey: r.ym ?? 'unknown-date',
         label: formatMonthLabel(r.ym),
         count: r.cnt,
         startOffset: offset,
       });
       offset += r.cnt;
     }
+    if (outOfRangeRow.cnt > 0) {
+      buckets.push({
+        bucketKey: 'unknown-date',
+        label: formatMonthLabel(null),
+        count: outOfRangeRow.cnt,
+        startOffset: offset,
+      });
+      offset += outOfRangeRow.cnt;
+    }
+    if (undatedRow.cnt > 0) {
+      buckets.push({
+        bucketKey: 'undated',
+        label: 'Undated',
+        count: undatedRow.cnt,
+        startOffset: offset,
+      });
+    }
     return buckets;
   }
 
   const datedRows = db
     .prepare(
-      `SELECT strftime('%Y-%m', (capture_ts_utc + COALESCE(tz_offset_sec, 0) * 1000) / 1000.0, 'unixepoch') AS ym,
+      `SELECT strftime(
+                '%Y-%m',
+                (m.capture_ts_utc + (CASE WHEN m.tz_offset_sec BETWEEN -50400 AND 50400 THEN m.tz_offset_sec ELSE 0 END) * 1000) / 1000.0,
+                'unixepoch'
+              ) AS ym,
               COUNT(*) AS cnt
-       FROM media_items
-       WHERE ${where} AND capture_ts_utc IS NOT NULL
+       FROM media_items m
+       WHERE ${where} AND m.capture_ts_utc BETWEEN ? AND ?
        GROUP BY ym
        ORDER BY ym DESC`
     )
-    .all() as Array<{ ym: string; cnt: number }>;
+    .all(MIN_VALID_TS_MS, MAX_VALID_TS_MS) as Array<{ ym: string | null; cnt: number }>;
+
+  const outOfRangeRow = db
+    .prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM media_items m WHERE ${where} AND m.capture_ts_utc < ?) +
+         (SELECT COUNT(*) FROM media_items m WHERE ${where} AND m.capture_ts_utc > ?) AS cnt`
+    )
+    .get(MIN_VALID_TS_MS, MAX_VALID_TS_MS) as { cnt: number };
 
   const undatedRow = db
-    .prepare(`SELECT COUNT(*) AS cnt FROM media_items WHERE ${where} AND capture_ts_utc IS NULL`)
+    .prepare(`SELECT COUNT(*) AS cnt FROM media_items m WHERE ${where} AND m.capture_ts_utc IS NULL`)
     .get() as { cnt: number };
 
   const buckets: TimelineBucket[] = [];
   let offset = 0;
   for (const r of datedRows) {
     buckets.push({
-      bucketKey: r.ym,
+      bucketKey: r.ym ?? 'unknown-date',
       label: formatMonthLabel(r.ym),
       count: r.cnt,
       startOffset: offset,
     });
     offset += r.cnt;
+  }
+
+  if (outOfRangeRow.cnt > 0) {
+    buckets.push({
+      bucketKey: 'unknown-date',
+      label: formatMonthLabel(null),
+      count: outOfRangeRow.cnt,
+      startOffset: offset,
+    });
+    offset += outOfRangeRow.cnt;
   }
 
   if (undatedRow.cnt > 0) {
@@ -126,8 +191,8 @@ export function getTimelineRange(
   limit: number,
   filter: TimelineFilter = 'library'
 ): TimelineItemDescriptor[] {
-  const safeOffset = Math.max(0, Math.floor(offset));
-  const safeLimit = Math.max(1, Math.min(2000, Math.floor(limit)));
+  const safeOffset = Number.isFinite(offset) ? Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.floor(offset))) : 0;
+  const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(2000, Math.floor(limit))) : 200;
   const where = buildFilterWhere(filter);
 
   const selectCols = `
@@ -156,15 +221,66 @@ export function getTimelineRange(
 
   if (filter === 'recently_added') {
     const tzSec = localOffsetSec();
-    const rows = db
+    let rows = db
       .prepare(
         `SELECT ${selectCols}
          FROM media_items m
-         WHERE ${where} AND m.indexed_at IS NOT NULL
+         WHERE ${where} AND m.indexed_at BETWEEN ? AND ?
          ORDER BY m.indexed_at DESC, m.media_id DESC
          LIMIT ? OFFSET ?`
       )
-      .all(safeLimit, safeOffset) as RawTimelineRow[];
+      .all(MIN_VALID_TS_MS, MAX_VALID_TS_MS, safeLimit, safeOffset) as RawTimelineRow[];
+
+    const remainingAfterValid = safeLimit - rows.length;
+    if (remainingAfterValid > 0) {
+      let validCount = 0;
+      let outOfRangeOffset = 0;
+      if (rows.length === 0) {
+        validCount = (
+          db
+            .prepare(`SELECT COUNT(*) AS cnt FROM media_items m WHERE ${where} AND m.indexed_at BETWEEN ? AND ?`)
+            .get(MIN_VALID_TS_MS, MAX_VALID_TS_MS) as { cnt: number }
+        ).cnt;
+        outOfRangeOffset = Math.max(0, safeOffset - validCount);
+      }
+      const outOfRangeRows = db
+        .prepare(
+          `SELECT ${selectCols}
+           FROM media_items m
+           WHERE ${where} AND m.indexed_at IS NOT NULL AND (m.indexed_at < ? OR m.indexed_at > ?)
+           ORDER BY m.indexed_at DESC, m.media_id DESC
+           LIMIT ? OFFSET ?`
+        )
+        .all(MIN_VALID_TS_MS, MAX_VALID_TS_MS, remainingAfterValid, outOfRangeOffset) as RawTimelineRow[];
+      rows = rows.concat(outOfRangeRows);
+
+      const remainingAfterOutOfRange = safeLimit - rows.length;
+      if (remainingAfterOutOfRange > 0) {
+        let undatedOffset = 0;
+        if (rows.length === 0) {
+          const outOfRangeCount = (
+            db
+              .prepare(
+                `SELECT
+                   (SELECT COUNT(*) FROM media_items m WHERE ${where} AND m.indexed_at < ?) +
+                   (SELECT COUNT(*) FROM media_items m WHERE ${where} AND m.indexed_at > ?) AS cnt`
+              )
+              .get(MIN_VALID_TS_MS, MAX_VALID_TS_MS) as { cnt: number }
+          ).cnt;
+          undatedOffset = Math.max(0, safeOffset - validCount - outOfRangeCount);
+        }
+        const undatedRows = db
+          .prepare(
+            `SELECT ${selectCols}
+             FROM media_items m
+             WHERE ${where} AND m.indexed_at IS NULL
+             ORDER BY m.media_id DESC
+             LIMIT ? OFFSET ?`
+          )
+          .all(remainingAfterOutOfRange, undatedOffset) as RawTimelineRow[];
+        rows = rows.concat(undatedRows);
+      }
+    }
 
     return rows.map((r) => ({
       id: r.media_id,
@@ -186,28 +302,62 @@ export function getTimelineRange(
     .prepare(
       `SELECT ${selectCols}
        FROM media_items m
-       WHERE ${where} AND m.capture_ts_utc IS NOT NULL
+       WHERE ${where} AND m.capture_ts_utc BETWEEN ? AND ?
        ORDER BY m.capture_ts_utc DESC, m.media_id DESC
        LIMIT ? OFFSET ?`
     )
-    .all(safeLimit, safeOffset) as RawTimelineRow[];
+    .all(MIN_VALID_TS_MS, MAX_VALID_TS_MS, safeLimit, safeOffset) as RawTimelineRow[];
 
-  const remaining = safeLimit - rows.length;
-  if (remaining > 0) {
-    const datedCountRow = db
-      .prepare(`SELECT COUNT(*) AS cnt FROM media_items WHERE ${where} AND capture_ts_utc IS NOT NULL`)
-      .get() as { cnt: number };
-    const undatedOffset = Math.max(0, safeOffset - datedCountRow.cnt);
-    const undatedRows = db
+  const remainingAfterValid = safeLimit - rows.length;
+  if (remainingAfterValid > 0) {
+    let validCount = 0;
+    let outOfRangeOffset = 0;
+    if (rows.length === 0) {
+      validCount = (
+        db
+          .prepare(`SELECT COUNT(*) AS cnt FROM media_items m WHERE ${where} AND m.capture_ts_utc BETWEEN ? AND ?`)
+          .get(MIN_VALID_TS_MS, MAX_VALID_TS_MS) as { cnt: number }
+      ).cnt;
+      outOfRangeOffset = Math.max(0, safeOffset - validCount);
+    }
+
+    const outOfRangeRows = db
       .prepare(
         `SELECT ${selectCols}
          FROM media_items m
-         WHERE ${where} AND m.capture_ts_utc IS NULL
-         ORDER BY m.media_id DESC
+         WHERE ${where} AND m.capture_ts_utc IS NOT NULL AND (m.capture_ts_utc < ? OR m.capture_ts_utc > ?)
+         ORDER BY m.capture_ts_utc DESC, m.media_id DESC
          LIMIT ? OFFSET ?`
       )
-      .all(remaining, undatedOffset) as RawTimelineRow[];
-    rows = rows.concat(undatedRows);
+      .all(MIN_VALID_TS_MS, MAX_VALID_TS_MS, remainingAfterValid, outOfRangeOffset) as RawTimelineRow[];
+    rows = rows.concat(outOfRangeRows);
+
+    const remainingAfterOutOfRange = safeLimit - rows.length;
+    if (remainingAfterOutOfRange > 0) {
+      let undatedOffset = 0;
+      if (rows.length === 0) {
+        const outOfRangeCount = (
+          db
+            .prepare(
+              `SELECT
+                 (SELECT COUNT(*) FROM media_items m WHERE ${where} AND m.capture_ts_utc < ?) +
+                 (SELECT COUNT(*) FROM media_items m WHERE ${where} AND m.capture_ts_utc > ?) AS cnt`
+            )
+            .get(MIN_VALID_TS_MS, MAX_VALID_TS_MS) as { cnt: number }
+        ).cnt;
+        undatedOffset = Math.max(0, safeOffset - validCount - outOfRangeCount);
+      }
+      const undatedRows = db
+        .prepare(
+          `SELECT ${selectCols}
+           FROM media_items m
+           WHERE ${where} AND m.capture_ts_utc IS NULL
+           ORDER BY m.media_id DESC
+           LIMIT ? OFFSET ?`
+        )
+        .all(remainingAfterOutOfRange, undatedOffset) as RawTimelineRow[];
+      rows = rows.concat(undatedRows);
+    }
   }
 
   return rows.map((r) => ({
@@ -320,6 +470,325 @@ export function getMediaDetail(
   };
 }
 
+const WEB_CLIPBOARD_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
+
+function resolveVolumeSourcePath(mountPath: string | null, relativePath: string): string | null {
+  if (!mountPath) return null;
+  return mountPath === '/' ? `/${relativePath}` : path.join(mountPath, relativePath);
+}
+
+function defaultCachePath(appSupportDir: string, tier: 'grid' | 'preview', mediaId: string): string {
+  const shard = mediaId.slice(0, 2).toLowerCase();
+  return path.join(appSupportDir, 'cache', tier, shard, `${mediaId}.jpg`);
+}
+
+function defaultTranscodePath(appSupportDir: string, mediaId: string): string {
+  const shard = mediaId.slice(0, 2).toLowerCase();
+  return path.join(appSupportDir, 'cache', 'transcode', shard, `${mediaId}.mp4`);
+}
+
+export async function prepareCopyImageFile(
+  db: Database.Database,
+  thumbCache: ThumbCacheManager | null,
+  bridge: PlatformBridge | undefined,
+  appSupportDir: string,
+  mediaId: string
+): Promise<{ ok: boolean; filePath?: string; source: 'original' | 'cached_preview' | 'error'; message?: string }> {
+  try {
+    const row = db
+      .prepare(
+        `SELECT m.media_id, m.media_type, m.sniffed_mime, m.exif_orientation, m.relative_path,
+                v.last_mount_path, v.is_online
+         FROM media_items m
+         JOIN volumes v ON v.volume_id = m.volume_id
+         WHERE m.media_id = ?`
+      )
+      .get(mediaId) as
+      | {
+          media_id: string;
+          media_type: MediaType;
+          sniffed_mime: string;
+          exif_orientation: number;
+          relative_path: string;
+          last_mount_path: string | null;
+          is_online: number;
+        }
+      | undefined;
+
+    if (!row) {
+      return { ok: false, source: 'error', message: 'Media item not found.' };
+    }
+
+    const srcPath = row.is_online ? resolveVolumeSourcePath(row.last_mount_path, row.relative_path) : null;
+    let prepError: string | null = null;
+    if (srcPath && fs.existsSync(srcPath)) {
+      if (
+        row.media_type !== 'video' &&
+        WEB_CLIPBOARD_IMAGE_MIMES.has(row.sniffed_mime) &&
+        row.exif_orientation === 1
+      ) {
+        return { ok: true, filePath: srcPath, source: 'original' };
+      }
+
+      const fullViewPath = path.join(appSupportDir, 'cache', 'fullview', `${mediaId}.jpg`);
+      if (!fs.existsSync(fullViewPath) && bridge) {
+        try {
+          fs.mkdirSync(path.dirname(fullViewPath), { recursive: true });
+          await bridge.thumb({
+            sourcePath: srcPath,
+            outputPath: fullViewPath,
+            maxEdgePx: 2400,
+            quality: 0.92,
+            mediaType: row.media_type,
+            orientation: row.exif_orientation,
+            sniffedMime: row.sniffed_mime,
+          });
+        } catch (err) {
+          prepError = err instanceof Error ? err.message : String(err);
+        }
+      }
+      if (!prepError && fs.existsSync(fullViewPath)) {
+        return { ok: true, filePath: fullViewPath, source: 'original' };
+      }
+      if (thumbCache) {
+        try {
+          const previewPath = await thumbCache.ensureThumbnail(mediaId, 'preview');
+          if (fs.existsSync(previewPath)) {
+            return { ok: true, filePath: previewPath, source: 'original' };
+          }
+        } catch (err) {
+          prepError = prepError ?? (err instanceof Error ? err.message : String(err));
+        }
+      }
+    }
+
+    const candidates = [
+      path.join(appSupportDir, 'cache', 'fullview', `${mediaId}.jpg`),
+      thumbCache ? thumbCache.getCachedPath(mediaId, 'preview') : defaultCachePath(appSupportDir, 'preview', mediaId),
+      thumbCache ? thumbCache.getCachedPath(mediaId, 'grid') : defaultCachePath(appSupportDir, 'grid', mediaId),
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) {
+        return { ok: true, filePath: candidate, source: 'cached_preview' };
+      }
+    }
+
+    return {
+      ok: false,
+      source: 'error',
+      message: prepError ?? 'Original drive is offline and no cached preview is available.',
+    };
+  } catch (err) {
+    return { ok: false, source: 'error', message: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export function resolveDownloadSource(
+  db: Database.Database,
+  thumbCache: ThumbCacheManager | null,
+  appSupportDir: string,
+  mediaId: string
+): {
+  ok: boolean;
+  srcPath?: string;
+  defaultFilename?: string;
+  fsType?: string;
+  source?: 'original' | 'cached_preview';
+  message?: string;
+} {
+  const row = db
+    .prepare(
+      `SELECT m.media_id, m.filename, m.extension, m.media_type, m.relative_path,
+              v.last_mount_path, v.is_online, v.fs_type
+       FROM media_items m
+       JOIN volumes v ON v.volume_id = m.volume_id
+       WHERE m.media_id = ?`
+    )
+    .get(mediaId) as
+    | {
+        media_id: string;
+        filename: string;
+        extension: string;
+        media_type: MediaType;
+        relative_path: string;
+        last_mount_path: string | null;
+        is_online: number;
+        fs_type: string;
+      }
+    | undefined;
+
+  if (!row) {
+    return { ok: false, message: 'Media item not found.' };
+  }
+
+  const srcPath = row.is_online ? resolveVolumeSourcePath(row.last_mount_path, row.relative_path) : null;
+  if (srcPath && fs.existsSync(srcPath)) {
+    return {
+      ok: true,
+      srcPath,
+      defaultFilename: row.filename,
+      fsType: row.fs_type,
+      source: 'original',
+    };
+  }
+
+  const stem = path.basename(row.filename, path.extname(row.filename));
+  if (row.media_type === 'video') {
+    const transcodePath = thumbCache
+      ? thumbCache.getTranscodePath(mediaId)
+      : defaultTranscodePath(appSupportDir, mediaId);
+    if (fs.existsSync(transcodePath)) {
+      return {
+        ok: true,
+        srcPath: transcodePath,
+        defaultFilename: `${stem}.mp4`,
+        fsType: 'apfs',
+        source: 'cached_preview',
+      };
+    }
+  }
+
+  const cachedCandidates = [
+    path.join(appSupportDir, 'cache', 'fullview', `${mediaId}.jpg`),
+    thumbCache ? thumbCache.getCachedPath(mediaId, 'preview') : defaultCachePath(appSupportDir, 'preview', mediaId),
+    thumbCache ? thumbCache.getCachedPath(mediaId, 'grid') : defaultCachePath(appSupportDir, 'grid', mediaId),
+  ];
+  for (const cachedPath of cachedCandidates) {
+    if (fs.existsSync(cachedPath)) {
+      const isJpg = /^\.jpe?g$/i.test(row.extension);
+      return {
+        ok: true,
+        srcPath: cachedPath,
+        defaultFilename: isJpg ? `${stem}_preview.jpg` : `${stem}.jpg`,
+        fsType: 'apfs',
+        source: 'cached_preview',
+      };
+    }
+  }
+
+  return { ok: false, message: 'Original drive is offline and no cached preview is available for download.' };
+}
+
+export async function performDownloadItem(
+  db: Database.Database,
+  thumbCache: ThumbCacheManager | null,
+  appSupportDir: string,
+  mediaId: string,
+  pickDestination: (defaultFilename: string) => Promise<{ canceled: boolean; filePath?: string }>
+): Promise<DownloadItemResult> {
+  try {
+    const resolved = resolveDownloadSource(db, thumbCache, appSupportDir, mediaId);
+    if (!resolved.ok || !resolved.srcPath) {
+      return { ok: false, message: resolved.message ?? 'Source unavailable.' };
+    }
+    const e2eSavePath = process.env.FOTOSK_E2E_SAVE_PATH?.trim();
+    let destPath = e2eSavePath || '';
+    if (!destPath) {
+      const saveRes = await pickDestination(resolved.defaultFilename ?? 'media');
+      if (saveRes.canceled || !saveRes.filePath) {
+        return { ok: false, canceled: true };
+      }
+      destPath = saveRes.filePath;
+    }
+    await copySingleMediaFile(resolved.srcPath, destPath, resolved.fsType ?? 'apfs', { overwrite: true });
+    return { ok: true, savedPath: destPath, source: resolved.source };
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export function resolveRevealPath(
+  db: Database.Database,
+  mediaId: string
+): { ok: boolean; srcPath?: string; message?: string } {
+  const row = db
+    .prepare(
+      `SELECT m.relative_path, v.last_mount_path, v.is_online
+       FROM media_items m
+       JOIN volumes v ON v.volume_id = m.volume_id
+       WHERE m.media_id = ?`
+    )
+    .get(mediaId) as { relative_path: string; last_mount_path: string | null; is_online: number } | undefined;
+
+  if (!row) {
+    return { ok: false, message: 'Media item not found.' };
+  }
+  const srcPath = row.is_online ? resolveVolumeSourcePath(row.last_mount_path, row.relative_path) : null;
+  if (!srcPath || !fs.existsSync(srcPath)) {
+    return { ok: false, message: 'Original file is offline or missing on disk.' };
+  }
+  return { ok: true, srcPath };
+}
+
+function syncClusterIds(db: Database.Database, clusterIds: string[]): void {
+  if (clusterIds.length === 0) return;
+  const countStmt = db.prepare(
+    `SELECT COUNT(*) AS c
+     FROM faces f
+     JOIN media_items m ON m.media_id = f.media_id
+     WHERE f.cluster_id = ? AND m.is_trashed = 0 AND m.is_hidden_companion = 0`
+  );
+  const clusterMetaStmt = db.prepare('SELECT cover_face_id FROM person_clusters WHERE cluster_id = ?');
+  const activeFaceCheckStmt = db.prepare(
+    `SELECT 1 AS ok
+     FROM faces f
+     JOIN media_items m ON m.media_id = f.media_id
+     WHERE f.face_id = ? AND f.cluster_id = ? AND m.is_trashed = 0 AND m.is_hidden_companion = 0
+     LIMIT 1`
+  );
+  const bestActiveFaceStmt = db.prepare(
+    `SELECT f.face_id
+     FROM faces f
+     JOIN media_items m ON m.media_id = f.media_id
+     WHERE f.cluster_id = ? AND m.is_trashed = 0 AND m.is_hidden_companion = 0
+     ORDER BY f.quality_score DESC
+     LIMIT 1`
+  );
+  const updStmt = db.prepare('UPDATE person_clusters SET face_count = ?, cover_face_id = ?, updated_at = ? WHERE cluster_id = ?');
+  const now = Date.now();
+  for (const clusterId of clusterIds) {
+    const cnt = (countStmt.get(clusterId) as { c: number }).c;
+    const clusterMeta = clusterMetaStmt.get(clusterId) as { cover_face_id: string | null } | undefined;
+    if (!clusterMeta) continue;
+    let nextCoverFaceId = clusterMeta.cover_face_id;
+    const coverIsActive =
+      nextCoverFaceId !== null && Boolean(activeFaceCheckStmt.get(nextCoverFaceId, clusterId));
+    if (!coverIsActive) {
+      const bestActive = bestActiveFaceStmt.get(clusterId) as { face_id: string } | undefined;
+      nextCoverFaceId = bestActive?.face_id ?? null;
+    }
+    updStmt.run(cnt, nextCoverFaceId, now, clusterId);
+  }
+}
+
+export function syncAffectedPersonClusterCounts(db: Database.Database, mediaIds: string[]): void {
+  if (mediaIds.length === 0) return;
+  const uniqueIds = Array.from(new Set(mediaIds));
+  const affectedClusterIds = new Set<string>();
+  const CHUNK_SIZE = 500;
+  for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(',');
+    const clusterRows = db
+      .prepare(`SELECT DISTINCT cluster_id FROM faces WHERE media_id IN (${placeholders}) AND cluster_id IS NOT NULL`)
+      .all(...chunk) as Array<{ cluster_id: string }>;
+    for (const r of clusterRows) {
+      affectedClusterIds.add(r.cluster_id);
+    }
+  }
+  if (affectedClusterIds.size === 0) return;
+  syncClusterIds(db, Array.from(affectedClusterIds));
+}
+
+export function syncAllPersonClusterCounts(db: Database.Database): void {
+  const clusterRows = db.prepare('SELECT cluster_id FROM person_clusters').all() as Array<{ cluster_id: string }>;
+  if (clusterRows.length === 0) return;
+  syncClusterIds(
+    db,
+    clusterRows.map((r) => r.cluster_id)
+  );
+}
+
 function batchUpdateFlag(
   db: Database.Database,
   column: 'is_favorite' | 'is_archived' | 'is_trashed',
@@ -333,6 +802,9 @@ function batchUpdateFlag(
     let total = 0;
     for (const id of ids) {
       total += stmt.run(flag, id).changes;
+    }
+    if (column === 'is_trashed') {
+      syncAffectedPersonClusterCounts(db, ids);
     }
     return total;
   });
@@ -350,8 +822,15 @@ export function registerTimelineIpc(
   db: Database.Database,
   mediaServer: LocalMediaServer,
   bridge?: PlatformBridge,
-  getGazetteer?: () => OfflineGazetteer | null
+  getGazetteer?: () => OfflineGazetteer | null,
+  thumbCache?: ThumbCacheManager,
+  appSupportDir?: string
 ): void {
+  const resolvedAppSupportDir =
+    appSupportDir ?? (db.name && db.name !== ':memory:' ? path.dirname(db.name) : getDefaultAppSupportDir());
+  const resolvedThumbCache =
+    thumbCache ?? (bridge ? new ThumbCacheManager(db, bridge, resolvedAppSupportDir) : null);
+
   ipcMain.handle('timeline:get-buckets', (_ev, filter: TimelineFilter = 'library') =>
     getTimelineBuckets(db, filter)
   );
@@ -372,6 +851,76 @@ export function registerTimelineIpc(
     clearMediaLocation(db, mediaId);
     notifyLocationMutated();
     return getMediaDetail(db, mediaServer, mediaId);
+  });
+  ipcMain.handle('media:copy-image', async (_ev, mediaId: string): Promise<CopyImageResult> => {
+    try {
+      const prep = await prepareCopyImageFile(db, resolvedThumbCache, bridge, resolvedAppSupportDir, mediaId);
+      if (!prep.ok || !prep.filePath) {
+        return { ok: false, source: 'error', message: prep.message ?? 'Unable to resolve image.' };
+      }
+      let img = nativeImage.createFromPath(prep.filePath);
+      if (img.isEmpty() && prep.source === 'original' && bridge) {
+        const row = db
+          .prepare(
+            `SELECT m.media_type, m.sniffed_mime, m.exif_orientation, m.relative_path, v.last_mount_path
+             FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id WHERE m.media_id = ?`
+          )
+          .get(mediaId) as
+          | {
+              media_type: MediaType;
+              sniffed_mime: string;
+              exif_orientation: number;
+              relative_path: string;
+              last_mount_path: string | null;
+            }
+          | undefined;
+        const srcPath = row ? resolveVolumeSourcePath(row.last_mount_path, row.relative_path) : null;
+        if (row && srcPath && fs.existsSync(srcPath)) {
+          const fullViewPath = path.join(resolvedAppSupportDir, 'cache', 'fullview', `${mediaId}.jpg`);
+          fs.mkdirSync(path.dirname(fullViewPath), { recursive: true });
+          await bridge.thumb({
+            sourcePath: srcPath,
+            outputPath: fullViewPath,
+            maxEdgePx: 2400,
+            quality: 0.92,
+            mediaType: row.media_type,
+            orientation: row.exif_orientation,
+            sniffedMime: row.sniffed_mime,
+          });
+          img = nativeImage.createFromPath(fullViewPath);
+        }
+      }
+      if (img.isEmpty()) {
+        return { ok: false, source: 'error', message: 'Failed to decode image for clipboard.' };
+      }
+      const pngBuffer = img.toPNG();
+      await clipboard.write([
+        new ClipboardItem({
+          'image/png': new Blob([new Uint8Array(pngBuffer)], { type: 'image/png' }),
+        }),
+      ]);
+      return { ok: true, source: prep.source };
+    } catch (err) {
+      return { ok: false, source: 'error', message: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  ipcMain.handle('media:download-item', async (ev, mediaId: string): Promise<DownloadItemResult> =>
+    performDownloadItem(db, resolvedThumbCache, resolvedAppSupportDir, mediaId, async (defaultFilename) => {
+      const win = BrowserWindow.fromWebContents(ev.sender) ?? undefined;
+      const opts = {
+        title: 'Download / Export Media',
+        defaultPath: defaultFilename,
+      };
+      return win ? dialog.showSaveDialog(win, opts) : dialog.showSaveDialog(opts);
+    })
+  );
+  ipcMain.handle('media:reveal-in-finder', (_ev, mediaId: string): RevealInFinderResult => {
+    const res = resolveRevealPath(db, mediaId);
+    if (!res.ok || !res.srcPath) {
+      return { ok: false, message: res.message };
+    }
+    shell.showItemInFolder(res.srcPath);
+    return { ok: true, path: res.srcPath };
   });
   ipcMain.handle('timeline:set-favorite', (_ev, mediaIds: string[], value: boolean) =>
     batchUpdateFlag(db, 'is_favorite', mediaIds, value)

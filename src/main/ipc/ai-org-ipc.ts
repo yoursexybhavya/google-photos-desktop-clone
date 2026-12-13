@@ -7,7 +7,10 @@ import type Database from 'better-sqlite3';
 import type {
   AiProvidersSnapshot,
   AskPhotosResult,
+  ExploreCategoryItemsResult,
+  ExploreCategoryKey,
   ExploreSummary,
+  MediaType,
   PlatformBridge,
   SearchHit,
   TierBProviderId,
@@ -30,74 +33,162 @@ import { runHybridSearch, runTierAIndexing } from './search-ipc';
 
 const execFileAsync = promisify(execFile);
 
+const BASE_EXPLORE_WHERE = 'm.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0';
+
+export const EXPLORE_CATEGORY_DEFS: ReadonlyArray<{
+  key: ExploreCategoryKey;
+  label: string;
+  whereSql: string;
+  query: string;
+}> = [
+  {
+    key: 'documents',
+    label: 'Documents & Text',
+    whereSql: "m.is_document = 1 AND m.media_type != 'video'",
+    query: 'document text receipt',
+  },
+  {
+    key: 'receipts',
+    label: 'Receipts & Invoices',
+    whereSql: "a.doc_type = 'receipt' AND m.media_type != 'video'",
+    query: 'receipt invoice total',
+  },
+  {
+    key: 'screenshots',
+    label: 'Screenshots',
+    whereSql: "(m.is_screenshot = 1 OR a.doc_type = 'screenshot')",
+    query: 'screenshot',
+  },
+  {
+    key: 'videos',
+    label: 'Videos',
+    whereSql: "m.media_type = 'video'",
+    query: 'video',
+  },
+  {
+    key: 'places',
+    label: 'Mapped Places',
+    whereSql: 'm.gps_lat IS NOT NULL AND m.gps_lon IS NOT NULL',
+    query: 'city travel landscape',
+  },
+  {
+    key: 'favorites',
+    label: 'Favorites',
+    whereSql: 'm.is_favorite = 1',
+    query: 'favorite',
+  },
+];
+
+const NOISY_VISION_TAGS = new Set([
+  'structure',
+  'material',
+  'wood processed',
+  'textile',
+  'conveyance',
+  'portal',
+  'housewares',
+  'tool',
+  'machine',
+  'container',
+  'equipment',
+  'appliance',
+  'instrument',
+  'device',
+  'object',
+  'surface',
+  'substance',
+  'area',
+  'region',
+  'interior room',
+  'decoration',
+  'furniture',
+  'clothing',
+  'apparel',
+  'footwear',
+  'adult',
+  'people',
+  'person',
+  'human',
+  'man',
+  'woman',
+  'male',
+  'female',
+  'consumer electronics',
+  'tableware',
+  'utensil',
+  'frame',
+  'cabinet',
+  'wall',
+  'floor',
+  'ceiling',
+  'raw glass',
+  'metal',
+  'plastic',
+  'paper product',
+  'fabric',
+  'curtain',
+  'pillow',
+  'bedding',
+  'door',
+  'window',
+  'fence',
+  'land',
+]);
+
+function formatCaptureDateIso(tsMs: number | null): string | null {
+  if (typeof tsMs !== 'number' || !Number.isFinite(tsMs)) return null;
+  const d = new Date(tsMs);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString().slice(0, 10);
+}
+
 export function buildExploreSummary(
   libraryDb: Database.Database,
   mediaServer: Pick<LocalMediaServer, 'getMediaUrl'>
 ): ExploreSummary {
-  const pickCover = (whereSql: string): { count: number; coverMediaId: string | null } => {
+  const queryCategory = (whereSql: string): { count: number; coverMediaId: string | null } => {
     const cnt = (
-      libraryDb.prepare(`SELECT COUNT(*) AS c FROM media_items WHERE is_trashed = 0 AND is_hidden_companion = 0 AND ${whereSql}`).get() as {
-        c: number;
-      }
+      libraryDb
+        .prepare(
+          `SELECT COUNT(*) AS c
+           FROM media_items m
+           LEFT JOIN ai_annotations a ON a.media_id = m.media_id
+           WHERE ${BASE_EXPLORE_WHERE} AND ${whereSql}`
+        )
+        .get() as { c: number }
     ).c;
     const row = libraryDb
       .prepare(
-        `SELECT media_id FROM media_items WHERE is_trashed = 0 AND is_hidden_companion = 0 AND ${whereSql}
-         ORDER BY COALESCE(capture_ts_utc, 0) DESC LIMIT 1`
+        `SELECT m.media_id
+         FROM media_items m
+         LEFT JOIN ai_annotations a ON a.media_id = m.media_id
+         WHERE ${BASE_EXPLORE_WHERE} AND ${whereSql}
+         ORDER BY m.capture_ts_utc IS NULL ASC, m.capture_ts_utc DESC, m.media_id DESC
+         LIMIT 1`
       )
       .get() as { media_id: string } | undefined;
     return { count: cnt, coverMediaId: row?.media_id ?? null };
   };
 
-  const countDocType = (docType: string): { count: number; coverMediaId: string | null } => {
-    const cnt = (
-      libraryDb
-        .prepare(
-          `SELECT COUNT(*) AS c FROM ai_annotations a JOIN media_items m ON m.media_id = a.media_id
-           WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND a.doc_type = ?`
-        )
-        .get(docType) as { c: number }
-    ).c;
-    const row = libraryDb
-      .prepare(
-        `SELECT m.media_id FROM ai_annotations a JOIN media_items m ON m.media_id = a.media_id
-         WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND a.doc_type = ?
-         ORDER BY COALESCE(m.capture_ts_utc, 0) DESC LIMIT 1`
-      )
-      .get(docType) as { media_id: string } | undefined;
-    return { count: cnt, coverMediaId: row?.media_id ?? null };
-  };
+  const categories = EXPLORE_CATEGORY_DEFS.map((def) => {
+    const { count, coverMediaId } = queryCategory(def.whereSql);
+    return {
+      key: def.key,
+      label: def.label,
+      count,
+      coverThumbUrl: coverMediaId ? mediaServer.getMediaUrl(coverMediaId, 'grid') : null,
+      query: def.query,
+    };
+  });
 
-  const docs = pickCover('is_document = 1');
-  const vids = pickCover("media_type = 'video'");
-  const favs = pickCover('is_favorite = 1');
-  const receipts = countDocType('receipt');
-  const screenshots = countDocType('screenshot');
-  const geo = pickCover('gps_lat IS NOT NULL');
-
-  const rawDefs = [
-    { key: 'documents', label: 'Documents & Text', ...docs, query: 'document text receipt' },
-    { key: 'receipts', label: 'Receipts & Invoices', ...receipts, query: 'receipt invoice total' },
-    { key: 'screenshots', label: 'Screenshots', ...screenshots, query: 'screenshot' },
-    { key: 'videos', label: 'Videos', ...vids, query: 'video' },
-    { key: 'places', label: 'Mapped Places', ...geo, query: 'city travel landscape' },
-    { key: 'favorites', label: 'Favorites', ...favs, query: 'favorite' },
-  ];
-
-  const categories = rawDefs.map((d) => ({
-    key: d.key,
-    label: d.label,
-    count: d.count,
-    coverThumbUrl: d.coverMediaId ? mediaServer.getMediaUrl(d.coverMediaId, 'grid') : null,
-    query: d.query,
-  }));
-
-  const tagCounts = new Map<string, number>();
-  const tagMedia = new Map<string, string[]>();
+  const tagMediaSets = new Map<string, Set<string>>();
+  const tagDisplay = new Map<string, string>();
   const annRows = libraryDb
     .prepare(
-      `SELECT a.media_id, a.labels_json FROM ai_annotations a JOIN media_items m ON m.media_id = a.media_id
-       WHERE m.is_trashed = 0 AND a.labels_json IS NOT NULL`
+      `SELECT a.media_id, a.labels_json
+       FROM ai_annotations a
+       JOIN media_items m ON m.media_id = a.media_id
+       WHERE ${BASE_EXPLORE_WHERE} AND a.labels_json IS NOT NULL`
     )
     .all() as Array<{ media_id: string; labels_json: string }>;
 
@@ -107,33 +198,116 @@ export function buildExploreSummary(
       if (!Array.isArray(arr)) continue;
       for (const rawTag of arr) {
         if (typeof rawTag !== 'string' || !rawTag.trim()) continue;
-        const clean = rawTag.replace(/_/g, ' ').trim();
-        tagCounts.set(clean, (tagCounts.get(clean) ?? 0) + 1);
-        const list = tagMedia.get(clean) ?? [];
-        if (list.length < 40) list.push(r.media_id);
-        tagMedia.set(clean, list);
+        const clean = rawTag.replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+        const key = clean.toLowerCase();
+        if (!key || NOISY_VISION_TAGS.has(key)) continue;
+        if (!tagDisplay.has(key)) tagDisplay.set(key, clean);
+        let set = tagMediaSets.get(key);
+        if (!set) {
+          set = new Set<string>();
+          tagMediaSets.set(key, set);
+        }
+        set.add(r.media_id);
       }
     } catch {
       // Ignore malformed tag row
     }
   }
 
-  const topTags = [...tagCounts.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 18)
-    .map(([tag, count]) => ({ tag, count }));
+  const sortedTags = [...tagMediaSets.entries()].sort((a, b) => b[1].size - a[1].size || a[0].localeCompare(b[0]));
 
-  const suggestedAlbums = [...tagCounts.entries()]
-    .filter(([, cnt]) => cnt >= 2)
-    .sort((a, b) => b[1] - a[1])
+  const topTags = sortedTags.slice(0, 18).map(([key, mediaSet]) => ({
+    tag: tagDisplay.get(key) ?? key,
+    count: mediaSet.size,
+  }));
+
+  const suggestedAlbums = sortedTags
+    .filter(([, mediaSet]) => mediaSet.size >= 2)
     .slice(0, 6)
-    .map(([tag, count]) => ({
-      title: tag.charAt(0).toUpperCase() + tag.slice(1),
-      count,
-      mediaIds: tagMedia.get(tag) ?? [],
-    }));
+    .map(([key, mediaSet]) => {
+      const display = tagDisplay.get(key) ?? key;
+      return {
+        title: display.charAt(0).toUpperCase() + display.slice(1),
+        count: mediaSet.size,
+        mediaIds: [...mediaSet],
+      };
+    });
 
   return { categories, topTags, suggestedAlbums };
+}
+
+export function getExploreCategoryItems(
+  libraryDb: Database.Database,
+  mediaServer: Pick<LocalMediaServer, 'getMediaUrl'>,
+  categoryKey: ExploreCategoryKey,
+  limit = 50000,
+  offset = 0
+): ExploreCategoryItemsResult {
+  const def = EXPLORE_CATEGORY_DEFS.find((d) => d.key === categoryKey);
+  if (!def) {
+    throw new Error(`Unknown explore category: ${String(categoryKey)}`);
+  }
+  const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(100000, Math.floor(limit))) : 50000;
+  const safeOffset = Number.isFinite(offset) ? Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.floor(offset))) : 0;
+
+  const totalCount = (
+    libraryDb
+      .prepare(
+        `SELECT COUNT(*) AS c
+         FROM media_items m
+         LEFT JOIN ai_annotations a ON a.media_id = m.media_id
+         WHERE ${BASE_EXPLORE_WHERE} AND ${def.whereSql}`
+      )
+      .get() as { c: number }
+  ).c;
+
+  const rows = libraryDb
+    .prepare(
+      `SELECT m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.aspect_ratio, m.media_type,
+              m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms,
+              CASE WHEN m.stack_id IS NOT NULL
+                THEN (SELECT COUNT(*) FROM media_items s WHERE s.stack_id = m.stack_id AND s.is_trashed = 0)
+                ELSE 1
+              END AS stack_count
+       FROM media_items m
+       LEFT JOIN ai_annotations a ON a.media_id = m.media_id
+       WHERE ${BASE_EXPLORE_WHERE} AND ${def.whereSql}
+       ORDER BY m.capture_ts_utc IS NULL ASC, m.capture_ts_utc DESC, m.media_id DESC
+       LIMIT ? OFFSET ?`
+    )
+    .all(safeLimit, safeOffset) as Array<{
+    media_id: string;
+    capture_ts_utc: number | null;
+    tz_offset_sec: number | null;
+    aspect_ratio: number;
+    media_type: MediaType;
+    stack_id: string | null;
+    live_companion_id: string | null;
+    is_favorite: number;
+    presence_state: string;
+    duration_ms: number | null;
+    stack_count: number;
+  }>;
+
+  return {
+    key: def.key,
+    label: def.label,
+    totalCount,
+    items: rows.map((r) => ({
+      id: r.media_id,
+      ts: r.capture_ts_utc,
+      tzOffsetSec: r.tz_offset_sec,
+      ar: r.aspect_ratio > 0 ? r.aspect_ratio : 1,
+      mediaType: r.media_type,
+      stackId: r.stack_id,
+      stackCount: r.stack_count,
+      liveCompanionId: r.live_companion_id,
+      isFav: Boolean(r.is_favorite),
+      isOffline: r.presence_state !== 'online',
+      durationMs: r.duration_ms,
+      thumbUrl: mediaServer.getMediaUrl(r.media_id, 'grid'),
+    })),
+  };
 }
 
 interface CitationMetaRow {
@@ -165,7 +339,7 @@ function buildOfflineRagAnswer(question: string, metas: CitationMetaRow[]): stri
   }
   const places = [...new Set(metas.map((h) => h.place_city).filter(Boolean))].slice(0, 4);
   const dates = metas
-    .map((h) => (h.capture_ts_utc ? new Date(h.capture_ts_utc * 1000).toISOString().slice(0, 10) : null))
+    .map((h) => formatCaptureDateIso(h.capture_ts_utc))
     .filter((d): d is string => Boolean(d))
     .sort();
   const minDate = dates[0] ?? null;
@@ -199,7 +373,7 @@ export async function answerAskPhotos(
   }
 
   const contextLines = metas.map((m, i) => {
-    const d = m.capture_ts_utc ? new Date(m.capture_ts_utc * 1000).toISOString().slice(0, 10) : 'undated';
+    const d = formatCaptureDateIso(m.capture_ts_utc) ?? 'undated';
     return `[${i + 1}] ${m.filename} (${d}${m.place_city ? `, ${m.place_city}` : ''}): caption="${m.caption ?? ''}" tags=${m.labels_json ?? '[]'} ocr="${(m.ocr_text ?? '').slice(0, 80)}"`;
   });
 
@@ -317,6 +491,11 @@ export function registerAiOrgIpc(
   );
 
   ipcMain.handle('ai:get-explore-summary', () => buildExploreSummary(libraryDb, mediaServer));
+  ipcMain.handle(
+    'ai:get-category-items',
+    (_ev, categoryKey: ExploreCategoryKey, limit = 50000, offset = 0) =>
+      getExploreCategoryItems(libraryDb, mediaServer, categoryKey, limit, offset)
+  );
   ipcMain.handle(
     'ai:ask-photos',
     (_ev, question: string, preferredProvider: 'auto' | 'offline' | TierBProviderId | TierCProviderId = 'auto') =>

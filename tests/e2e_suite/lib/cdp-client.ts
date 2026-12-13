@@ -20,6 +20,16 @@ export interface KeyPressOptions {
   meta?: boolean;
 }
 
+export interface ElementHitTestResult {
+  exists: boolean;
+  visible: boolean;
+  opacity: string;
+  pointerEvents: string;
+  occluded: boolean;
+  topTag?: string;
+  topTestId?: string | null;
+}
+
 interface PendingRpc {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
@@ -355,6 +365,101 @@ export class CdpClient {
     return box;
   }
 
+  async getElementRect(selector: string): Promise<BoundingBox> {
+    const box = await this.evaluate((sel: string) => {
+      const el = document.querySelector(sel);
+      if (!el) return null;
+      const rect = el.getBoundingClientRect();
+      return {
+        x: rect.left,
+        y: rect.top,
+        width: rect.width,
+        height: rect.height,
+      };
+    }, selector);
+
+    if (!box) {
+      throw new Error(`Element not found for getElementRect: ${selector}`);
+    }
+    return box;
+  }
+
+  async getComputedStyles(selector: string, props: string[]): Promise<Record<string, string>> {
+    const result = await this.evaluate((sel: string, propList: string[]) => {
+      const el = document.querySelector(sel);
+      if (!el) return null;
+      const cs = window.getComputedStyle(el);
+      const out: Record<string, string> = {};
+      for (const prop of propList) {
+        let val = cs.getPropertyValue(prop);
+        if (!val) {
+          const kebab = prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
+          val = cs.getPropertyValue(kebab);
+        }
+        out[prop] = val.trim();
+      }
+      return out;
+    }, selector, props);
+
+    if (!result) {
+      throw new Error(`Element not found for getComputedStyles: ${selector}`);
+    }
+    return result;
+  }
+
+  async isElementHitTestable(selector: string): Promise<ElementHitTestResult> {
+    return this.evaluate((sel: string): ElementHitTestResult => {
+      const el = document.querySelector(sel);
+      if (!el) {
+        return {
+          exists: false,
+          visible: false,
+          opacity: '0',
+          pointerEvents: 'none',
+          occluded: true,
+          topTestId: null,
+        };
+      }
+      const cs = window.getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      const opacity = cs.opacity;
+      const pointerEvents = cs.pointerEvents;
+      const visible =
+        rect.width > 0 &&
+        rect.height > 0 &&
+        cs.display !== 'none' &&
+        cs.visibility !== 'hidden' &&
+        parseFloat(opacity) > 0;
+      const inViewport =
+        rect.width > 0 &&
+        rect.height > 0 &&
+        rect.right > 0 &&
+        rect.bottom > 0 &&
+        rect.left < window.innerWidth &&
+        rect.top < window.innerHeight;
+      const cx = Math.min(window.innerWidth - 1, Math.max(0, rect.left + rect.width / 2));
+      const cy = Math.min(window.innerHeight - 1, Math.max(0, rect.top + rect.height / 2));
+      const topEl = inViewport ? document.elementFromPoint(cx, cy) : null;
+      const topTag = topEl ? topEl.tagName.toLowerCase() : undefined;
+      const topTestId = topEl
+        ? topEl.getAttribute('data-testid') ??
+          topEl.closest('[data-testid]')?.getAttribute('data-testid') ??
+          null
+        : null;
+      const occluded = !inViewport || !topEl || !(topEl === el || el.contains(topEl));
+
+      return {
+        exists: true,
+        visible,
+        opacity,
+        pointerEvents,
+        occluded,
+        topTag,
+        topTestId,
+      };
+    }, selector);
+  }
+
   async click(selector: string, timeoutMs = 5_000): Promise<void> {
     await this.waitForSelector(selector, timeoutMs, { visible: true });
     const box = await this.getBoundingBox(selector);
@@ -375,6 +480,140 @@ export class CdpClient {
       y,
       button: 'left',
       clickCount: 1,
+    });
+  }
+
+  async clickAt(x: number, y: number): Promise<void> {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      throw new Error(`Invalid coordinates for clickAt: (${x}, ${y})`);
+    }
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x,
+      y,
+      button: 'none',
+      buttons: 0,
+    });
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x,
+      y,
+      button: 'left',
+      buttons: 1,
+      clickCount: 1,
+    });
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x,
+      y,
+      button: 'left',
+      buttons: 0,
+      clickCount: 1,
+    });
+  }
+
+  async hover(selector: string, timeoutMs = 5_000): Promise<void> {
+    await this.waitForSelector(selector, timeoutMs, { visible: true });
+    const box = await this.getBoundingBox(selector);
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: box.x + box.width / 2,
+      y: box.y + box.height / 2,
+      button: 'none',
+      buttons: 0,
+    });
+  }
+
+  async drag(
+    startX: number,
+    startY: number,
+    endX: number,
+    endY: number,
+    steps = 12
+  ): Promise<void> {
+    if (
+      !Number.isFinite(startX) ||
+      !Number.isFinite(startY) ||
+      !Number.isFinite(endX) ||
+      !Number.isFinite(endY)
+    ) {
+      throw new Error(
+        `Invalid coordinates for drag: (${startX}, ${startY}) -> (${endX}, ${endY})`
+      );
+    }
+    const totalSteps = Math.max(1, Math.round(steps));
+
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: startX,
+      y: startY,
+      button: 'none',
+      buttons: 0,
+    });
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x: startX,
+      y: startY,
+      button: 'left',
+      buttons: 1,
+      clickCount: 1,
+    });
+
+    for (let i = 1; i <= totalSteps; i++) {
+      const t = i / totalSteps;
+      const x = startX + (endX - startX) * t;
+      const y = startY + (endY - startY) * t;
+      await this.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x,
+        y,
+        button: 'left',
+        buttons: 1,
+      });
+      await new Promise((r) => setTimeout(r, 12));
+    }
+
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x: endX,
+      y: endY,
+      button: 'left',
+      buttons: 0,
+      clickCount: 1,
+    });
+  }
+
+  async dragElement(
+    selector: string,
+    deltaX: number,
+    deltaY: number,
+    steps = 12
+  ): Promise<void> {
+    await this.waitForSelector(selector, 5_000, { visible: true });
+    const box = await this.getBoundingBox(selector);
+    const startX = box.x + box.width / 2;
+    const startY = box.y + box.height / 2;
+    await this.drag(startX, startY, startX + deltaX, startY + deltaY, steps);
+  }
+
+  async wheel(selector: string, deltaX: number, deltaY: number): Promise<void> {
+    await this.waitForSelector(selector, 5_000, { visible: true });
+    const box = await this.getBoundingBox(selector);
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x,
+      y,
+      button: 'none',
+      buttons: 0,
+    });
+    await this.send('Input.dispatchMouseEvent', {
+      type: 'mouseWheel',
+      x,
+      y,
+      deltaX,
+      deltaY,
     });
   }
 
@@ -478,7 +717,72 @@ export class CdpClient {
     }, selector);
   }
 
-  async sampleCanvasColors(selector: string): Promise<CanvasSampleResult> {
+  async setEmulatedMedia(features: Array<{ name: string; value: string }>): Promise<void> {
+    await this.send('Emulation.setEmulatedMedia', { features });
+    await this.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => resolve());
+        })
+    );
+  }
+
+  async captureScreenshot(clip?: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }): Promise<Buffer> {
+    const shot = await this.send<{ data: string }>('Page.captureScreenshot', {
+      format: 'png',
+      ...(clip
+        ? {
+            clip: {
+              x: Math.max(0, clip.x),
+              y: Math.max(0, clip.y),
+              width: Math.max(1, clip.width),
+              height: Math.max(1, clip.height),
+              scale: 1,
+            },
+          }
+        : {}),
+    });
+    return Buffer.from(shot.data, 'base64');
+  }
+
+  async setViewport(width: number, height: number, deviceScaleFactor = 1): Promise<void> {
+    await this.send('Emulation.setDeviceMetricsOverride', {
+      width: Math.max(1, Math.round(width)),
+      height: Math.max(1, Math.round(height)),
+      deviceScaleFactor,
+      mobile: false,
+    });
+    await this.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => resolve());
+          });
+        })
+    );
+  }
+
+  async clearViewport(): Promise<void> {
+    await this.send('Emulation.clearDeviceMetricsOverride', {});
+    await this.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => resolve());
+          });
+        })
+    );
+  }
+
+  async sampleCanvasColors(
+    selector: string,
+    bgRgb?: [number, number, number]
+  ): Promise<CanvasSampleResult> {
     await this.waitForSelector(selector, 8_000, { visible: true });
     const box = await this.getBoundingBox(selector);
 
@@ -493,64 +797,95 @@ export class CdpClient {
       },
     });
 
-    return this.evaluate(async (base64Png: string, cssW: number, cssH: number) => {
-      const img = new Image();
-      await new Promise<void>((resolve, reject) => {
-        img.onload = () => resolve();
-        img.onerror = () => reject(new Error('Failed to decode screenshot PNG in renderer'));
-        img.src = `data:image/png;base64,${base64Png}`;
-      });
+    return this.evaluate(
+      async (
+        base64Png: string,
+        cssW: number,
+        cssH: number,
+        providedBg: [number, number, number] | null
+      ) => {
+        const parseRgb = (colorStr: string | null | undefined): [number, number, number] | null => {
+          if (!colorStr) return null;
+          const m = colorStr.match(
+            /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+))?\s*\)/
+          );
+          if (!m) return null;
+          if (m[4] !== undefined && Number(m[4]) === 0) return null;
+          return [Math.round(Number(m[1])), Math.round(Number(m[2])), Math.round(Number(m[3]))];
+        };
 
-      const w = Math.max(1, img.naturalWidth || Math.round(cssW));
-      const h = Math.max(1, img.naturalHeight || Math.round(cssH));
-      const offscreen = document.createElement('canvas');
-      offscreen.width = w;
-      offscreen.height = h;
-      const ctx = offscreen.getContext('2d');
-      if (!ctx) {
-        throw new Error('Could not create 2D context for canvas screenshot decoding');
-      }
-      ctx.drawImage(img, 0, 0, w, h);
-      const data = ctx.getImageData(0, 0, w, h).data;
+        const img = new Image();
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve();
+          img.onerror = () => reject(new Error('Failed to decode screenshot PNG in renderer'));
+          img.src = `data:image/png;base64,${base64Png}`;
+        });
 
-      const grid = 24;
-      const distinct = new Set<number>();
-      const samplePixels: Array<[number, number, number, number]> = [];
-      let totalSamples = 0;
-      let nonBgCount = 0;
-
-      for (let gy = 0; gy < grid; gy++) {
-        const py = Math.min(h - 1, Math.floor(((gy + 0.5) / grid) * h));
-        for (let gx = 0; gx < grid; gx++) {
-          const px = Math.min(w - 1, Math.floor(((gx + 0.5) / grid) * w));
-          const idx = (py * w + px) * 4;
-          const r = data[idx];
-          const g = data[idx + 1];
-          const b = data[idx + 2];
-          const a = data[idx + 3];
-
-          const key = (r << 16) | (g << 8) | b;
-          distinct.add(key);
-
-          // #0f172a = (15, 23, 42)
-          if (Math.abs(r - 15) > 6 || Math.abs(g - 23) > 6 || Math.abs(b - 42) > 6) {
-            nonBgCount++;
-          }
-          if (samplePixels.length < 64) {
-            samplePixels.push([r, g, b, a]);
-          }
-          totalSamples++;
+        const w = Math.max(1, img.naturalWidth || Math.round(cssW));
+        const h = Math.max(1, img.naturalHeight || Math.round(cssH));
+        const offscreen = document.createElement('canvas');
+        offscreen.width = w;
+        offscreen.height = h;
+        const ctx = offscreen.getContext('2d');
+        if (!ctx) {
+          throw new Error('Could not create 2D context for canvas screenshot decoding');
         }
-      }
+        ctx.drawImage(img, 0, 0, w, h);
+        const data = ctx.getImageData(0, 0, w, h).data;
 
-      return {
-        width: w,
-        height: h,
-        distinctColors: distinct.size,
-        nonBackgroundRatio: totalSamples > 0 ? nonBgCount / totalSamples : 0,
-        samplePixels,
-      };
-    }, shot.data, box.width, box.height);
+        const resolvedBg: [number, number, number] =
+          providedBg && providedBg.length === 3
+            ? [providedBg[0], providedBg[1], providedBg[2]]
+            : parseRgb(window.getComputedStyle(document.body).backgroundColor) ??
+              parseRgb(window.getComputedStyle(document.documentElement).backgroundColor) ?? [
+                data[0],
+                data[1],
+                data[2],
+              ];
+        const [bgR, bgG, bgB] = resolvedBg;
+
+        const grid = 24;
+        const distinct = new Set<number>();
+        const samplePixels: Array<[number, number, number, number]> = [];
+        let totalSamples = 0;
+        let nonBgCount = 0;
+
+        for (let gy = 0; gy < grid; gy++) {
+          const py = Math.min(h - 1, Math.floor(((gy + 0.5) / grid) * h));
+          for (let gx = 0; gx < grid; gx++) {
+            const px = Math.min(w - 1, Math.floor(((gx + 0.5) / grid) * w));
+            const idx = (py * w + px) * 4;
+            const r = data[idx];
+            const g = data[idx + 1];
+            const b = data[idx + 2];
+            const a = data[idx + 3];
+
+            const key = (r << 16) | (g << 8) | b;
+            distinct.add(key);
+
+            if (Math.abs(r - bgR) > 6 || Math.abs(g - bgG) > 6 || Math.abs(b - bgB) > 6) {
+              nonBgCount++;
+            }
+            if (samplePixels.length < 64) {
+              samplePixels.push([r, g, b, a]);
+            }
+            totalSamples++;
+          }
+        }
+
+        return {
+          width: w,
+          height: h,
+          distinctColors: distinct.size,
+          nonBackgroundRatio: totalSamples > 0 ? nonBgCount / totalSamples : 0,
+          samplePixels,
+        };
+      },
+      shot.data,
+      box.width,
+      box.height,
+      bgRgb ?? null
+    );
   }
 
   async close(): Promise<void> {
