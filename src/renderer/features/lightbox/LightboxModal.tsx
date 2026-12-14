@@ -376,6 +376,17 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
           </button>
           <button
             type="button"
+            data-testid="lightbox-location-btn"
+            disabled={!detail}
+            className="lb-btn"
+            onClick={() => setShowInfo(true)}
+            title="View, extract, or edit photo coordinates"
+          >
+            <Icon name="pin" size={14} />
+            Location
+          </button>
+          <button
+            type="button"
             disabled={!detail}
             className="lb-btn"
             onClick={() => void handleArchive()}

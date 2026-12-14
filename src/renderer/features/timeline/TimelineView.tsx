@@ -203,6 +203,62 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
     return arr;
   }, [buckets, loadedBuckets]);
 
+  const navigateLightbox = useCallback(
+    async (delta: number) => {
+      if (!activeLightboxId || !window.gphotos) return;
+      let currentGlobalIdx = -1;
+      for (const b of buckets) {
+        const items = loadedBuckets[b.bucketKey];
+        if (!items) continue;
+        const localIdx = items.findIndex((i) => i.id === activeLightboxId);
+        if (localIdx >= 0) {
+          currentGlobalIdx = b.startOffset + localIdx;
+          break;
+        }
+      }
+      if (currentGlobalIdx < 0) {
+        const fallbackIdx = flatLoadedItems.findIndex((i) => i.id === activeLightboxId);
+        const next = fallbackIdx >= 0 ? flatLoadedItems[fallbackIdx + delta] : undefined;
+        if (next) setActiveLightboxId(next.id);
+        return;
+      }
+
+      const targetGlobalIdx = currentGlobalIdx + delta;
+      if (targetGlobalIdx < 0) return;
+
+      const targetBucket = buckets.find(
+        (b) => targetGlobalIdx >= b.startOffset && targetGlobalIdx < b.startOffset + b.count
+      );
+      if (!targetBucket) return;
+
+      const loadedTarget = loadedBuckets[targetBucket.bucketKey];
+      const localTargetIdx = targetGlobalIdx - targetBucket.startOffset;
+      if (loadedTarget && loadedTarget[localTargetIdx]) {
+        setActiveLightboxId(loadedTarget[localTargetIdx].id);
+        return;
+      }
+
+      const fetched = await window.gphotos.getTimelineRange(targetGlobalIdx, 1, filter);
+      if (fetched[0]) {
+        setActiveLightboxId(fetched[0].id);
+      }
+      if (!loadedBuckets[targetBucket.bucketKey] && !loadingKeysRef.current.has(targetBucket.bucketKey)) {
+        loadingKeysRef.current.add(targetBucket.bucketKey);
+        try {
+          const allItems = await window.gphotos.getTimelineRange(
+            targetBucket.startOffset,
+            Math.min(1000, targetBucket.count),
+            filter
+          );
+          setLoadedBuckets((prev) => ({ ...prev, [targetBucket.bucketKey]: allItems }));
+        } finally {
+          loadingKeysRef.current.delete(targetBucket.bucketKey);
+        }
+      }
+    },
+    [activeLightboxId, buckets, loadedBuckets, flatLoadedItems, filter]
+  );
+
   const handleJumpToBucket = (bucketKey: string) => {
     const target = bucketLayouts.find((b) => b.bucket.bucketKey === bucketKey);
     if (target && scrollRef.current) {
@@ -504,11 +560,7 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
           mediaId={activeLightboxId}
           onClose={() => setActiveLightboxId(null)}
           onNavigate={(delta) => {
-            const idx = flatLoadedItems.findIndex((i) => i.id === activeLightboxId);
-            if (idx >= 0) {
-              const next = flatLoadedItems[idx + delta];
-              if (next) setActiveLightboxId(next.id);
-            }
+            void navigateLightbox(delta);
           }}
           onMutated={() => void reloadBuckets()}
         />

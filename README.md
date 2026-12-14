@@ -34,14 +34,15 @@ Tracked conversation-by-conversation as features are requested, planned, and shi
   - **Arrange Drive (`DrivesView` -> `Arrange Drive`):** Mandatory Dry-Run Preview, Live/Edit pair keeping, automatic Read-Only NTFS Move guard (`Copy` enforced cleanly on read-only volumes), atomic temp-file writes, and one-click JSON-manifest **Undo** backed by `organize_jobs` (Schema V3).
 - **M2 — Native macOS `Photos.app` Chrome, Custom Icon, Themes & Motion *(2026-12-14 — Implemented)*:**
   - Switched window shell to macOS `hiddenInset` with native traffic light clearance (`titleBarStyle: 'hiddenInset'`), full-height frosted charcoal sidebar housing custom Polaroid flower `resources/icon.png` (`data-testid="app-brand-icon"`), neutral `#1c1c1e` Charcoal / `#ffffff` Alabaster themes with Apple System Blue (`#0a84ff` / `#007aff`), removed AI `.stagger` overshoot animations, added `.maplibregl-marker-covered` occlusion rule, and tightened critically damped motion curves (`cubic-bezier(0.22, 1, 0.36, 1)`).
+- **M3 — Lightbox Actions, Alignment & Explore/Timeline Polish *(2026-12-14 — Implemented)*:**
+  - Routed `ExploreView` category cards directly to exact SQL `ai:get-category-items` results with inline `LightboxModal` drill-down & count parity, added Suggested Smart Album creation toast, enabled cross-month-bucket Lightbox navigation across unloaded buckets in `TimelineView`, fixed `.zoom-controls .zoom-label` text wrapping, exposed Lightbox `Location` quick action + theme-aware `InfoPanel` tokens, uniformly aligned `UtilitiesView` cards, and wired `onMutated` callbacks across `AskPhotosView` and `PlacesMapView`.
 
 ---
 
 ### Queued & Upcoming Features (User Requests)
 
 1. **UI/UX Overhaul & Feature Parity Phases *(Phase-by-phase — [`docs/ROADMAP.md`](./docs/ROADMAP.md))***
-   - **M3 — Alignment & Explore/Timeline Polish *(Next)*:** Lightbox & Inspector button/action refinement, cross-bucket Timeline Lightbox navigation, smart album toast & callback polish, toolbar alignment.
-   - **M4 — 3D Globe Back-Side Occlusion:** Spherical horizon culling so far-side pins never bleed through or intercept clicks on the opposite side of the Earth.
+   - **M4 — 3D Globe Back-Side Occlusion *(Next)*:** Spherical horizon culling so far-side pins never bleed through or intercept clicks on the opposite side of the Earth.
    - **M5–Phase 5 — Power Features:** `Years | Months | Days | All Photos` switcher, Touch ID locked `Hidden` / `Recently Deleted`, interactive face bounding-box overlay & merge undo, non-destructive photo/video editor, Memories & Slideshows.
 
 ---

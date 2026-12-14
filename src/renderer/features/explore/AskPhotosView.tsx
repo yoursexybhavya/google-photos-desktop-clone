@@ -3,7 +3,7 @@ import type { AskPhotosResult, TierBProviderId, TierCProviderId } from '../../..
 import { LightboxModal } from '../lightbox/LightboxModal';
 import { Icon } from '../../icons';
 
-export function AskPhotosView(): React.ReactElement {
+export function AskPhotosView({ onMutatedSummary }: { onMutatedSummary?: () => void } = {}): React.ReactElement {
   const [question, setQuestion] = useState('');
   const [provider, setProvider] = useState<'auto' | 'offline' | TierBProviderId | TierCProviderId>('auto');
   const [loading, setLoading] = useState(false);
@@ -106,7 +106,12 @@ export function AskPhotosView(): React.ReactElement {
               if (next) setLightboxId(next.id);
             }
           }}
-          onMutated={() => void 0}
+          onMutated={() => {
+            onMutatedSummary?.();
+            if (window.gphotos && result.question) {
+              void window.gphotos.askPhotos(result.question, provider).then(setResult);
+            }
+          }}
         />
       )}
     </div>

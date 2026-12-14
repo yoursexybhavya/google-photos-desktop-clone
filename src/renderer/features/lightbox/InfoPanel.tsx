@@ -425,7 +425,7 @@ export function InfoPanel({ detail, onDetailUpdated, onOpenOnMap }: InfoPanelPro
           )}
         </div>
         {storageFeedback && (
-          <div className="ib-sub" style={{ marginTop: 6, color: '#cfe2ff' }}>
+          <div className="ib-sub" style={{ marginTop: 6, color: 'var(--accent-ink)' }}>
             {storageFeedback}
           </div>
         )}

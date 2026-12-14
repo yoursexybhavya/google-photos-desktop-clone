@@ -261,7 +261,7 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
     }
     try {
       if (window.gphotos) {
-        const list = await window.gphotos.getCityItems(entry.country, entry.city, false);
+        const list = await window.gphotos.getCityItems(entry.country, entry.city, false, entry.region);
         setSelectedPlaceItems(list);
       }
     } finally {
@@ -713,7 +713,11 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
             const next = idx >= 0 ? lightboxState.items[idx + delta] : undefined;
             if (next) setLightboxState((prev) => (prev ? { ...prev, activeId: next.id } : null));
           }}
-          onMutated={() => void refreshClusters()}
+          onMutated={() => {
+            void refreshClusters();
+            void refreshDirectory();
+            if (selectedPlace) void handleOpenPlaceEntry(selectedPlace);
+          }}
           onOpenOnMap={(target) => {
             setLightboxState(null);
             onJumpToMap?.(target);

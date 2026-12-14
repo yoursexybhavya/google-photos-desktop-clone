@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import type { ExploreSummary } from '../../../shared/platform-bridge';
+import type { ExploreCategoryKey, ExploreSummary, TimelineItemDescriptor } from '../../../shared/platform-bridge';
+import { LightboxModal } from '../lightbox/LightboxModal';
 import { AskPhotosView } from './AskPhotosView';
 import { AiSettingsView } from './AiSettingsView';
 import { Icon } from '../../icons';
@@ -18,6 +19,16 @@ export function ExploreView({ onSearchQuery }: ExploreViewProps): React.ReactEle
   const [tab, setTab] = useState<'categories' | 'ask' | 'settings'>('categories');
   const [summary, setSummary] = useState<ExploreSummary | null>(null);
   const [indexing, setIndexing] = useState(false);
+  const [activeCat, setActiveCat] = useState<{
+    key: ExploreCategoryKey;
+    label: string;
+    totalCount: number;
+    items: TimelineItemDescriptor[];
+  } | null>(null);
+  const [catLoading, setCatLoading] = useState(false);
+  const [catLightboxId, setCatLightboxId] = useState<string | null>(null);
+  const [albumToast, setAlbumToast] = useState<string | null>(null);
+  const [creatingAlbumTitle, setCreatingAlbumTitle] = useState<string | null>(null);
 
   const loadSummary = async () => {
     if (!window.gphotos) return;
@@ -28,12 +39,38 @@ export function ExploreView({ onSearchQuery }: ExploreViewProps): React.ReactEle
     void loadSummary();
   }, []);
 
+  const openCategory = async (key: ExploreCategoryKey, label: string) => {
+    if (!window.gphotos) return;
+    setCatLoading(true);
+    try {
+      const res = await window.gphotos.getExploreCategoryItems(key, 1000, 0);
+      setActiveCat({ key: res.key, label: res.label || label, totalCount: res.totalCount, items: res.items });
+    } finally {
+      setCatLoading(false);
+    }
+  };
+
+  const handleCreateSuggestedAlbum = async (title: string, mediaIds: string[], count: number) => {
+    if (!window.gphotos || creatingAlbumTitle) return;
+    setCreatingAlbumTitle(title);
+    try {
+      await window.gphotos.createAlbum(title, 'Auto-suggested from AI Explore', mediaIds);
+      setAlbumToast(`Created album “${title}” (${count} items)`);
+      window.setTimeout(() => {
+        setAlbumToast((cur) => (cur?.includes(title) ? null : cur));
+      }, 4000);
+    } finally {
+      setCreatingAlbumTitle(null);
+    }
+  };
+
   const handleRunTierA = async () => {
     if (!window.gphotos) return;
     setIndexing(true);
     try {
       await window.gphotos.runTierAIndexing();
       await loadSummary();
+      if (activeCat) await openCategory(activeCat.key, activeCat.label);
     } finally {
       setIndexing(false);
     }
@@ -47,7 +84,10 @@ export function ExploreView({ onSearchQuery }: ExploreViewProps): React.ReactEle
             key={t.id}
             type="button"
             data-testid={`explore-tab-${t.id}`}
-            onClick={() => setTab(t.id)}
+            onClick={() => {
+              setTab(t.id);
+              if (t.id !== 'categories') setActiveCat(null);
+            }}
             className={`pill${tab === t.id ? ' is-active' : ''}`}
           >
             <Icon name={t.icon} size={15} />
@@ -67,14 +107,76 @@ export function ExploreView({ onSearchQuery }: ExploreViewProps): React.ReactEle
         </button>
       </div>
 
-      {tab === 'categories' && summary && (
+      {albumToast && (
+        <div className="note good" data-testid="smart-album-toast" role="status">
+          {albumToast}
+        </div>
+      )}
+
+      {tab === 'categories' && activeCat ? (
+        <div data-testid="explore-category-view" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <button
+              type="button"
+              className="back-link"
+              data-testid="explore-category-back"
+              onClick={() => setActiveCat(null)}
+            >
+              <Icon name="chevronLeft" size={15} />
+              Categories
+            </button>
+            <strong style={{ fontSize: 16 }}>{activeCat.label}</strong>
+            <span data-testid="explore-category-count" className="muted tnum" style={{ fontSize: 13 }}>
+              {activeCat.totalCount.toLocaleString()} item(s)
+            </span>
+          </div>
+
+          {catLoading ? (
+            <div className="muted" style={{ padding: 20, fontSize: 13 }}>Loading items…</div>
+          ) : activeCat.items.length === 0 ? (
+            <div className="empty-state">No items in this category yet.</div>
+          ) : (
+            <div className="explore-cat-grid">
+              {activeCat.items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-testid={`explore-category-tile-${item.id}`}
+                  className="explore-cat-tile"
+                  onClick={() => setCatLightboxId(item.id)}
+                >
+                  <img src={item.thumbUrl} loading="lazy" alt="" />
+                  {item.mediaType === 'video' && <span className="explore-tile-badge">▶</span>}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {catLightboxId && (
+            <LightboxModal
+              mediaId={catLightboxId}
+              onClose={() => setCatLightboxId(null)}
+              onNavigate={(delta) => {
+                const idx = activeCat.items.findIndex((i) => i.id === catLightboxId);
+                const next = idx >= 0 ? activeCat.items[idx + delta] : undefined;
+                if (next) setCatLightboxId(next.id);
+              }}
+              onMutated={() => {
+                void openCategory(activeCat.key, activeCat.label);
+                void loadSummary();
+              }}
+            />
+          )}
+        </div>
+      ) : tab === 'categories' && summary ? (
         <>
           <div className="cat-grid">
             {summary.categories.map((cat) => (
               <button
                 key={cat.key}
                 type="button"
-                onClick={() => onSearchQuery(cat.query)}
+                data-testid={`explore-category-${cat.key}`}
+                onClick={() => void openCategory(cat.key, cat.label)}
                 className="cat-card"
               >
                 {cat.coverThumbUrl ? (
@@ -111,20 +213,23 @@ export function ExploreView({ onSearchQuery }: ExploreViewProps): React.ReactEle
                   <button
                     key={alb.title}
                     type="button"
-                    onClick={() => void window.gphotos?.createAlbum(alb.title, 'Auto-suggested from AI Explore', alb.mediaIds)}
+                    data-testid={`smart-album-btn-${alb.title}`}
+                    disabled={creatingAlbumTitle === alb.title}
+                    onClick={() => void handleCreateSuggestedAlbum(alb.title, alb.mediaIds, alb.count)}
                     className="btn btn-sm"
                   >
                     <Icon name="plus" size={14} />
-                    Create “{alb.title}” <span className="muted tnum">({alb.count})</span>
+                    {creatingAlbumTitle === alb.title ? 'Creating…' : `Create “${alb.title}”`}{' '}
+                    <span className="muted tnum">({alb.count})</span>
                   </button>
                 ))}
               </div>
             </div>
           )}
         </>
-      )}
+      ) : null}
 
-      {tab === 'ask' && <AskPhotosView />}
+      {tab === 'ask' && <AskPhotosView onMutatedSummary={() => void loadSummary()} />}
       {tab === 'settings' && <AiSettingsView onChanged={() => void loadSummary()} />}
     </div>
   );
