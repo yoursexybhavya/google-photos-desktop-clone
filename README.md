@@ -29,16 +29,15 @@ Tracked conversation-by-conversation as features are requested, planned, and shi
 - **People & Face Clustering (`Phase 6` + `74ecb2c` + `d76e19e`):** On-device face & pet clustering, offline persistent face thumbnails/cache when external drives are disconnected, mega-cluster splitting, visual `Merge into…` candidate similarity picker, and **multi-select batch face merging** (`Select Suggested`, `Select Visible`, `Clear`, single-transaction `people:merge-batch` preserving existing named targets).
 - **Search, Explore & Deduplication (`Phase 7A–7B` + `22b7a57`):** MobileCLIP-S2 semantic search, Apple Vision OCR & scene classification (V2 document/receipt cleanup), BK-Tree perceptual deduplication, Ask Photos local RAG & Explore categories, plus Windows parity (`Phase 9`).
 - **FOTOSK Branding, Dock Lifecycle & Direct Original Actions (`7fb101f`, `74ecb2c`, `12ad6cd`):** Custom FOTOSK icon & macOS Dock window-reopen behavior, auto-updater integration, and **Copy Original Image** / **Save Original File to Device** / **Reveal in Finder** buttons directly in Lightbox and InfoPanel.
+- **Connected Phone Import & Drive Organizer *(2026-12-14 — Phases D1–D3 Implemented; [Spec](./docs/superpowers/specs/2026-12-14-phone-import-and-drive-organizer-design.md) / [Plan](./docs/superpowers/plans/2026-12-14-phone-import-and-drive-organizer.md))***:
+  - **Import from Phone (`DrivesView` -> `Import from Phone`):** Auto-detects USB iPhones/iPads (`ImageCaptureCore` in `DeviceImporter.swift`), Android devices (`adb` probe), mounted SD cards, and phone backup folders; copies Photos, Live Photos (`.heic+.mov/.mp4`), RAWs, Videos, Screenshots, **Documents**, and **Downloads** into `Google Photos Organized/<YYYY>/<MMM - YYYY>` and `Phone Documents & Downloads/{Screenshots,Documents,Downloads}/<YYYY>` with SHA-256 deduplication and optional auto-indexing.
+  - **Arrange Drive (`DrivesView` -> `Arrange Drive`):** Mandatory Dry-Run Preview, Live/Edit pair keeping, automatic Read-Only NTFS Move guard (`Copy` enforced cleanly on read-only volumes), atomic temp-file writes, and one-click JSON-manifest **Undo** backed by `organize_jobs` (Schema V3).
 
 ---
 
 ### Queued & Upcoming Features (User Requests)
 
-1. **Connected Phone Import & Drive Organizer *(Requested 2026-12-14 — Design Spec Written, Pending Approval)***
-   - Full spec: [`docs/superpowers/specs/2026-12-14-phone-import-and-drive-organizer-design.md`](./docs/superpowers/specs/2026-12-14-phone-import-and-drive-organizer-design.md).
-   - **Direct Mobile Phone Data Copy (`ImageCaptureCore` + Android ADB / SD Card / Folder):** Auto-detect connected phones and removable storage in `Drives`; import Photos, Live Photos (`.heic+.mov/.mp4`), RAWs, Videos, Screenshots, **Documents**, and **Downloads** into categorized folders (`Google Photos Organized/YYYY/MMM - YYYY` and `Phone Documents & Downloads/{Screenshots,Documents,Downloads}/YYYY`) with SHA-256 deduplication and incremental skip.
-   - **Drive Structure Organizer / Arranger:** Dry-run Preview + Undoable Move (writable drives) or Copy (`Copy` enforced automatically on Read-Only NTFS volumes), preserving Live Photo & edit pairs cleanly.
-2. **UI/UX Overhaul & Feature Parity Phases *(Paused by request — [`docs/ROADMAP.md`](./docs/ROADMAP.md))***
+1. **UI/UX Overhaul & Feature Parity Phases *(Paused by request — [`docs/ROADMAP.md`](./docs/ROADMAP.md))***
    - **M2 — Native macOS `Photos.app` Chrome & Icon:** Bundled icon in sidebar header, `hiddenInset` vibrancy sidebar, charcoal/alabaster Light & Dark palettes, Apple System Blue tokens, critically damped motion.
    - **M3 — Alignment & Explore/Timeline Polish:** Cross-bucket Timeline Lightbox navigation, smart album toast & callback polish, toolbar layout polish.
    - **M4 — 3D Globe Back-Side Occlusion:** Spherical horizon culling so far-side pins never bleed through or intercept clicks on the opposite side of the Earth.
@@ -56,6 +55,7 @@ npm run build             # Build main + preload + Vite renderer
 
 # Verification suites
 npm run test:m1           # Core fixes, People batch merge & Copy/Save tests
+npm run test:organize     # Phone import & Drive organizer planner/executor/Swift tests
 npm run test:phase6       # Face detection & clustering pipeline
 npm run test:people-offline
 npm run test:readonly     # Verifies zero mutations on source drives

@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import type { DrivesSnapshot, OfflineCacheStats, ScanSummary } from '../../../shared/platform-bridge';
+import type { DrivesSnapshot, OfflineCacheStats, OrganizeJobRecord, ScanSummary } from '../../../shared/platform-bridge';
 import { Icon, type IconName } from '../../icons';
+import { DeviceImportPanel } from './DeviceImportPanel';
+import { DriveOrganizerPanel } from './DriveOrganizerPanel';
 
 function formatBytes(bytes: number | null): string {
   if (!bytes || bytes <= 0) return '—';
@@ -14,20 +16,24 @@ function formatTime(ms: number | null): string {
 }
 
 export function DrivesView(): React.ReactElement {
+  const [subTab, setSubTab] = useState<'library' | 'phone' | 'arrange'>('library');
   const [snapshot, setSnapshot] = useState<DrivesSnapshot>({ volumes: [], watchRoots: [] });
   const [cacheStats, setCacheStats] = useState<OfflineCacheStats | null>(null);
+  const [organizeJobs, setOrganizeJobs] = useState<OrganizeJobRecord[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [lastSummary, setLastSummary] = useState<ScanSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (!window.gphotos) return;
-    const [data, stats] = await Promise.all([
+    const [data, stats, jobs] = await Promise.all([
       window.gphotos.listDrives(),
       window.gphotos.getOfflineCacheStats(),
+      window.gphotos.listOrganizeJobs().catch(() => []),
     ]);
     setSnapshot(data);
     setCacheStats(stats);
+    setOrganizeJobs(jobs);
   }, []);
 
   useEffect(() => {
@@ -90,21 +96,60 @@ export function DrivesView(): React.ReactElement {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18, maxWidth: 860 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18, maxWidth: 880 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-        <div style={{ fontSize: 13, color: 'var(--ink-3)' }}>
-          Folders and external drives are indexed strictly read-only in-place using Volume UUIDs.
+        <div className="segmented" style={{ display: 'inline-flex', gap: 6 }}>
+          <button
+            type="button"
+            data-testid="drives-tab-library"
+            className={`pill${subTab === 'library' ? ' is-active' : ''}`}
+            onClick={() => setSubTab('library')}
+          >
+            <Icon name="drives" size={14} />
+            Library Drives
+          </button>
+          <button
+            type="button"
+            data-testid="drives-tab-phone"
+            className={`pill${subTab === 'phone' ? ' is-active' : ''}`}
+            onClick={() => setSubTab('phone')}
+          >
+            <Icon name="camera" size={14} />
+            Import from Phone
+          </button>
+          <button
+            type="button"
+            data-testid="drives-tab-arrange"
+            className={`pill${subTab === 'arrange' ? ' is-active' : ''}`}
+            onClick={() => setSubTab('arrange')}
+          >
+            <Icon name="folder" size={14} />
+            Arrange Drive
+          </button>
         </div>
-        <button
-          type="button"
-          disabled={busyId !== null}
-          onClick={() => void handleAddFolder()}
-          className="btn btn-accent-ghost"
-        >
-          <Icon name="usb" size={15} />
-          {busyId === '__adding__' ? 'Indexing…' : 'Add Folder / External Drive'}
-        </button>
+
+        {subTab === 'library' && (
+          <button
+            type="button"
+            disabled={busyId !== null}
+            onClick={() => void handleAddFolder()}
+            className="btn btn-accent-ghost"
+          >
+            <Icon name="usb" size={15} />
+            {busyId === '__adding__' ? 'Indexing…' : 'Add Folder / External Drive'}
+          </button>
+        )}
       </div>
+
+      {subTab === 'phone' ? (
+        <DeviceImportPanel volumes={snapshot.volumes} jobs={organizeJobs} onJobsChanged={() => void refresh()} />
+      ) : subTab === 'arrange' ? (
+        <DriveOrganizerPanel volumes={snapshot.volumes} jobs={organizeJobs} onJobsChanged={() => void refresh()} />
+      ) : (
+        <>
+          <div style={{ fontSize: 13, color: 'var(--ink-3)' }}>
+            Folders and external drives are indexed strictly read-only in-place using Volume UUIDs.
+          </div>
 
       {error && (
         <div className="note error">{error}</div>
@@ -242,6 +287,8 @@ export function DrivesView(): React.ReactElement {
             );
           })}
         </section>
+      )}
+        </>
       )}
     </div>
   );

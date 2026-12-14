@@ -3300,3 +3300,60 @@ select.input {
     transform: none;
   }
 }
+
+/* ==================== PHONE IMPORT & DRIVE ORGANIZER ===================== */
+.org-form-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.org-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.org-options-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px 14px;
+}
+.org-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.org-device-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.provider-row.is-selected-row {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface-2));
+}
+.org-tree-list {
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.org-tree-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12.5px;
+}
+.org-tree-path {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+}
