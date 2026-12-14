@@ -70,6 +70,8 @@ const api: DesktopApi = {
   renamePersonCluster: (clusterId: string, name: string, confirmMerge = false) =>
     ipcRenderer.invoke('people:rename', clusterId, name, confirmMerge),
   mergePersonClusters: (sourceId: string, targetId: string) => ipcRenderer.invoke('people:merge', sourceId, targetId),
+  mergePersonClustersBatch: (sourceIds: string[], targetId: string) =>
+    ipcRenderer.invoke('people:merge-batch', sourceIds, targetId),
   splitFacesFromCluster: (clusterId: string, faceIds: string[]) =>
     ipcRenderer.invoke('people:split-faces', clusterId, faceIds),
   setPersonHideMode: (clusterId: string, hideMode: 'none' | 'show_less' | 'blocked') =>

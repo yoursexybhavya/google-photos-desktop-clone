@@ -10,7 +10,7 @@ interface PersonDetailViewProps {
   cluster: PersonClusterRecord;
   allClusters?: PersonClusterRecord[];
   onBack: () => void;
-  onUpdated: () => void;
+  onUpdated: (focusClusterId?: string) => void;
 }
 
 export function PersonDetailView({ cluster, allClusters = [], onBack, onUpdated }: PersonDetailViewProps): React.ReactElement {
@@ -26,6 +26,8 @@ export function PersonDetailView({ cluster, allClusters = [], onBack, onUpdated 
   const [mergeCandidates, setMergeCandidates] = useState<MergeCandidateRecord[]>([]);
   const [mergeSearch, setMergeSearch] = useState('');
   const [mergeLoading, setMergeLoading] = useState(false);
+  const [selectedMergeIds, setSelectedMergeIds] = useState<Set<string>>(new Set());
+  const [mergingBatch, setMergingBatch] = useState(false);
   const [lightboxId, setLightboxId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -72,6 +74,7 @@ export function PersonDetailView({ cluster, allClusters = [], onBack, onUpdated 
   const handleOpenMergePicker = async () => {
     setMergePickerOpen(true);
     setMergeSearch('');
+    setSelectedMergeIds(new Set());
     if (!window.gphotos) return;
     setMergeLoading(true);
     try {
@@ -85,6 +88,39 @@ export function PersonDetailView({ cluster, allClusters = [], onBack, onUpdated 
       );
     } finally {
       setMergeLoading(false);
+    }
+  };
+
+  const toggleMergeCandidate = (clusterId: string) => {
+    setSelectedMergeIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(clusterId)) next.delete(clusterId);
+      else next.add(clusterId);
+      return next;
+    });
+  };
+
+  const handleConfirmBatchMerge = async () => {
+    if (!window.gphotos || selectedMergeIds.size === 0 || mergingBatch) return;
+    setMergingBatch(true);
+    try {
+      const selectedList = mergeCandidates.filter((c) => selectedMergeIds.has(c.clusterId));
+      const namedCandidate = !cluster.name ? selectedList.find((c) => Boolean(c.name?.trim())) : undefined;
+      const targetId = namedCandidate ? namedCandidate.clusterId : cluster.clusterId;
+      const sourceIds = namedCandidate
+        ? [cluster.clusterId, ...selectedList.filter((c) => c.clusterId !== targetId).map((c) => c.clusterId)]
+        : Array.from(selectedMergeIds);
+      await window.gphotos.mergePersonClustersBatch(sourceIds, targetId);
+      setMergePickerOpen(false);
+      setSelectedMergeIds(new Set());
+      if (namedCandidate) {
+        onUpdated(namedCandidate.clusterId);
+      } else {
+        await loadAll();
+        onUpdated();
+      }
+    } finally {
+      setMergingBatch(false);
     }
   };
 
@@ -267,7 +303,7 @@ export function PersonDetailView({ cluster, allClusters = [], onBack, onUpdated 
                   <div>
                     <div style={{ fontSize: 15, fontWeight: 700 }}>Merge {cluster.name || 'this person'} into…</div>
                     <div className="muted" style={{ fontSize: 12 }}>
-                      Pick by face photo (closest matches &amp; different-age candidates shown first)
+                      Select one or more matching groups to merge all at once
                     </div>
                   </div>
                 </div>
@@ -291,6 +327,64 @@ export function PersonDetailView({ cluster, allClusters = [], onBack, onUpdated 
                 autoFocus
               />
 
+              {!mergeLoading && filteredMergeCandidates.length > 0 && (() => {
+                const suggestedVisible = filteredMergeCandidates.filter((c) => c.similarity >= 0.45);
+                const allVisibleSelected = filteredMergeCandidates.every((c) => selectedMergeIds.has(c.clusterId));
+                return (
+                  <div className="mp-controls-row">
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {suggestedVisible.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          data-testid="merge-select-suggested-btn"
+                          onClick={() => {
+                            setSelectedMergeIds((prev) => {
+                              const next = new Set(prev);
+                              for (const c of suggestedVisible) next.add(c.clusterId);
+                              return next;
+                            });
+                          }}
+                        >
+                          Select Suggested ({suggestedVisible.length})
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        data-testid="merge-select-all-btn"
+                        onClick={() => {
+                          setSelectedMergeIds((prev) => {
+                            const next = new Set(prev);
+                            if (allVisibleSelected) {
+                              for (const c of filteredMergeCandidates) next.delete(c.clusterId);
+                            } else {
+                              for (const c of filteredMergeCandidates) next.add(c.clusterId);
+                            }
+                            return next;
+                          });
+                        }}
+                      >
+                        {allVisibleSelected ? 'Deselect Visible' : `Select Visible (${filteredMergeCandidates.length})`}
+                      </button>
+                      {selectedMergeIds.size > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          data-testid="merge-clear-btn"
+                          onClick={() => setSelectedMergeIds(new Set())}
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    {selectedMergeIds.size > 0 && (
+                      <span className="mp-selected-pill tnum">{selectedMergeIds.size} selected</span>
+                    )}
+                  </div>
+                );
+              })()}
+
               {mergeLoading ? (
                 <div className="muted" style={{ padding: 24, textAlign: 'center', fontSize: 13 }}>
                   Finding visual face matches…
@@ -304,21 +398,19 @@ export function PersonDetailView({ cluster, allClusters = [], onBack, onUpdated 
                   {filteredMergeCandidates.map((c) => {
                     const pct = Math.round(c.similarity * 100);
                     const isLikely = c.similarity >= 0.4;
+                    const isSelected = selectedMergeIds.has(c.clusterId);
                     return (
                       <button
                         key={c.clusterId}
                         type="button"
+                        aria-pressed={isSelected}
                         data-testid={`merge-candidate-${c.clusterId}`}
-                        className={`mp-card${isLikely ? ' is-suggested' : ''}`}
-                        onClick={() => {
-                          setMergePickerOpen(false);
-                          setMergePrompt({
-                            target: c,
-                            name: c.name || cluster.name || 'this person',
-                            viaRename: false,
-                          });
-                        }}
+                        className={`mp-card${isLikely ? ' is-suggested' : ''}${isSelected ? ' is-selected' : ''}`}
+                        onClick={() => toggleMergeCandidate(c.clusterId)}
                       >
+                        <span className={`mp-check${isSelected ? ' is-checked' : ''}`} aria-hidden="true">
+                          {isSelected && <Icon name="check" size={11} />}
+                        </span>
                         <div className="face-avatar mp-avatar">
                           {c.coverFaceUrl ? (
                             <img src={c.coverFaceUrl} loading="lazy" alt={c.name ?? ''} />
@@ -338,6 +430,42 @@ export function PersonDetailView({ cluster, allClusters = [], onBack, onUpdated 
                   })}
                 </div>
               )}
+
+              <div className="mp-footer">
+                <div className="muted tnum" style={{ fontSize: 12 }}>
+                  {selectedMergeIds.size === 0
+                    ? 'Click face groups above to select multiple'
+                    : (() => {
+                        const addFaces = mergeCandidates
+                          .filter((c) => selectedMergeIds.has(c.clusterId))
+                          .reduce((acc, c) => acc + c.faceCount, 0);
+                        return `${selectedMergeIds.size} ${selectedMergeIds.size === 1 ? 'group' : 'groups'} · +${addFaces.toLocaleString()} faces`;
+                      })()}
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setMergePickerOpen(false)}
+                    disabled={mergingBatch}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    data-testid="merge-batch-submit-btn"
+                    disabled={selectedMergeIds.size === 0 || mergingBatch}
+                    onClick={() => void handleConfirmBatchMerge()}
+                  >
+                    {mergingBatch
+                      ? 'Merging…'
+                      : selectedMergeIds.size > 0
+                        ? `Merge Selected (${selectedMergeIds.size})`
+                        : 'Merge Selected'}
+                  </button>
+                </div>
+              </div>
             </div>
           </div>,
           document.body

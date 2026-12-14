@@ -675,6 +675,7 @@ export interface DesktopApi {
   getPersonFaces(clusterId: string): Promise<PersonFaceSample[]>;
   renamePersonCluster(clusterId: string, name: string, confirmMerge?: boolean): Promise<RenameClusterResult>;
   mergePersonClusters(sourceId: string, targetId: string): Promise<void>;
+  mergePersonClustersBatch(sourceIds: string[], targetId: string): Promise<void>;
   splitFacesFromCluster(clusterId: string, faceIds: string[]): Promise<string | null>;
   setPersonHideMode(clusterId: string, hideMode: 'none' | 'show_less' | 'blocked'): Promise<void>;
   scanFaces(includePets?: boolean): Promise<{ processed: number; facesDetected: number; clustersCount: number }>;

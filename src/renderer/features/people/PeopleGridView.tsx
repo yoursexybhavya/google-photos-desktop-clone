@@ -47,7 +47,10 @@ export function PeopleGridView(): React.ReactElement {
         cluster={active}
         allClusters={clusters}
         onBack={() => setSelectedId(null)}
-        onUpdated={() => void refresh()}
+        onUpdated={(focusClusterId) => {
+          void refresh();
+          if (focusClusterId) setSelectedId(focusClusterId);
+        }}
       />
     );
   }

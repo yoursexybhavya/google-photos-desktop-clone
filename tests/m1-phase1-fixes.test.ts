@@ -12,7 +12,7 @@ import { assignIncrementalFaces, clusterAllFaces, float32ArrayToBlob } from '../
 import { runPairingPass } from '../src/main/indexer/pairing';
 import { answerAskPhotos, buildExploreSummary, getExploreCategoryItems } from '../src/main/ipc/ai-org-ipc';
 import { pickExportDestination } from '../src/main/ipc/albums-ipc';
-import { getPersonFaces, getPersonMedia, listPersonClusters, mergePersonClusters } from '../src/main/ipc/people-ipc';
+import { getPersonFaces, getPersonMedia, listPersonClusters, mergePersonClusters, mergePersonClustersBatch } from '../src/main/ipc/people-ipc';
 import { getCityItems, getViewportPlacesItems } from '../src/main/ipc/places-ipc';
 import { keepDuplicatePick, runTierAIndexing } from '../src/main/ipc/search-ipc';
 import {
@@ -655,6 +655,34 @@ function testPlacesAndPeopleAuditFixes(tempDir: string): void {
     assert.equal(listPersonClusters(libraryDb, stubServer).some((c) => c.clusterId === 'c1'), false);
     assert.equal(getPersonMedia(libraryDb, stubServer, 'c1').length, 0);
     assert.equal(getPersonFaces(libraryDb, stubServer, 'c1').length, 0);
+
+    // Batch merge c3 & c4 (plus duplicate/self target id) into c1 -> sources removed, faces consolidated, counts synced
+    insertMedia(libraryDb, { id: 'p-batch-3', relPath: 'Photos/B3.jpg', filename: 'B3.jpg', isTrashed: 0 });
+    insertMedia(libraryDb, { id: 'p-batch-4', relPath: 'Photos/B4.jpg', filename: 'B4.jpg', isTrashed: 0 });
+    libraryDb
+      .prepare(
+        "INSERT INTO person_clusters (cluster_id, name, cover_face_id, entity_type, hide_mode, centroid_blob, face_count, updated_at) VALUES ('c3', NULL, 'f-b3', 'human', 'none', ?, 1, 1), ('c4', NULL, 'f-b4', 'human', 'none', ?, 1, 1)"
+      )
+      .run(zeroVec, zeroVec);
+    libraryDb
+      .prepare(
+        "INSERT INTO faces (face_id, media_id, cluster_id, bbox_norm_json, quality_score, embedding_blob, created_at) VALUES ('f-b3', 'p-batch-3', 'c3', '{}', 0.9, ?, 1), ('f-b4', 'p-batch-4', 'c4', '{}', 0.85, ?, 1)"
+      )
+      .run(zeroVec, zeroVec);
+    mergePersonClustersBatch(libraryDb, ['c3', 'c4', 'c1', 'c3'], 'c1');
+    const remainingSources = libraryDb
+      .prepare("SELECT COUNT(*) AS n FROM person_clusters WHERE cluster_id IN ('c3', 'c4')")
+      .get() as { n: number };
+    assert.equal(remainingSources.n, 0);
+    const c1AfterBatch = libraryDb
+      .prepare('SELECT face_count, cover_face_id FROM person_clusters WHERE cluster_id = ?')
+      .get('c1') as { face_count: number; cover_face_id: string | null };
+    assert.equal(c1AfterBatch.face_count, 2);
+    assert.equal(c1AfterBatch.cover_face_id, 'f-b3');
+    const mergeLogRows = libraryDb
+      .prepare('SELECT COUNT(*) AS n FROM cluster_merges WHERE target_cluster_id = ?')
+      .get('c1') as { n: number };
+    assert.equal(mergeLogRows.n, 3); // c2->c1 plus c3->c1, c4->c1
   } finally {
     dbs.close();
   }

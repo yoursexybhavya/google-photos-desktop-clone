@@ -234,24 +234,41 @@ export function getMergeCandidates(
   return candidates;
 }
 
-export function mergePersonClusters(db: Database.Database, sourceClusterId: string, targetClusterId: string): void {
-  if (sourceClusterId === targetClusterId) return;
+export function mergePersonClustersBatch(
+  db: Database.Database,
+  sourceClusterIds: string[],
+  targetClusterId: string
+): void {
+  const sources = Array.from(new Set(sourceClusterIds)).filter((id) => Boolean(id) && id !== targetClusterId);
+  if (sources.length === 0) return;
+
+  const placeholders = sources.map(() => '?').join(',');
   const affectedMedia = (
-    db.prepare('SELECT DISTINCT media_id FROM faces WHERE cluster_id = ?').all(sourceClusterId) as Array<{ media_id: string }>
+    db
+      .prepare(`SELECT DISTINCT media_id FROM faces WHERE cluster_id IN (${placeholders})`)
+      .all(...sources) as Array<{ media_id: string }>
   ).map((r) => r.media_id);
 
+  const now = Date.now();
+  const insMerge = db.prepare(
+    'INSERT INTO cluster_merges (merge_id, source_cluster_id, target_cluster_id, merged_at) VALUES (?, ?, ?, ?)'
+  );
+  const updFaces = db.prepare('UPDATE faces SET cluster_id = ?, is_manual_override = 1 WHERE cluster_id = ?');
+  const delCluster = db.prepare('DELETE FROM person_clusters WHERE cluster_id = ?');
+
   const tx = db.transaction(() => {
-    db.prepare('INSERT INTO cluster_merges (merge_id, source_cluster_id, target_cluster_id, merged_at) VALUES (?, ?, ?, ?)').run(
-      crypto.randomUUID(),
-      sourceClusterId,
-      targetClusterId,
-      Date.now()
-    );
-    db.prepare('UPDATE faces SET cluster_id = ?, is_manual_override = 1 WHERE cluster_id = ?').run(targetClusterId, sourceClusterId);
-    db.prepare('DELETE FROM person_clusters WHERE cluster_id = ?').run(sourceClusterId);
+    for (const sourceClusterId of sources) {
+      insMerge.run(crypto.randomUUID(), sourceClusterId, targetClusterId, now);
+      updFaces.run(targetClusterId, sourceClusterId);
+      delCluster.run(sourceClusterId);
+    }
     refreshClusterSummaryAndFts(db, targetClusterId, affectedMedia);
   });
   tx();
+}
+
+export function mergePersonClusters(db: Database.Database, sourceClusterId: string, targetClusterId: string): void {
+  mergePersonClustersBatch(db, [sourceClusterId], targetClusterId);
 }
 
 export function renamePersonCluster(
@@ -562,6 +579,9 @@ export function registerPeopleIpc(
   );
   ipcMain.handle('people:merge', (_ev, sourceId: string, targetId: string) => {
     mergePersonClusters(db, sourceId, targetId);
+  });
+  ipcMain.handle('people:merge-batch', (_ev, sourceIds: string[], targetId: string) => {
+    mergePersonClustersBatch(db, sourceIds, targetId);
   });
   ipcMain.handle('people:split-faces', (_ev, clusterId: string, faceIds: string[]) =>
     splitFacesFromCluster(db, clusterId, faceIds)

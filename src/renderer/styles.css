@@ -2678,6 +2678,21 @@ select.input {
   justify-content: space-between;
   gap: 12px;
 }
+.mp-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mp-selected-pill {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  padding: 3px 9px;
+  border-radius: 999px;
+}
 .mp-grid {
   overflow-y: auto;
   display: grid;
@@ -2686,6 +2701,7 @@ select.input {
   padding-right: 4px;
 }
 .mp-card {
+  position: relative;
   padding: 10px 8px;
   border-radius: 14px;
   border: 1px solid var(--border);
@@ -2697,7 +2713,7 @@ select.input {
   align-items: center;
   text-align: center;
   gap: 5px;
-  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+  transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease;
 }
 .mp-card:hover {
   transform: translateY(-2px);
@@ -2707,6 +2723,41 @@ select.input {
 .mp-card.is-suggested {
   border-color: rgba(138, 180, 248, 0.45);
   background: color-mix(in srgb, var(--accent-tint) 45%, var(--surface-2));
+}
+.mp-card.is-selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface-2));
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+.mp-check {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong, rgba(255, 255, 255, 0.25));
+  background: color-mix(in srgb, var(--surface) 75%, transparent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.mp-card:hover .mp-check {
+  border-color: var(--accent);
+}
+.mp-check.is-checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.mp-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
 }
 .mp-avatar {
   width: 68px;
