@@ -17,6 +17,9 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
   const [loadError, setLoadError] = useState<string | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [copyingImage, setCopyingImage] = useState(false);
+  const [savingOriginal, setSavingOriginal] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [playLive, setPlayLive] = useState(false);
@@ -32,6 +35,7 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
     setLoadError(null);
     setMediaError(null);
     setActionError(null);
+    setActionNotice(null);
 
     if (!window.gphotos) {
       setLoading(false);
@@ -98,6 +102,60 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
     }
   }, [detail, onMutated, onClose]);
 
+  const activeMember = detail?.stackMembers.find((m) => m.mediaId === activeMemberId) ?? detail?.stackMembers[0];
+  const targetMediaId = activeMember?.mediaId ?? detail?.mediaId ?? mediaId;
+
+  const handleCopyImage = useCallback(async () => {
+    if (!detail || !window.gphotos || copyingImage) return;
+    setActionError(null);
+    setCopyingImage(true);
+    try {
+      const res = await window.gphotos.copyMediaImage(targetMediaId);
+      if (!res.ok) {
+        setActionError(res.message ?? 'Failed to copy original image.');
+      } else {
+        setActionNotice(
+          res.source === 'original'
+            ? 'Copied original full-resolution image to clipboard'
+            : 'Drive offline · Copied cached preview to clipboard'
+        );
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to copy image.');
+    } finally {
+      setCopyingImage(false);
+    }
+  }, [detail, targetMediaId, copyingImage]);
+
+  const handleSaveToDevice = useCallback(async () => {
+    if (!detail || !window.gphotos || savingOriginal) return;
+    setActionError(null);
+    setSavingOriginal(true);
+    try {
+      const res = await window.gphotos.downloadMediaItem(targetMediaId);
+      if (res.canceled) return;
+      if (!res.ok) {
+        setActionError(res.message ?? 'Failed to save file to device.');
+      } else {
+        setActionNotice(
+          res.source === 'original'
+            ? `Saved original file to ${res.savedPath ? res.savedPath.split('/').pop() : 'device'}`
+            : `Saved cached file to ${res.savedPath ? res.savedPath.split('/').pop() : 'device'}`
+        );
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to save file to device.');
+    } finally {
+      setSavingOriginal(false);
+    }
+  }, [detail, targetMediaId, savingOriginal]);
+
+  useEffect(() => {
+    if (!actionNotice) return;
+    const t = window.setTimeout(() => setActionNotice(null), 2600);
+    return () => window.clearTimeout(t);
+  }, [actionNotice]);
+
   const actionsRef = useRef({
     showHelp,
     onClose,
@@ -105,6 +163,8 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
     handleToggleFavorite,
     handleArchive,
     handleTrash,
+    handleCopyImage,
+    handleSaveToDevice,
   });
   actionsRef.current = {
     showHelp,
@@ -113,6 +173,8 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
     handleToggleFavorite,
     handleArchive,
     handleTrash,
+    handleCopyImage,
+    handleSaveToDevice,
   };
 
   useEffect(() => {
@@ -132,6 +194,20 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
         if (cur.showHelp) setShowHelp(false);
         else cur.onClose();
         return;
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+        const lower = e.key.toLowerCase();
+        const selection = window.getSelection()?.toString() ?? '';
+        if (lower === 'c' && !selection) {
+          e.preventDefault();
+          void cur.handleCopyImage();
+          return;
+        }
+        if (lower === 's') {
+          e.preventDefault();
+          void cur.handleSaveToDevice();
+          return;
+        }
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === 'ArrowLeft') {
@@ -154,7 +230,6 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const activeMember = detail?.stackMembers.find((m) => m.mediaId === activeMemberId) ?? detail?.stackMembers[0];
   const displayMimeType = activeMember?.mediaType ?? detail?.mediaType ?? 'photo';
   const displayPreviewUrl = activeMember?.previewUrl ?? detail?.previewUrl ?? '';
   const displayOriginalUrl = activeMember?.originalUrl ?? detail?.originalUrl ?? '';
@@ -251,6 +326,38 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
 
           <button
             type="button"
+            data-testid="lightbox-copy-btn"
+            disabled={!detail || copyingImage || displayMimeType === 'video'}
+            title={
+              displayMimeType === 'video'
+                ? 'Use Save to Device to export the original video file'
+                : isOffline
+                  ? 'Copy cached preview image (drive offline) — Cmd+C'
+                  : 'Copy full-resolution original image from drive — Cmd+C'
+            }
+            className="lb-btn"
+            onClick={() => void handleCopyImage()}
+          >
+            <Icon name="copy" size={14} />
+            {copyingImage ? 'Copying…' : 'Copy'}
+          </button>
+          <button
+            type="button"
+            data-testid="lightbox-download-btn"
+            disabled={!detail || savingOriginal}
+            title={
+              isOffline
+                ? 'Save cached copy to this Mac (original drive offline) — Cmd+S'
+                : 'Save original full-quality file from drive to this Mac — Cmd+S'
+            }
+            className="lb-btn"
+            onClick={() => void handleSaveToDevice()}
+          >
+            <Icon name="download" size={14} />
+            {savingOriginal ? 'Saving…' : 'Save'}
+          </button>
+          <button
+            type="button"
             disabled={!detail}
             className={`lb-btn fav${detail?.isFavorite ? ' is-on' : ''}`}
             onClick={() => void handleToggleFavorite()}
@@ -292,6 +399,12 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
           {actionError && (
             <div className="note error lb-action-error" role="alert">
               {actionError}
+            </div>
+          )}
+          {actionNotice && !actionError && (
+            <div className="lb-action-toast" data-testid="lightbox-action-toast" role="status">
+              <Icon name="check" size={13} />
+              <span>{actionNotice}</span>
             </div>
           )}
 
@@ -419,6 +532,8 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
               <h4>Keyboard Shortcuts</h4>
               <div><code>← / →</code> Previous / Next photo</div>
               <div><code>I</code> Toggle EXIF &amp; Location Info</div>
+              <div><code>Cmd + C</code> Copy Original Image</div>
+              <div><code>Cmd + S</code> Save Original File to Device</div>
               <div><code>F</code> Favorite / Unfavorite</div>
               <div><code>Shift + A</code> Archive</div>
               <div><code>#</code> Move to Trash</div>

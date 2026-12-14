@@ -109,6 +109,8 @@ export function InfoPanel({ detail, onDetailUpdated, onOpenOnMap }: InfoPanelPro
   const [candidate, setCandidate] = useState<ExtractedLocationCandidate | null>(null);
   const [extractNote, setExtractNote] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
+  const [storageBusy, setStorageBusy] = useState<'copy' | 'save' | null>(null);
+  const [storageFeedback, setStorageFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     void window.gphotos?.getMapConfig().then(setMapConfig);
@@ -118,6 +120,7 @@ export function InfoPanel({ detail, onDetailUpdated, onOpenOnMap }: InfoPanelPro
     setCandidate(null);
     setExtractNote(null);
     setCopied(false);
+    setStorageFeedback(null);
   }, [detail.mediaId]);
 
   const camera = [detail.cameraMake, detail.cameraModel].filter(Boolean).join(' ');
@@ -351,6 +354,81 @@ export function InfoPanel({ detail, onDetailUpdated, onOpenOnMap }: InfoPanelPro
           </span>
         </div>
         <div className="ib-sub code">{detail.relativePath}</div>
+        <div className="info-storage-actions">
+          {detail.mediaType !== 'video' && (
+            <button
+              type="button"
+              data-testid="info-copy-original-btn"
+              disabled={storageBusy !== null}
+              onClick={async () => {
+                if (!window.gphotos) return;
+                setStorageBusy('copy');
+                setStorageFeedback(null);
+                try {
+                  const res = await window.gphotos.copyMediaImage(detail.mediaId);
+                  setStorageFeedback(
+                    res.ok
+                      ? res.source === 'original'
+                        ? 'Copied original image from drive'
+                        : 'Copied cached preview (offline)'
+                      : res.message ?? 'Copy failed'
+                  );
+                } finally {
+                  setStorageBusy(null);
+                }
+              }}
+              className="info-mini-btn"
+            >
+              <Icon name="copy" size={12} />
+              {storageBusy === 'copy' ? 'Copying…' : 'Copy Original'}
+            </button>
+          )}
+          <button
+            type="button"
+            data-testid="info-save-original-btn"
+            disabled={storageBusy !== null}
+            onClick={async () => {
+              if (!window.gphotos) return;
+              setStorageBusy('save');
+              setStorageFeedback(null);
+              try {
+                const res = await window.gphotos.downloadMediaItem(detail.mediaId);
+                if (!res.canceled) {
+                  setStorageFeedback(
+                    res.ok
+                      ? res.source === 'original'
+                        ? `Saved original: ${res.savedPath?.split('/').pop() ?? detail.filename}`
+                        : `Saved cached copy: ${res.savedPath?.split('/').pop() ?? detail.filename}`
+                      : res.message ?? 'Save failed'
+                  );
+                }
+              } finally {
+                setStorageBusy(null);
+              }
+            }}
+            className="info-mini-btn is-accent"
+          >
+            <Icon name="download" size={12} />
+            {storageBusy === 'save' ? 'Saving…' : 'Save to Mac'}
+          </button>
+          {detail.presenceState === 'online' && (
+            <button
+              type="button"
+              data-testid="info-reveal-finder-btn"
+              onClick={() => void window.gphotos?.revealInFinder(detail.mediaId)}
+              className="info-mini-btn"
+              title="Show original file in Finder"
+            >
+              <Icon name="folder" size={12} />
+              Finder
+            </button>
+          )}
+        </div>
+        {storageFeedback && (
+          <div className="ib-sub" style={{ marginTop: 6, color: '#cfe2ff' }}>
+            {storageFeedback}
+          </div>
+        )}
       </div>
 
       {showEditor && (

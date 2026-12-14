@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { BrowserWindow, ClipboardItem, clipboard, dialog, ipcMain, nativeImage, shell } from 'electron';
+import { app, BrowserWindow, ClipboardItem, clipboard, dialog, ipcMain, nativeImage, shell } from 'electron';
 import type Database from 'better-sqlite3';
 import {
   CopyImageResult,
@@ -537,8 +537,8 @@ export async function prepareCopyImageFile(
           await bridge.thumb({
             sourcePath: srcPath,
             outputPath: fullViewPath,
-            maxEdgePx: 2400,
-            quality: 0.92,
+            maxEdgePx: 16384,
+            quality: 0.96,
             mediaType: row.media_type,
             orientation: row.exif_orientation,
             sniffedMime: row.sniffed_mime,
@@ -881,8 +881,8 @@ export function registerTimelineIpc(
           await bridge.thumb({
             sourcePath: srcPath,
             outputPath: fullViewPath,
-            maxEdgePx: 2400,
-            quality: 0.92,
+            maxEdgePx: 16384,
+            quality: 0.96,
             mediaType: row.media_type,
             orientation: row.exif_orientation,
             sniffedMime: row.sniffed_mime,
@@ -907,9 +907,15 @@ export function registerTimelineIpc(
   ipcMain.handle('media:download-item', async (ev, mediaId: string): Promise<DownloadItemResult> =>
     performDownloadItem(db, resolvedThumbCache, resolvedAppSupportDir, mediaId, async (defaultFilename) => {
       const win = BrowserWindow.fromWebContents(ev.sender) ?? undefined;
+      let defaultDir = '';
+      try {
+        defaultDir = app.getPath('downloads');
+      } catch {
+        defaultDir = '';
+      }
       const opts = {
-        title: 'Download / Export Media',
-        defaultPath: defaultFilename,
+        title: 'Save Original Media to Device',
+        defaultPath: defaultDir ? path.join(defaultDir, defaultFilename) : defaultFilename,
       };
       return win ? dialog.showSaveDialog(win, opts) : dialog.showSaveDialog(opts);
     })

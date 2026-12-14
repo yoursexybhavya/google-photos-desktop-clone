@@ -1189,15 +1189,26 @@ select.input {
   gap: 8px;
 }
 .lb-btn {
-  padding: 7px 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
   border-radius: 9px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(255, 255, 255, 0.06);
   color: #fff;
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background 0.14s ease, border-color 0.14s ease;
+}
+.lb-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .lb-btn:hover {
   background: rgba(255, 255, 255, 0.14);
@@ -1298,6 +1309,37 @@ select.input {
   transform: translateX(-50%);
   z-index: 15;
   max-width: 460px;
+}
+.lb-action-toast {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 16;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 13px;
+  border-radius: 99px;
+  background: rgba(24, 28, 36, 0.92);
+  border: 1px solid rgba(129, 201, 149, 0.45);
+  color: #e6f4ea;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(10px);
+  pointer-events: none;
+}
+.info-storage-actions {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.info-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 .lb-nav {
   position: absolute;
