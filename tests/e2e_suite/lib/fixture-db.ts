@@ -666,6 +666,17 @@ export function seedSyntheticLibrary(
       const lon = params.lon ?? null;
       const s2 = lat !== null && lon !== null ? computeS2Levels(lat, lon) : null;
 
+      let diskMtimeNs = now * 1_000_000;
+      let diskBirthtimeNs = now * 1_000_000;
+      if ((params.presenceState ?? 'online') === 'online') {
+        const candidateAbs = path.join(sampleMediaDir, params.relPath);
+        if (fs.existsSync(candidateAbs)) {
+          const st = fs.statSync(candidateAbs, { bigint: true });
+          diskMtimeNs = Number(st.mtimeNs);
+          diskBirthtimeNs = st.birthtimeNs > 0n ? Number(st.birthtimeNs) : diskMtimeNs;
+        }
+      }
+
       const res = insertMediaStmt.run(
         params.mediaId,
         params.volumeId ?? volOnlineId,
@@ -676,8 +687,8 @@ export function seedSyntheticLibrary(
         params.mime,
         params.mediaType,
         params.sizeBytes,
-        now * 1_000_000,
-        now * 1_000_000,
+        diskMtimeNs,
+        diskBirthtimeNs,
         params.partialHash ?? `xxh3-${params.mediaId}`,
         params.fullHash ?? crypto.createHash('sha256').update(params.mediaId).digest('hex'),
         params.phash ?? BigInt(100000 + seq * 977),
@@ -1668,7 +1679,8 @@ export function seedSyntheticLibrary(
         seed: 11,
       });
     }
-    for (let i = 0; i < Math.max(0, cfg.aiAnnotated - aiTargets.length); i++) {
+    const remainingAiCount = Math.max(0, cfg.aiAnnotated - aiTargets.length);
+    for (let i = 0; i < remainingAiCount; i++) {
       const mId = photoIds[i];
       if (!mId || aiTargets.some((t) => t.mediaId === mId) || edgeAiTargets.some((t) => t.mediaId === mId)) {
         continue;

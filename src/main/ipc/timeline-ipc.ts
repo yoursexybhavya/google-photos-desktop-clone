@@ -15,9 +15,12 @@ import {
   TimelineBucket,
   TimelineFilter,
   TimelineItemDescriptor,
+  TimelineLevelSummary,
+  UpdateMediaMetadataInput,
 } from '../../shared/platform-bridge';
 import { ThumbCacheManager } from '../cache/thumb-cache';
 import { getDefaultAppSupportDir } from '../db/database';
+import { rebuildFtsRow } from '../db/fts-sync';
 import { copySingleMediaFile } from '../export/folder-exporter';
 import { LocalMediaServer } from '../media-server';
 import type { OfflineGazetteer } from '../geo/gazetteer';
@@ -48,6 +51,8 @@ function buildFilterWhere(filter: TimelineFilter): string {
   switch (filter) {
     case 'favorites':
       return 'm.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.is_favorite = 1';
+    case 'photos':
+      return "m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.media_type IN ('photo', 'raw', 'gif')";
     case 'archive':
       return 'm.is_trashed = 0 AND m.is_archived = 1 AND m.is_hidden_companion = 0';
     case 'trash':
@@ -182,6 +187,151 @@ export function getTimelineBuckets(db: Database.Database, filter: TimelineFilter
     });
   }
   return buckets;
+}
+
+export function getTimelineLevelSummaries(
+  db: Database.Database,
+  mediaServer: Pick<LocalMediaServer, 'getMediaUrl'>,
+  level: 'years' | 'months',
+  filter: TimelineFilter = 'library'
+): TimelineLevelSummary[] {
+  const where = buildFilterWhere(filter);
+
+  interface MonthSummaryEntry {
+    key: string;
+    label: string;
+    count: number;
+    startOffset: number;
+    coverMediaId: string | null;
+  }
+
+  const monthEntries: MonthSummaryEntry[] = [];
+  let offset = 0;
+
+  const isRecentlyAdded = filter === 'recently_added';
+  const tsCol = isRecentlyAdded ? 'm.indexed_at' : 'm.capture_ts_utc';
+  const tzExpr = isRecentlyAdded
+    ? '?'
+    : '(CASE WHEN m.tz_offset_sec BETWEEN -50400 AND 50400 THEN m.tz_offset_sec ELSE 0 END)';
+  const datedParams = isRecentlyAdded
+    ? [localOffsetSec(), MIN_VALID_TS_MS, MAX_VALID_TS_MS]
+    : [MIN_VALID_TS_MS, MAX_VALID_TS_MS];
+
+  const datedRows = db
+    .prepare(
+      `WITH dated AS (
+         SELECT m.media_id, ${tsCol} AS sort_ts,
+                strftime(
+                  '%Y-%m',
+                  (${tsCol} + ${tzExpr} * 1000) / 1000.0,
+                  'unixepoch'
+                ) AS ym
+         FROM media_items m
+         WHERE ${where} AND ${tsCol} IS NOT NULL AND ${tsCol} BETWEEN ? AND ?
+       ),
+       ranked AS (
+         SELECT ym, media_id,
+                COUNT(*) OVER (PARTITION BY ym) AS cnt,
+                ROW_NUMBER() OVER (PARTITION BY ym ORDER BY sort_ts DESC, media_id DESC) AS rn
+         FROM dated
+       )
+       SELECT ym, cnt, media_id AS cover_media_id
+       FROM ranked
+       WHERE rn = 1
+       ORDER BY ym DESC`
+    )
+    .all(...datedParams) as Array<{
+    ym: string | null;
+    cnt: number;
+    cover_media_id: string | null;
+  }>;
+
+  for (const r of datedRows) {
+    monthEntries.push({
+      key: r.ym ?? 'unknown-date',
+      label: formatMonthLabel(r.ym),
+      count: r.cnt,
+      startOffset: offset,
+      coverMediaId: r.cover_media_id,
+    });
+    offset += r.cnt;
+  }
+
+  const outOfRangeRow = db
+    .prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM media_items m WHERE ${where} AND ${tsCol} < ?) +
+         (SELECT COUNT(*) FROM media_items m WHERE ${where} AND ${tsCol} > ?) AS cnt`
+    )
+    .get(MIN_VALID_TS_MS, MAX_VALID_TS_MS) as { cnt: number };
+
+  if (outOfRangeRow.cnt > 0) {
+    const cover = db
+      .prepare(
+        `SELECT m.media_id FROM media_items m
+         WHERE ${where} AND ${tsCol} IS NOT NULL AND (${tsCol} < ? OR ${tsCol} > ?)
+         ORDER BY ${tsCol} DESC, m.media_id DESC LIMIT 1`
+      )
+      .get(MIN_VALID_TS_MS, MAX_VALID_TS_MS) as { media_id: string } | undefined;
+    monthEntries.push({
+      key: 'unknown-date',
+      label: formatMonthLabel(null),
+      count: outOfRangeRow.cnt,
+      startOffset: offset,
+      coverMediaId: cover?.media_id ?? null,
+    });
+    offset += outOfRangeRow.cnt;
+  }
+
+  const undatedRow = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM media_items m WHERE ${where} AND ${tsCol} IS NULL`)
+    .get() as { cnt: number };
+
+  if (undatedRow.cnt > 0) {
+    const cover = db
+      .prepare(
+        `SELECT m.media_id FROM media_items m WHERE ${where} AND ${tsCol} IS NULL ORDER BY m.media_id DESC LIMIT 1`
+      )
+      .get() as { media_id: string } | undefined;
+    monthEntries.push({
+      key: 'undated',
+      label: 'Undated',
+      count: undatedRow.cnt,
+      startOffset: offset,
+      coverMediaId: cover?.media_id ?? null,
+    });
+  }
+
+  if (level === 'months') {
+    return monthEntries.map((m) => ({
+      key: m.key,
+      label: m.label,
+      count: m.count,
+      startOffset: m.startOffset,
+      firstMonthKey: m.key,
+      coverThumbUrl: m.coverMediaId ? mediaServer.getMediaUrl(m.coverMediaId, 'grid') : null,
+    }));
+  }
+
+  const yearMap = new Map<string, TimelineLevelSummary>();
+  for (const m of monthEntries) {
+    const isSpecial = m.key === 'undated' || m.key === 'unknown-date';
+    const yearKey = isSpecial ? m.key : m.key.slice(0, 4);
+    const existing = yearMap.get(yearKey);
+    if (existing) {
+      existing.count += m.count;
+    } else {
+      yearMap.set(yearKey, {
+        key: yearKey,
+        label: isSpecial ? m.label : yearKey,
+        count: m.count,
+        startOffset: m.startOffset,
+        firstMonthKey: m.key,
+        coverThumbUrl: m.coverMediaId ? mediaServer.getMediaUrl(m.coverMediaId, 'grid') : null,
+      });
+    }
+  }
+  return Array.from(yearMap.values());
 }
 
 export function getTimelineRange(
@@ -376,6 +526,17 @@ export function getTimelineRange(
   }));
 }
 
+function parseKeywordsJson(raw: unknown): string[] {
+  if (typeof raw !== 'string' || raw.length === 0) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
+  } catch {
+    return [];
+  }
+}
+
 export function getMediaDetail(
   db: Database.Database,
   mediaServer: Pick<LocalMediaServer, 'getMediaUrl'>,
@@ -383,9 +544,10 @@ export function getMediaDetail(
 ): MediaDetail | null {
   const row = db
     .prepare(
-      `SELECT m.*, v.display_name AS volume_name
+      `SELECT m.*, v.display_name AS volume_name, a.caption AS ai_caption
        FROM media_items m
        JOIN volumes v ON v.volume_id = m.volume_id
+       LEFT JOIN ai_annotations a ON a.media_id = m.media_id
        WHERE m.media_id = ?`
     )
     .get(mediaId) as Record<string, unknown> | undefined;
@@ -467,7 +629,86 @@ export function getMediaDetail(
     originalUrl: mediaServer.getMediaUrl(mediaId, 'original'),
     liveVideoUrl: liveId ? mediaServer.getMediaUrl(liveId, 'original') : null,
     stackMembers,
+    title: typeof row.custom_title === 'string' && row.custom_title.length > 0 ? row.custom_title : null,
+    caption: typeof row.custom_caption === 'string' && row.custom_caption.length > 0 ? row.custom_caption : null,
+    aiCaption: typeof row.ai_caption === 'string' && row.ai_caption.length > 0 ? row.ai_caption : null,
+    keywords: parseKeywordsJson(row.custom_keywords_json),
+    dateOffsetSec: typeof row.date_offset_sec === 'number' && Number.isFinite(row.date_offset_sec) ? row.date_offset_sec : 0,
   };
+}
+
+export function updateMediaMetadata(
+  db: Database.Database,
+  mediaServer: Pick<LocalMediaServer, 'getMediaUrl'>,
+  mediaId: string,
+  input: UpdateMediaMetadataInput
+): MediaDetail | null {
+  const tx = db.transaction(() => {
+    const existing = db
+      .prepare(
+        `SELECT media_id, custom_title, custom_caption, custom_keywords_json, date_offset_sec, capture_ts_utc
+         FROM media_items WHERE media_id = ?`
+      )
+      .get(mediaId) as
+      | {
+          media_id: string;
+          custom_title: string | null;
+          custom_caption: string | null;
+          custom_keywords_json: string | null;
+          date_offset_sec: number;
+          capture_ts_utc: number | null;
+        }
+      | undefined;
+
+    if (!existing) return false;
+
+    const nextTitle =
+      input.title !== undefined
+        ? (input.title === null ? null : input.title.trim() || null)
+        : existing.custom_title;
+
+    const nextCaption =
+      input.caption !== undefined
+        ? (input.caption === null ? null : input.caption.trim() || null)
+        : existing.custom_caption;
+
+    let nextKeywordsJson = existing.custom_keywords_json;
+    if (input.keywords !== undefined) {
+      const cleanKeywords = Array.from(
+        new Set(
+          input.keywords
+            .filter((k): k is string => typeof k === 'string')
+            .map((k) => k.trim())
+            .filter(Boolean)
+        )
+      );
+      nextKeywordsJson = cleanKeywords.length > 0 ? JSON.stringify(cleanKeywords) : null;
+    }
+
+    const prevOffset = Number.isFinite(existing.date_offset_sec) ? existing.date_offset_sec : 0;
+    const nextOffset =
+      input.dateOffsetSec !== undefined && Number.isFinite(input.dateOffsetSec)
+        ? Math.trunc(input.dateOffsetSec)
+        : prevOffset;
+
+    const nextCaptureTsUtc =
+      existing.capture_ts_utc !== null && nextOffset !== prevOffset
+        ? existing.capture_ts_utc + (nextOffset - prevOffset) * 1000
+        : existing.capture_ts_utc;
+
+    db.prepare(
+      `UPDATE media_items
+       SET custom_title = ?, custom_caption = ?, custom_keywords_json = ?, date_offset_sec = ?, capture_ts_utc = ?
+       WHERE media_id = ?`
+    ).run(nextTitle, nextCaption, nextKeywordsJson, nextOffset, nextCaptureTsUtc, mediaId);
+
+    rebuildFtsRow(db, mediaId);
+    return true;
+  });
+
+  const updated = tx();
+  if (!updated) return null;
+  return getMediaDetail(db, mediaServer, mediaId);
 }
 
 const WEB_CLIPBOARD_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
@@ -834,10 +1075,18 @@ export function registerTimelineIpc(
   ipcMain.handle('timeline:get-buckets', (_ev, filter: TimelineFilter = 'library') =>
     getTimelineBuckets(db, filter)
   );
+  ipcMain.handle(
+    'timeline:get-level-summaries',
+    (_ev, level: 'years' | 'months', filter: TimelineFilter = 'library') =>
+      getTimelineLevelSummaries(db, mediaServer, level, filter)
+  );
   ipcMain.handle('timeline:get-range', (_ev, offset: number, limit: number, filter: TimelineFilter = 'library') =>
     getTimelineRange(db, mediaServer, offset, limit, filter)
   );
   ipcMain.handle('timeline:get-detail', (_ev, mediaId: string) => getMediaDetail(db, mediaServer, mediaId));
+  ipcMain.handle('media:update-metadata', (_ev, mediaId: string, input: UpdateMediaMetadataInput) =>
+    updateMediaMetadata(db, mediaServer, mediaId, input)
+  );
   ipcMain.handle('media:extract-location', (_ev, mediaId: string) => {
     if (!bridge) return { found: false, candidate: null };
     return extractLocationFromPhoto(db, bridge, getGazetteer?.() ?? null, mediaId);

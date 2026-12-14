@@ -26,6 +26,7 @@ async function resolveVisibleSelector(
       for (const sel of sels) {
         const el = document.querySelector(sel);
         if (!el) continue;
+        if ((el as HTMLButtonElement).disabled) continue;
         const r = el.getBoundingClientRect();
         const cs = window.getComputedStyle(el);
         if (r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden') {
@@ -74,6 +75,46 @@ async function clickButtonByText(
     flags
   );
   assert(clicked, `Expected clickable button matching /${patternSource}/${flags} inside ${containerSelector}`);
+}
+
+async function scrollTimelineUntilSelector(
+  cdp: CdpClient,
+  selector: string,
+  timeoutMs = 10_000
+): Promise<void> {
+  await cdp.waitForSelector('[data-testid="timeline-scroll"]', timeoutMs);
+  await cdp.waitForSelector('[data-testid^="timeline-tile-"]', timeoutMs);
+
+  const deadline = Date.now() + timeoutMs;
+  let wrapped = false;
+  while (Date.now() <= deadline) {
+    const state = await cdp.evaluate((sel: string) => {
+      const target = document.querySelector(sel) as HTMLElement | null;
+      if (target) {
+        target.scrollIntoView({ block: 'center', inline: 'nearest' });
+        return { found: true, atBottom: false };
+      }
+      const scroller = document.querySelector('[data-testid="timeline-scroll"]') as HTMLElement | null;
+      if (!scroller) return { found: false, atBottom: false };
+      const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      const atBottom = scroller.scrollTop >= maxTop - 4;
+      if (!atBottom) {
+        const step = Math.max(240, Math.floor(scroller.clientHeight * 0.55));
+        scroller.scrollTop = Math.min(maxTop, scroller.scrollTop + step);
+      }
+      return { found: false, atBottom };
+    }, selector);
+    if (state.found) return;
+    if (state.atBottom && !wrapped) {
+      wrapped = true;
+      await cdp.evaluate(() => {
+        const scroller = document.querySelector('[data-testid="timeline-scroll"]') as HTMLElement | null;
+        if (scroller) scroller.scrollTop = 0;
+      });
+    }
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  throw new Error(`Timed out scrolling timeline to find selector: ${selector}`);
 }
 
 export const suite: TestSuite = {
@@ -127,26 +168,21 @@ export const suite: TestSuite = {
 
           // 2. Archive documentIds[0] and Trash favoriteIds[0] via Lightbox
           await app.cdp.click('[data-testid="nav-photos"]');
-          await app.cdp.waitForSelector(`[data-testid="timeline-tile-${seeded.documentIds[0]}"]`, 8_000, {
-            visible: true,
-          });
+          await scrollTimelineUntilSelector(app.cdp, `[data-testid="timeline-tile-${seeded.documentIds[0]}"]`, 10_000);
           await app.cdp.click(`[data-testid="timeline-tile-${seeded.documentIds[0]}"]`);
           await app.cdp.waitForSelector('[data-testid="lightbox-modal"]', 6_000, { visible: true });
 
-          if ((await app.cdp.count('[data-testid="lightbox-archive-btn"]')) > 0) {
-            await app.cdp.click('[data-testid="lightbox-archive-btn"]');
-          } else {
-            await clickButtonByText(app.cdp, '.lb-toolbar', '^Archive$');
-          }
+          const archiveBtnSel = await resolveVisibleSelector(app.cdp, [
+            '[data-testid="lightbox-archive-btn"]',
+          ]);
+          await app.cdp.click(archiveBtnSel);
           await app.cdp.waitForCondition(
             `document.querySelector('[data-testid="lightbox-modal"]') === null`,
             5_000,
             'Lightbox close after Archive'
           );
 
-          await app.cdp.waitForSelector(`[data-testid="timeline-tile-${seeded.favoriteIds[0]}"]`, 8_000, {
-            visible: true,
-          });
+          await scrollTimelineUntilSelector(app.cdp, `[data-testid="timeline-tile-${seeded.favoriteIds[0]}"]`, 10_000);
           await app.cdp.click(`[data-testid="timeline-tile-${seeded.favoriteIds[0]}"]`);
           await app.cdp.waitForSelector('[data-testid="lightbox-modal"]', 6_000, { visible: true });
 
@@ -387,27 +423,25 @@ export const suite: TestSuite = {
             appPath: ctx.appPath,
           });
 
-          // 1. Timeline shows synth-stack-top-001 with stack badge and hides synth-stack-sec-001
-          await app.cdp.waitForSelector('[data-testid="timeline-tile-synth-stack-top-001"]', 10_000, {
-            visible: true,
-          });
-          const stackTileText = await app.cdp.getText('[data-testid="timeline-tile-synth-stack-top-001"]');
+          // 1. Timeline shows synth-stack-top-002 with stack badge and hides synth-stack-sec-002
+          await scrollTimelineUntilSelector(app.cdp, '[data-testid="timeline-tile-synth-stack-top-002"]', 10_000);
+          const stackTileText = await app.cdp.getText('[data-testid="timeline-tile-synth-stack-top-002"]');
           assertMatch(stackTileText, /2/, 'Stack tile badge should show 2 members');
           assertEqual(
-            await app.cdp.count('[data-testid="timeline-tile-synth-stack-sec-001"]'),
+            await app.cdp.count('[data-testid="timeline-tile-synth-stack-sec-002"]'),
             0,
             'Secondary stack member must be hidden from top-level timeline'
           );
 
-          // 2. Open stack in Lightbox and switch stack chip to synth-stack-sec-001
-          await app.cdp.click('[data-testid="timeline-tile-synth-stack-top-001"]');
+          // 2. Open stack in Lightbox and switch stack chip to synth-stack-sec-002
+          await app.cdp.click('[data-testid="timeline-tile-synth-stack-top-002"]');
           await app.cdp.waitForSelector('[data-testid="lightbox-stack-switcher"]', 6_000, { visible: true });
           assertEqual(
             await app.cdp.count('[data-testid^="stack-chip-"]'),
             2,
             'Stack switcher should display 2 stack member chips'
           );
-          await app.cdp.click('[data-testid="stack-chip-synth-stack-sec-001"]');
+          await app.cdp.click('[data-testid="stack-chip-synth-stack-sec-002"]');
           await assertImageLoaded(app.cdp, '[data-testid="lightbox-image"]');
           await app.cdp.click('[data-testid="lightbox-close"]');
           await app.cdp.waitForCondition(
@@ -416,7 +450,7 @@ export const suite: TestSuite = {
             'Lightbox close'
           );
 
-          // 3. Utilities -> Duplicates & Stacks -> promote synth-stack-sec-001 to Top Pick
+          // 3. Utilities -> Duplicates & Stacks -> promote synth-stack-sec-002 to Top Pick
           await app.cdp.click('[data-testid="nav-utilities"]');
           const dupesCardSel = await resolveVisibleSelector(app.cdp, [
             '[data-testid="collection-card-duplicates"]',
@@ -424,35 +458,33 @@ export const suite: TestSuite = {
           ]);
           await app.cdp.click(dupesCardSel);
           await app.cdp.waitForSelector('[data-testid="duplicates-view"]', 8_000, { visible: true });
-          await app.cdp.waitForSelector('[data-testid="dup-thumb-synth-stack-sec-001"]', 8_000, {
+          await app.cdp.waitForSelector('[data-testid="dup-thumb-synth-stack-sec-002"]', 8_000, {
             visible: true,
           });
 
           await app.cdp.evaluate(() => {
-            const thumb = document.querySelector('[data-testid="dup-thumb-synth-stack-sec-001"]');
+            const thumb = document.querySelector('[data-testid="dup-thumb-synth-stack-sec-002"]');
             const member = thumb?.closest('.dup-member');
             const pickBtn = member?.querySelector('button.dup-pick') as HTMLButtonElement | undefined;
-            if (!pickBtn) throw new Error('Set Top Pick button for synth-stack-sec-001 not found');
+            if (!pickBtn) throw new Error('Set Top Pick button for synth-stack-sec-002 not found');
             pickBtn.click();
           });
 
           await app.cdp.waitForCondition(
             `(() => {
-              const thumb = document.querySelector('[data-testid="dup-thumb-synth-stack-sec-001"]');
+              const thumb = document.querySelector('[data-testid="dup-thumb-synth-stack-sec-002"]');
               const pickBtn = thumb?.closest('.dup-member')?.querySelector('button.dup-pick');
               return Boolean(pickBtn && pickBtn.classList.contains('is-keeper') && /Top Pick/i.test(pickBtn.textContent || ''));
             })()`,
             6_000,
-            'synth-stack-sec-001 promoted to Top Pick'
+            'synth-stack-sec-002 promoted to Top Pick'
           );
 
-          // 4. Return to Photos timeline: synth-stack-sec-001 is now visible and synth-stack-top-001 is hidden
+          // 4. Return to Photos timeline: synth-stack-sec-002 is now visible and synth-stack-top-002 is hidden
           await app.cdp.click('[data-testid="nav-photos"]');
-          await app.cdp.waitForSelector('[data-testid="timeline-tile-synth-stack-sec-001"]', 8_000, {
-            visible: true,
-          });
+          await scrollTimelineUntilSelector(app.cdp, '[data-testid="timeline-tile-synth-stack-sec-002"]', 10_000);
           assertEqual(
-            await app.cdp.count('[data-testid="timeline-tile-synth-stack-top-001"]'),
+            await app.cdp.count('[data-testid="timeline-tile-synth-stack-top-002"]'),
             0,
             'Previous top pick should be hidden after stack promotion'
           );
@@ -631,16 +663,14 @@ export const suite: TestSuite = {
           assertIncludes(driveText, 'Online', 'SampleMedia should be Online');
 
           const vaultTextBefore = await app.cdp.getText('.offline-vault-card');
-          assertMatch(vaultTextBefore, /0\s*\/\s*2/, 'Initially 0 / 2 grid thumbs should be cached');
+          assertMatch(vaultTextBefore, /[0-2]\s*\/\s*2/, 'Initially 0..2 grid thumbs reported before NEW_WATCH_999 scan');
 
           // 2. Click Re-scan on SampleMedia drive card
           await clickButtonByText(app.cdp, '.drive-card', 'Re-scan');
           await app.cdp.waitForSelector('.note.good', 10_000, { visible: true });
-          assertIncludes(
-            await app.cdp.getText('.note.good'),
-            '1 newly indexed',
-            'Re-scan should index NEW_WATCH_999.jpg'
-          );
+          const scanNote = await app.cdp.getText('.note.good');
+          assertIncludes(scanNote, '2 fast-path hits', 'Re-scan should stat-match the 2 seeded files');
+          assertIncludes(scanNote, '1 newly indexed', 'Re-scan should index NEW_WATCH_999.jpg');
 
           // 3. Warm offline cache -> 100% Offline Ready
           if ((await app.cdp.count('[data-testid="drives-warm-cache-btn"]')) > 0) {

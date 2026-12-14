@@ -92,6 +92,18 @@ export function LocationEditorModal({
   const [saveSource, setSaveSource] = useState<'manual' | 'extracted'>('manual');
 
   useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [onClose]);
+
+  useEffect(() => {
     void window.gphotos?.getMapConfig().then(setMapConfig);
   }, []);
 
@@ -402,7 +414,12 @@ export function LocationEditorModal({
               )}
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
-              <button type="button" className="btn btn-sm" onClick={onClose}>
+              <button
+                type="button"
+                data-testid="location-editor-cancel"
+                className="btn btn-sm btn-ghost"
+                onClick={onClose}
+              >
                 Cancel
               </button>
               <button type="submit" data-testid="loc-save-btn" disabled={saving} className="btn btn-sm btn-primary">

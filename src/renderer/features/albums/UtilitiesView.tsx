@@ -43,13 +43,24 @@ export function UtilitiesView(): React.ReactElement {
 
   useEffect(() => {
     void loadCounts();
+    return window.gphotos?.onDrivesUpdated(() => {
+      void loadCounts();
+    });
   }, [loadCounts]);
 
   if (showDuplicates) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div>
-          <button type="button" className="back-link" onClick={() => setShowDuplicates(false)}>
+          <button
+            type="button"
+            className="back-link"
+            onClick={() => {
+              setCounts(null);
+              setShowDuplicates(false);
+              void loadCounts();
+            }}
+          >
             <Icon name="chevronLeft" size={15} />
             Collections
           </button>
@@ -71,6 +82,7 @@ export function UtilitiesView(): React.ReactElement {
             type="button"
             className="back-link"
             onClick={() => {
+              setCounts(null);
               setActiveFilter(null);
               void loadCounts();
             }}

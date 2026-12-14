@@ -1,4 +1,12 @@
-import type { TimelineItemDescriptor } from '../../../shared/platform-bridge';
+import type {
+  TimelineBrowseLevel,
+  TimelineGridMode,
+  TimelineItemDescriptor,
+} from '../../../shared/platform-bridge';
+
+export function getEffectiveRowHeight(level: TimelineBrowseLevel, baseRowHeight: number): number {
+  return level === 'days' ? Math.min(340, Math.round(baseRowHeight * 1.25)) : baseRowHeight;
+}
 
 export interface PackedBox {
   item: TimelineItemDescriptor;
@@ -53,7 +61,8 @@ export function packJustifiedRows(
   items: TimelineItemDescriptor[],
   viewportWidth: number,
   targetRowHeight = 200,
-  gap = 4
+  gap = 4,
+  gridMode: TimelineGridMode = 'ar'
 ): { rows: PackedRow[]; totalHeight: number } {
   if (items.length === 0 || viewportWidth <= 0) {
     return { rows: [], totalHeight: 0 };
@@ -97,7 +106,7 @@ export function packJustifiedRows(
   };
 
   for (const item of items) {
-    const ar = clampAspectRatio(item.ar);
+    const ar = gridMode === 'square' ? 1.0 : clampAspectRatio(item.ar);
     rowItems.push({ item, ar });
     sumAr += ar;
 
@@ -117,7 +126,8 @@ export function packDayGroups(
   items: TimelineItemDescriptor[],
   viewportWidth: number,
   targetRowHeight = 200,
-  gap = 4
+  gap = 4,
+  gridMode: TimelineGridMode = 'ar'
 ): { groups: DayGroup[]; totalHeight: number } {
   const byDay = new Map<string, { label: string; items: TimelineItemDescriptor[] }>();
   for (const item of items) {
@@ -133,7 +143,7 @@ export function packDayGroups(
   const groups: DayGroup[] = [];
   let totalHeight = 0;
   for (const [dayKey, entry] of byDay.entries()) {
-    const packed = packJustifiedRows(entry.items, viewportWidth, targetRowHeight, gap);
+    const packed = packJustifiedRows(entry.items, viewportWidth, targetRowHeight, gap, gridMode);
     const groupHeight = HEADER_HEIGHT + packed.totalHeight + 12;
     groups.push({
       dayKey,
@@ -152,10 +162,12 @@ export function estimateBucketHeight(
   viewportWidth: number,
   targetRowHeight = 200,
   avgAspectRatio = 1.25,
-  gap = 4
+  gap = 4,
+  gridMode: TimelineGridMode = 'ar'
 ): number {
   if (count <= 0 || viewportWidth <= 0) return 0;
-  const approxPerRow = Math.max(1, viewportWidth / (targetRowHeight * avgAspectRatio + gap));
+  const effectiveAr = gridMode === 'square' ? 1.0 : avgAspectRatio;
+  const approxPerRow = Math.max(1, viewportWidth / (targetRowHeight * effectiveAr + gap));
   const approxRows = Math.max(1, Math.ceil(count / approxPerRow));
   const approxDays = Math.min(approxRows, Math.max(1, Math.ceil(count / 8)));
   return approxDays * HEADER_HEIGHT + approxRows * (targetRowHeight + gap) + 16;

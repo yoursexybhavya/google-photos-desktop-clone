@@ -59,6 +59,18 @@ function createWindow(isSmokeTest: boolean): BrowserWindow {
     },
   });
 
+  win.on('enter-full-screen', () => {
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send('app:fullscreen-changed', true);
+    }
+  });
+
+  win.on('leave-full-screen', () => {
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send('app:fullscreen-changed', false);
+    }
+  });
+
   win.on('closed', () => {
     if (mainWindow === win) {
       mainWindow = null;
@@ -93,6 +105,7 @@ function registerAppIpc(
   currentBridge: PlatformBridge,
   currentMediaServer: LocalMediaServer
 ): void {
+  ipcMain.handle('app:is-fullscreen', () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.isFullScreen() : false));
   ipcMain.handle('app:ping-helper', () => currentBridge.ping());
   ipcMain.handle('media:get-url', (_ev, mediaId: string, tier: 'grid' | 'preview' | 'original' = 'grid') =>
     currentMediaServer.getMediaUrl(mediaId, tier)

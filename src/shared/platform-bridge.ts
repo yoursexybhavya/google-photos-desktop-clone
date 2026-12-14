@@ -428,12 +428,25 @@ export interface UpdateStatus {
 export type TimelineFilter =
   | 'library'
   | 'favorites'
+  | 'photos'
   | 'archive'
   | 'trash'
   | 'videos'
   | 'screenshots'
   | 'documents'
   | 'recently_added';
+
+export type TimelineBrowseLevel = 'years' | 'months' | 'days' | 'all';
+export type TimelineGridMode = 'ar' | 'square';
+
+export interface TimelineLevelSummary {
+  key: string;
+  label: string;
+  count: number;
+  startOffset: number;
+  firstMonthKey: string;
+  coverThumbUrl: string | null;
+}
 
 export type AlbumSortMode = 'date_asc' | 'date_desc' | 'custom';
 
@@ -500,6 +513,7 @@ export interface MapConfig {
   pmtilesUrl: string | null;
   glyphsUrl: string | null;
   satelliteTileUrl: string;
+  streetTileUrl: string;
   attributionText: string;
   offlineOnly: boolean;
 }
@@ -632,6 +646,18 @@ export interface MediaDetail {
   originalUrl: string;
   liveVideoUrl: string | null;
   stackMembers: StackMemberDetail[];
+  title: string | null;
+  caption: string | null;
+  aiCaption: string | null;
+  keywords: string[];
+  dateOffsetSec: number;
+}
+
+export interface UpdateMediaMetadataInput {
+  title?: string | null;
+  caption?: string | null;
+  keywords?: string[];
+  dateOffsetSec?: number;
 }
 
 export type OrganizeTemplate = 'yyyy_mmm_yyyy' | 'yyyy_mm' | 'yyyy_mm_dd';
@@ -738,12 +764,17 @@ export interface DeviceDiscoverySnapshot {
 }
 
 export interface DesktopApi {
+  readonly platform: NodeJS.Platform;
+  isWindowFullscreen(): Promise<boolean>;
+  onWindowFullscreenChange(cb: (isFullscreen: boolean) => void): () => void;
   pingHelper(): Promise<PingResult>;
   getAppStatus(): Promise<AppStatusSnapshot>;
   getMediaUrl(mediaId: string, tier?: 'grid' | 'preview' | 'original'): Promise<string>;
   getTimelineBuckets(viewFilter?: TimelineFilter): Promise<TimelineBucket[]>;
+  getTimelineLevelSummaries(level: 'years' | 'months', viewFilter?: TimelineFilter): Promise<TimelineLevelSummary[]>;
   getTimelineRange(offset: number, limit: number, viewFilter?: TimelineFilter): Promise<TimelineItemDescriptor[]>;
   getMediaDetail(mediaId: string): Promise<MediaDetail | null>;
+  updateMediaMetadata(mediaId: string, input: UpdateMediaMetadataInput): Promise<MediaDetail | null>;
   extractMediaLocation(mediaId: string): Promise<ExtractLocationResult>;
   setMediaLocation(mediaId: string, input: SetMediaLocationInput): Promise<MediaDetail | null>;
   clearMediaLocation(mediaId: string): Promise<MediaDetail | null>;

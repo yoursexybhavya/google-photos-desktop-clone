@@ -293,7 +293,11 @@ export async function scanWatchRoot(
       aspect_ratio = excluded.aspect_ratio,
       exif_orientation = excluded.exif_orientation,
       duration_ms = excluded.duration_ms,
-      capture_ts_utc = excluded.capture_ts_utc,
+      capture_ts_utc = CASE
+        WHEN excluded.capture_ts_utc IS NOT NULL
+        THEN excluded.capture_ts_utc + media_items.date_offset_sec * 1000
+        ELSE media_items.capture_ts_utc
+      END,
       tz_offset_sec = excluded.tz_offset_sec,
       date_source = excluded.date_source,
       date_confidence = excluded.date_confidence,

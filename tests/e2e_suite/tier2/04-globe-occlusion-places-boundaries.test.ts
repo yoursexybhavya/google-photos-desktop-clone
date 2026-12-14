@@ -26,6 +26,22 @@ async function isPinFrontHitTestable(cdp: CdpClient, selector: string): Promise<
   return hit.exists && hit.visible && !hit.occluded && hit.pointerEvents !== 'none';
 }
 
+async function waitForPinFrontHitTestable(
+  cdp: CdpClient,
+  selector: string,
+  timeoutMs: number,
+  label = `pin ${selector} visible & hit-testable`
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() <= deadline) {
+    if (await isPinFrontHitTestable(cdp, selector)) {
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error(`Timed out after ${timeoutMs}ms waiting for ${label}`);
+}
+
 async function assertWrapperOccludedOrDetached(
   cdp: CdpClient,
   selector: string,
@@ -61,8 +77,9 @@ async function dragGlobeUntilPinVisible(
     await cdp.dragElement('[data-testid="places-map-container"]', deltaX, deltaY, 10);
     await new Promise((r) => setTimeout(r, 280));
   }
-  await cdp.waitForCondition(
-    async () => isPinFrontHitTestable(cdp, targetPinSelector),
+  await waitForPinFrontHitTestable(
+    cdp,
+    targetPinSelector,
     4_000,
     `pin ${targetPinSelector} visible & hit-testable after globe rotation`
   );
@@ -213,7 +230,14 @@ export const suite: TestSuite = {
           );
           await app.cdp.click('[data-testid="map-back-btn"]');
           await app.cdp.waitForCondition(
-            async () => isPinFrontHitTestable(app!.cdp, JODHPUR_PIN_SELECTOR),
+            `!((document.querySelector('[data-testid="map-back-btn"]')?.getAttribute('title') ?? '').includes('Globe'))`,
+            5_000,
+            'zoomed back out to globe level'
+          );
+          await new Promise((r) => setTimeout(r, 700));
+          await waitForPinFrontHitTestable(
+            app.cdp,
+            JODHPUR_PIN_SELECTOR,
             8_000,
             'Jodhpur pin visible & hit-testable at globe zoom'
           );
@@ -224,8 +248,20 @@ export const suite: TestSuite = {
             y: jodhpurBox.y + jodhpurBox.height / 2,
           };
 
-          // Rotate 3D globe from India (26.29, 73.00) westward & southward toward South America (-23.55, -46.63)
+          // Rotate 3D globe from India (26.29, 73.00) westward & southward until centered on South America (-23.55, -46.63)
           await dragGlobeUntilPinVisible(app.cdp, SOUTH_AMERICA_PIN_SELECTOR, 180, -70, 10);
+          for (let extra = 0; extra < 4; extra++) {
+            const jHit = await app.cdp.isElementHitTestable(JODHPUR_PIN_SELECTOR);
+            if (!jHit.exists || !jHit.visible || jHit.occluded) break;
+            await app.cdp.dragElement('[data-testid="places-map-container"]', 180, -70, 10);
+            await new Promise((r) => setTimeout(r, 280));
+          }
+          await waitForPinFrontHitTestable(
+            app.cdp,
+            SOUTH_AMERICA_PIN_SELECTOR,
+            4_000,
+            'South America pin stays visible after rotating far hemisphere away'
+          );
 
           await assertWrapperOccludedOrDetached(app.cdp, JODHPUR_PIN_SELECTOR, jodhpurCenter);
           app.assertNoUncaughtErrors([/Worker failed to load/]);
@@ -271,8 +307,9 @@ export const suite: TestSuite = {
           await app.cdp.waitForSelector('[data-testid="places-map-container"] canvas', 10_000, {
             visible: true,
           });
-          await app.cdp.waitForCondition(
-            async () => isPinFrontHitTestable(app!.cdp, SOUTH_AMERICA_PIN_SELECTOR),
+          await waitForPinFrontHitTestable(
+            app.cdp,
+            SOUTH_AMERICA_PIN_SELECTOR,
             8_000,
             'initial globe centers on South America cluster'
           );

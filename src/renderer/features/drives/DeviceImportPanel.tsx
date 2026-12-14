@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   ConnectedDeviceRecord,
   DeviceDiscoverySnapshot,
@@ -35,24 +35,28 @@ export function DeviceImportPanel({
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const writableVolumes = volumes.filter((v) => v.isOnline && !v.isReadOnly && v.lastMountPath);
+  const writableVolumes = useMemo(
+    () => volumes.filter((v) => v.isOnline && !v.isReadOnly && v.lastMountPath),
+    [volumes]
+  );
 
   const refreshDevices = useCallback(async () => {
     if (!window.gphotos) return;
     setError(null);
     const snap = await window.gphotos.listConnectedDevicesForImport();
     setDiscovery(snap);
-    if (!selectedDeviceId && snap.devices.length > 0) {
-      setSelectedDeviceId(snap.devices[0].deviceId);
-    }
-  }, [selectedDeviceId]);
+    setSelectedDeviceId((prev) => prev || snap.devices[0]?.deviceId || '');
+  }, []);
 
   useEffect(() => {
     void refreshDevices();
+  }, [refreshDevices]);
+
+  useEffect(() => {
     if (!targetRoot && writableVolumes.length > 0 && writableVolumes[0].lastMountPath) {
       setTargetRoot(writableVolumes[0].lastMountPath);
     }
-  }, [refreshDevices, targetRoot, writableVolumes]);
+  }, [targetRoot, writableVolumes]);
 
   useEffect(() => {
     const unsub = window.gphotos?.onOrganizeProgress((p) => {
@@ -335,7 +339,8 @@ export function DeviceImportPanel({
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span className="muted" style={{ fontSize: 12 }}>Folder Structure:</span>
             <select
-              className="select"
+              className="input"
+              style={{ width: 'auto' }}
               value={template}
               onChange={(e) => {
                 setTemplate(e.target.value as OrganizeTemplate);

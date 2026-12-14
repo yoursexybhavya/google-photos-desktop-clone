@@ -3,6 +3,9 @@ import type Database from 'better-sqlite3';
 interface MediaFtsRow {
   rowid: number;
   filename: string;
+  custom_title: string | null;
+  custom_caption: string | null;
+  custom_keywords_json: string | null;
   place_country: string | null;
   place_region: string | null;
   place_city: string | null;
@@ -28,12 +31,13 @@ export function deleteFtsRow(db: Database.Database, mediaRowId: number): void {
 
 /**
  * Rebuilds the FTS5 document for mediaId using rowid === media_items.rowid.
- * Centralizes metadata sync across Phases 1 (ingest), 5 (places), 6 (people), 7A (OCR/vision), and 7B (CLI AI).
+ * Centralizes metadata sync across Phases 1 (ingest), 5 (places), 6 (people), 7A (OCR/vision), 7B (CLI AI), and M5 (user metadata).
  */
 export function rebuildFtsRow(db: Database.Database, mediaId: string): boolean {
   const row = db
     .prepare(
-      `SELECT m.rowid AS rowid, m.filename, m.place_country, m.place_region, m.place_city,
+      `SELECT m.rowid AS rowid, m.filename, m.custom_title, m.custom_caption, m.custom_keywords_json,
+              m.place_country, m.place_region, m.place_city,
               a.ocr_text, a.labels_json, a.caption
        FROM media_items m
        LEFT JOIN ai_annotations a ON a.media_id = m.media_id
@@ -52,9 +56,11 @@ export function rebuildFtsRow(db: Database.Database, mediaId: string): boolean {
     )
     .all(mediaId) as Array<{ name: string }>;
 
+  const filenameText = [row.filename, row.custom_title].filter(Boolean).join(' ');
   const placeText = [row.place_city, row.place_region, row.place_country].filter(Boolean).join(' ');
   const peopleNames = peopleRows.map((p) => p.name).join(' ');
-  const aiLabels = parseLabels(row.labels_json);
+  const aiLabels = [parseLabels(row.labels_json), parseLabels(row.custom_keywords_json)].filter(Boolean).join(' ');
+  const aiCaption = [row.caption, row.custom_caption].filter(Boolean).join(' ');
 
   const tx = db.transaction(() => {
     deleteFtsRow(db, row.rowid);
@@ -63,12 +69,12 @@ export function rebuildFtsRow(db: Database.Database, mediaId: string): boolean {
        VALUES (?, ?, ?, ?, ?, ?, ?)`
     ).run(
       row.rowid,
-      row.filename,
+      filenameText,
       placeText,
       peopleNames,
       row.ocr_text ?? '',
       aiLabels,
-      row.caption ?? ''
+      aiCaption
     );
   });
 

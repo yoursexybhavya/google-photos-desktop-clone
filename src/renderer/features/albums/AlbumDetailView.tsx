@@ -14,6 +14,7 @@ export function AlbumDetailView({ album, onBack, onChanged }: AlbumDetailViewPro
   const containerRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(900);
   const [items, setItems] = useState<TimelineItemDescriptor[]>([]);
+  const [itemsLoaded, setItemsLoaded] = useState(false);
   const [title, setTitle] = useState(album.title);
   const [sortMode, setSortMode] = useState<AlbumSortMode>(album.sortMode);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -21,10 +22,18 @@ export function AlbumDetailView({ album, onBack, onChanged }: AlbumDetailViewPro
   const [exportSummary, setExportSummary] = useState<ExportResult | null>(null);
 
   const loadItems = useCallback(async () => {
-    if (!window.gphotos) return;
+    if (!window.gphotos) {
+      setItemsLoaded(true);
+      return;
+    }
     const list = await window.gphotos.getAlbumItems(album.albumId);
     setItems(list);
+    setItemsLoaded(true);
   }, [album.albumId]);
+
+  useEffect(() => {
+    setTitle(album.title);
+  }, [album.albumId, album.title]);
 
   useEffect(() => {
     void loadItems();
@@ -43,8 +52,15 @@ export function AlbumDetailView({ album, onBack, onChanged }: AlbumDetailViewPro
   const packed = useMemo(() => packJustifiedRows(items, width, 210, 4), [items, width]);
 
   const handleRename = async () => {
-    if (!window.gphotos || !title.trim()) return;
-    await window.gphotos.renameAlbum(album.albumId, title.trim());
+    const trimmed = title.trim();
+    if (!trimmed) {
+      setTitle(album.title);
+      return;
+    }
+    if (!window.gphotos) return;
+    if (trimmed !== title) setTitle(trimmed);
+    if (trimmed === album.title) return;
+    await window.gphotos.renameAlbum(album.albumId, trimmed);
     onChanged();
   };
 
@@ -100,7 +116,7 @@ export function AlbumDetailView({ album, onBack, onChanged }: AlbumDetailViewPro
             className="input"
             style={{ fontSize: 18, fontWeight: 700, maxWidth: 280 }}
           />
-          <span className="muted tnum" style={{ fontSize: 12 }}>{items.length} items</span>
+          <span className="muted tnum" style={{ fontSize: 12 }}>{itemsLoaded ? items.length : album.itemCount} items</span>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>

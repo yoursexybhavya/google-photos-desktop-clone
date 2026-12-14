@@ -5,13 +5,21 @@ import { Icon } from '../../icons';
 
 interface LightboxModalProps {
   mediaId: string;
+  initialShowInfo?: boolean;
   onClose: () => void;
   onNavigate: (delta: -1 | 1) => void;
   onMutated: () => void;
   onOpenOnMap?: (target: { lat: number; lon: number; zoom?: number; mediaId?: string }) => void;
 }
 
-export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenOnMap }: LightboxModalProps): React.ReactElement {
+export function LightboxModal({
+  mediaId,
+  initialShowInfo = false,
+  onClose,
+  onNavigate,
+  onMutated,
+  onOpenOnMap,
+}: LightboxModalProps): React.ReactElement {
   const [detail, setDetail] = useState<MediaDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -20,16 +28,19 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [copyingImage, setCopyingImage] = useState(false);
   const [savingOriginal, setSavingOriginal] = useState(false);
-  const [showInfo, setShowInfo] = useState(false);
+  const [showInfo, setShowInfo] = useState(initialShowInfo);
   const [showHelp, setShowHelp] = useState(false);
-  const [playLive, setPlayLive] = useState(false);
+  const [hoverLive, setHoverLive] = useState(false);
+  const [pinnedLive, setPinnedLive] = useState(false);
+  const playLive = pinnedLive || hoverLive;
   const [videoLoading, setVideoLoading] = useState(false);
   const [activeMemberId, setActiveMemberId] = useState<string>(mediaId);
 
   useEffect(() => {
     let cancelled = false;
     setActiveMemberId(mediaId);
-    setPlayLive(false);
+    setHoverLive(false);
+    setPinnedLive(false);
     setDetail(null);
     setLoading(true);
     setLoadError(null);
@@ -179,6 +190,9 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('.loc-modal-backdrop, .modal-backdrop')) {
+        return;
+      }
       const t = e.target as HTMLElement | null;
       if (
         t &&
@@ -187,10 +201,15 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
           t instanceof HTMLSelectElement ||
           t.isContentEditable)
       ) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          t.blur();
+        }
         return;
       }
       const cur = actionsRef.current;
       if (e.key === 'Escape') {
+        e.preventDefault();
         if (cur.showHelp) setShowHelp(false);
         else cur.onClose();
         return;
@@ -198,21 +217,42 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
       if ((e.metaKey || e.ctrlKey) && !e.altKey) {
         const lower = e.key.toLowerCase();
         const selection = window.getSelection()?.toString() ?? '';
+        if (lower === 'i') {
+          e.preventDefault();
+          setShowInfo((v) => !v);
+          return;
+        }
         if (lower === 'c' && !selection) {
           e.preventDefault();
           void cur.handleCopyImage();
           return;
         }
-        if (lower === 's') {
+        if (lower === 's' || (e.shiftKey && lower === 'e')) {
           e.preventDefault();
           void cur.handleSaveToDevice();
           return;
         }
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === ' ' || e.code === 'Space') {
+        if (
+          t &&
+          (t instanceof HTMLVideoElement ||
+            t instanceof HTMLButtonElement ||
+            t instanceof HTMLAnchorElement ||
+            Boolean(t.closest('video, button, a, [role="button"]')))
+        ) {
+          return;
+        }
+        e.preventDefault();
+        cur.onClose();
+        return;
+      }
       if (e.key === 'ArrowLeft') {
+        e.preventDefault();
         cur.onNavigate(-1);
       } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
         cur.onNavigate(1);
       } else if (e.key.toLowerCase() === 'i') {
         setShowInfo((v) => !v);
@@ -220,7 +260,8 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
         void cur.handleToggleFavorite();
       } else if (e.shiftKey && e.key.toUpperCase() === 'A') {
         void cur.handleArchive();
-      } else if (e.key === '#') {
+      } else if (e.key === 'Delete' || e.key === 'Backspace' || e.key === '#') {
+        e.preventDefault();
         void cur.handleTrash();
       } else if (e.key === '?') {
         setShowHelp((v) => !v);
@@ -265,7 +306,7 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
             onClick={onClose}
           >
             <Icon name="chevronLeft" size={15} />
-            Back <span style={{ opacity: 0.6 }}>(Esc)</span>
+            Back<span className="lb-back-hint" style={{ opacity: 0.6 }}> (Esc)</span>
           </button>
           <span className="lb-filename">{detail?.filename ?? (loading ? 'Loading…' : 'Unavailable')}</span>
           {detail && isOffline && (
@@ -282,11 +323,11 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
               title={isOffline ? 'Live video unavailable while offline' : undefined}
               className={`lb-live-toggle${playLive && !isOffline ? ' is-on' : ''}`}
               onMouseEnter={() => {
-                if (!isOffline) setPlayLive(true);
+                if (!isOffline) setHoverLive(true);
               }}
-              onMouseLeave={() => setPlayLive(false)}
+              onMouseLeave={() => setHoverLive(false)}
               onClick={() => {
-                if (!isOffline) setPlayLive((v) => !v);
+                if (!isOffline) setPinnedLive((v) => !v);
               }}
             >
               <Icon name="live" size={11} />
@@ -314,7 +355,8 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
                     className={`stack-chip${active ? ' is-active' : ''}`}
                     onClick={() => {
                       setActiveMemberId(m.mediaId);
-                      setPlayLive(false);
+                      setHoverLive(false);
+                      setPinnedLive(false);
                     }}
                   >
                     {chipLabel}
@@ -358,6 +400,7 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
           </button>
           <button
             type="button"
+            data-testid="lightbox-favorite-btn"
             disabled={!detail}
             className={`lb-btn fav${detail?.isFavorite ? ' is-on' : ''}`}
             onClick={() => void handleToggleFavorite()}
@@ -387,6 +430,7 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
           </button>
           <button
             type="button"
+            data-testid="lightbox-archive-btn"
             disabled={!detail}
             className="lb-btn"
             onClick={() => void handleArchive()}
@@ -395,6 +439,7 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
           </button>
           <button
             type="button"
+            data-testid="lightbox-trash-btn"
             disabled={!detail}
             className="lb-btn danger"
             onClick={() => void handleTrash()}
@@ -421,6 +466,7 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
 
           <button
             type="button"
+            data-testid="lightbox-prev-btn"
             aria-label="Previous photo"
             className="lb-nav prev"
             onClick={() => onNavigate(-1)}
@@ -514,6 +560,7 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
 
           <button
             type="button"
+            data-testid="lightbox-next-btn"
             aria-label="Next photo"
             className="lb-nav next"
             onClick={() => onNavigate(1)}
@@ -525,6 +572,7 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
         {showInfo && detail && (
           <InfoPanel
             detail={detail}
+            onClose={() => setShowInfo(false)}
             onDetailUpdated={(updated) => {
               setDetail(updated);
               onMutated();
@@ -542,13 +590,13 @@ export function LightboxModal({ mediaId, onClose, onNavigate, onMutated, onOpenO
             <div className="kb-card" onClick={(e) => e.stopPropagation()}>
               <h4>Keyboard Shortcuts</h4>
               <div><code>← / →</code> Previous / Next photo</div>
-              <div><code>I</code> Toggle EXIF &amp; Location Info</div>
+              <div><code>I / Cmd + I</code> Toggle Inspector</div>
               <div><code>Cmd + C</code> Copy Original Image</div>
-              <div><code>Cmd + S</code> Save Original File to Device</div>
+              <div><code>Cmd + Shift + E / Cmd + S</code> Save Original File</div>
               <div><code>F</code> Favorite / Unfavorite</div>
               <div><code>Shift + A</code> Archive</div>
-              <div><code>#</code> Move to Trash</div>
-              <div><code>Esc</code> Close Lightbox</div>
+              <div><code>Delete / Backspace / #</code> Move to Trash</div>
+              <div><code>Space / Esc</code> Close Lightbox</div>
               <div><code>?</code> This help</div>
             </div>
           </div>

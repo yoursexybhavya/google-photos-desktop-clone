@@ -80,6 +80,10 @@ CREATE TABLE IF NOT EXISTS media_items (
     presence_state      TEXT NOT NULL DEFAULT 'online' CHECK (presence_state IN ('online', 'drive_offline', 'missing')),
     indexed_at          INTEGER NOT NULL,
     face_scanned_at     INTEGER,
+    custom_title        TEXT,
+    custom_caption      TEXT,
+    custom_keywords_json TEXT,
+    date_offset_sec     INTEGER NOT NULL DEFAULT 0,
     UNIQUE(volume_id, relative_path)
 );
 

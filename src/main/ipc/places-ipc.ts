@@ -265,7 +265,8 @@ export function registerPlacesIpc(
       pmtilesUrl: hasOfflineAssets ? mediaServer.getAssetUrl('basemap-z0-6.pmtiles') : null,
       glyphsUrl: hasOfflineAssets ? mediaServer.getAssetUrl('glyphs/{fontstack}/{range}.pbf') : null,
       satelliteTileUrl: mediaServer.getMapTileTemplate('satellite'),
-      attributionText: 'Satellite Imagery © Apple Maps / Google · Offline Vector © Natural Earth & GeoNames · MapLibre GL',
+      streetTileUrl: mediaServer.getMapTileTemplate('street'),
+      attributionText: 'Satellite © Apple Maps / Google · Street © CARTO / OpenStreetMap · Offline Vector © Natural Earth & GeoNames · MapLibre GL',
       offlineOnly: process.env.FOTOSK_OFFLINE_ONLY === '1',
     };
   });

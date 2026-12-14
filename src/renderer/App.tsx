@@ -83,6 +83,14 @@ declare global {
   }
 }
 
+if (typeof document !== 'undefined') {
+  document.documentElement.dataset.platform =
+    window.gphotos?.platform ?? (/Mac/i.test(navigator.platform) ? 'darwin' : 'other');
+  if (!document.documentElement.dataset.fullscreen) {
+    document.documentElement.dataset.fullscreen = 'false';
+  }
+}
+
 const NAV_ITEMS: Array<{ id: NavSection; label: string; hint: string; icon: IconName }> = [
   { id: 'photos', label: 'Photos', hint: 'Date-wise timeline grid & stacks', icon: 'photos' },
   { id: 'explore', label: 'Explore', hint: 'Categories, documents & semantic discoveries', icon: 'explore' },
@@ -122,6 +130,14 @@ export function App(): React.ReactElement {
   }, [theme]);
 
   useEffect(() => {
+    const applyFullscreen = (isFullscreen: boolean) => {
+      document.documentElement.dataset.fullscreen = isFullscreen ? 'true' : 'false';
+    };
+    void window.gphotos?.isWindowFullscreen().then(applyFullscreen).catch(() => applyFullscreen(false));
+    return window.gphotos?.onWindowFullscreenChange(applyFullscreen);
+  }, []);
+
+  useEffect(() => {
     const refreshStatus = () => void window.gphotos?.getAppStatus().then(setStatus).catch(() => undefined);
     refreshStatus();
     return window.gphotos?.onDrivesUpdated(refreshStatus);
@@ -143,21 +159,45 @@ export function App(): React.ReactElement {
     return () => window.removeEventListener('fotosk:jump-to-map', onJump);
   }, []);
 
-  // "/" focuses search, Esc clears focus
+  // "/" or Cmd/Ctrl+K focuses search (respecting input focus & open modals), Esc blurs search / closes diagnostics
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
-      const typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
-      if (e.key === '/' && !typing) {
+      const typing = Boolean(
+        t &&
+          (t instanceof HTMLInputElement ||
+            t instanceof HTMLTextAreaElement ||
+            t instanceof HTMLSelectElement ||
+            t.isContentEditable)
+      );
+      if (e.key === 'Escape') {
+        if (document.activeElement === searchRef.current) {
+          searchRef.current?.blur();
+        } else if (
+          showDiagnostics &&
+          !document.querySelector('[data-testid="lightbox-modal"], .loc-modal-backdrop')
+        ) {
+          setShowDiagnostics(false);
+        }
+        return;
+      }
+      if (typing) return;
+      const hasOverlay = Boolean(
+        document.querySelector(
+          '[data-testid="lightbox-modal"], .loc-modal-backdrop, .modal-backdrop, [role="dialog"][aria-modal="true"]'
+        )
+      );
+      if (hasOverlay) return;
+      const isSlash = e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey;
+      const isCmdK = (e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k';
+      if (isSlash || isCmdK) {
         e.preventDefault();
         searchRef.current?.focus();
-      } else if (e.key === 'Escape' && document.activeElement === searchRef.current) {
-        searchRef.current?.blur();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [showDiagnostics]);
 
   const current = NAV_ITEMS.find((n) => n.id === section);
   const pageTitle = current?.label ?? (section === 'search' ? 'Search' : 'FOTOSK');
@@ -236,9 +276,9 @@ export function App(): React.ReactElement {
                 onFocus={() => setSearchFocused(true)}
                 onBlur={() => window.setTimeout(() => setSearchFocused(false), 120)}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search photos, places, people, OCR text…"
+                placeholder="Search photos, places, people, OCR, person:, place:, type:, year:…"
               />
-              <span className="kbd" title="Press / to search">/</span>
+              <span className="kbd" title="Press / or Cmd+K to search">/</span>
 
               <div className={`search-filters${searchFocused && !searchQuery ? ' show' : ''}`}>
                 {QUICK_FILTERS.map((f) => (
@@ -257,6 +297,9 @@ export function App(): React.ReactElement {
                     {f.label}
                   </button>
                 ))}
+                <div className="search-prefix-footer">
+                  Prefixes: <code>person:</code> · <code>place:</code> · <code>type:video|photo|screenshot|receipt</code> · <code>year:YYYY</code>
+                </div>
               </div>
             </form>
           </div>
@@ -274,6 +317,7 @@ export function App(): React.ReactElement {
             )}
             <button
               type="button"
+              data-testid="theme-toggle-btn"
               className="icon-btn"
               title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
               onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
@@ -324,7 +368,14 @@ export function App(): React.ReactElement {
                     }}
                   />
                 ) : section === 'search' ? (
-                  <SearchView query={searchQuery} />
+                  <SearchView
+                    query={searchQuery}
+                    onSelectQuery={(q) => {
+                      setSearchQuery(q);
+                      setSection('search');
+                      searchRef.current?.focus();
+                    }}
+                  />
                 ) : section === 'people' ? (
                 <PeopleGridView />
               ) : section === 'albums' ? (

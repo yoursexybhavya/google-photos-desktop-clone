@@ -96,7 +96,7 @@ export function DrivesView(): React.ReactElement {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18, maxWidth: 880 }}>
+    <div data-testid="drives-view" style={{ display: 'flex', flexDirection: 'column', gap: 18, maxWidth: 880 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
         <div className="segmented" style={{ display: 'inline-flex', gap: 6 }}>
           <button

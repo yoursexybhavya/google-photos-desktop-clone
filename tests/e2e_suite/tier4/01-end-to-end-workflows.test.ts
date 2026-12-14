@@ -358,9 +358,10 @@ export const suite: TestSuite = {
 
           // 5. Create Heritage (45) Smart Album -> rename -> sort -> export all 45 files
           await app.cdp.evaluate(() => {
-            const btn = Array.from(
-              document.querySelectorAll('[data-testid^="suggested-album-btn-"], button')
-            ).find((b) => /Heritage/i.test(b.textContent ?? '')) as HTMLButtonElement | undefined;
+            const btn = (document.querySelector('[data-testid="suggested-album-btn-Heritage"]') ??
+              Array.from(document.querySelectorAll('button')).find((b) =>
+                /Create\s*[“"]Heritage/i.test(b.textContent ?? '')
+              )) as HTMLButtonElement | undefined;
             if (!btn) throw new Error('Heritage suggested album button not found');
             btn.click();
           });
@@ -461,6 +462,17 @@ export const suite: TestSuite = {
 
           // 2. Photos timeline: offline tiles show badge & load grid thumbnails
           await app.cdp.click('[data-testid="nav-photos"]');
+          await app.cdp.waitForSelector('[data-testid="timeline-scroll"]', 8_000, { visible: true });
+          await app.cdp.waitForSelector('[data-testid^="timeline-tile-"]', 8_000, { visible: true });
+          for (let step = 0; step < 15; step++) {
+            if ((await app.cdp.count(`[data-testid="timeline-tile-${seeded.offlinePhotoId}"]`)) > 0) break;
+            await app.cdp.evaluate(() => {
+              const scroller = document.querySelector('[data-testid="timeline-scroll"]') as HTMLElement | null;
+              if (!scroller) return;
+              scroller.scrollTop = Math.min(scroller.scrollHeight, scroller.scrollTop + Math.max(240, Math.floor(scroller.clientHeight * 0.55)));
+            });
+            await new Promise((r) => setTimeout(r, 120));
+          }
           await app.cdp.waitForSelector(`[data-testid="timeline-tile-${seeded.offlinePhotoId}"]`, 8_000, {
             visible: true,
           });
@@ -662,8 +674,21 @@ export const suite: TestSuite = {
           await app.cdp.fill('[data-testid="merge-picker-search"]', 'Alice');
           await app.cdp.waitForSelector('[data-testid="merge-candidate-synth-cluster-alice"]', 5_000, { visible: true });
           await app.cdp.click('[data-testid="merge-candidate-synth-cluster-alice"]');
-          await app.cdp.waitForSelector('[data-testid="confirm-merge-btn"]', 5_000, { visible: true });
-          await app.cdp.click('[data-testid="confirm-merge-btn"]');
+          await app.cdp.waitForSelector('[data-testid="merge-batch-submit-btn"]', 5_000, { visible: true });
+          await app.cdp.click('[data-testid="merge-batch-submit-btn"]');
+          await app.cdp.waitForCondition(
+            `document.querySelector('[data-testid="merge-picker-modal"]') === null`,
+            8_000,
+            'merge picker modal closes after batch merge'
+          );
+
+          if ((await app.cdp.count('[data-testid="person-detail-view"]')) > 0) {
+            const postMergeBackSel = await resolveVisibleSelector(app.cdp, [
+              '[data-testid="person-back-btn"]',
+              '[data-testid="person-detail-view"] button.back-link',
+            ]);
+            await app.cdp.click(postMergeBackSel);
+          }
 
           await app.cdp.waitForSelector('[data-testid="person-card-synth-cluster-alice"]', 6_000, { visible: true });
           await app.cdp.click('[data-testid="person-card-synth-cluster-alice"]');

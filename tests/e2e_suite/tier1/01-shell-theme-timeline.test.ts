@@ -659,9 +659,14 @@ export const suite: TestSuite = {
           const idB = seeded.photoIds[1];
           await app.cdp.waitForSelector(`[data-testid="timeline-select-${idA}"]`, 10_000);
           await app.cdp.click(`[data-testid="timeline-select-${idA}"]`);
+          await app.cdp.waitForSelector('.selection-bar.show', 5_000);
           await app.cdp.click(`[data-testid="timeline-select-${idB}"]`);
 
-          await app.cdp.waitForSelector('.selection-bar.show', 5_000);
+          await app.cdp.waitForCondition(
+            `((document.querySelector('.selection-bar.show')?.textContent) || '').includes('2 selected')`,
+            5_000,
+            'selection bar shows 2 selected'
+          );
           const barText = await app.cdp.getText('.selection-bar.show');
           assertIncludes(barText, '2 selected', 'Selection bar should display 2 selected items');
 

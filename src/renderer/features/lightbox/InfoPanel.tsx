@@ -95,13 +95,23 @@ function formatGeoSourceBadge(src: string | null): string {
   }
 }
 
+function mergeKeywordTokens(base: string[], rawDraft: string): string[] {
+  const extra = rawDraft
+    .split(',')
+    .map((k) => k.trim())
+    .filter(Boolean);
+  if (extra.length === 0) return base;
+  return Array.from(new Set([...base, ...extra]));
+}
+
 interface InfoPanelProps {
   detail: MediaDetail;
   onDetailUpdated?: (updated: MediaDetail) => void;
   onOpenOnMap?: (target: { lat: number; lon: number; zoom?: number; mediaId?: string }) => void;
+  onClose?: () => void;
 }
 
-export function InfoPanel({ detail, onDetailUpdated, onOpenOnMap }: InfoPanelProps): React.ReactElement {
+export function InfoPanel({ detail, onDetailUpdated, onOpenOnMap, onClose }: InfoPanelProps): React.ReactElement {
   const [mapConfig, setMapConfig] = useState<MapConfig | null>(null);
   const [copied, setCopied] = useState(false);
   const [showEditor, setShowEditor] = useState(false);
@@ -111,6 +121,14 @@ export function InfoPanel({ detail, onDetailUpdated, onOpenOnMap }: InfoPanelPro
   const [applying, setApplying] = useState(false);
   const [storageBusy, setStorageBusy] = useState<'copy' | 'save' | null>(null);
   const [storageFeedback, setStorageFeedback] = useState<string | null>(null);
+  const [titleInput, setTitleInput] = useState(detail.title ?? '');
+  const [captionInput, setCaptionInput] = useState(detail.caption ?? '');
+  const [keywords, setKeywords] = useState<string[]>(detail.keywords ?? []);
+  const [keywordDraft, setKeywordDraft] = useState('');
+  const [offsetInput, setOffsetInput] = useState(String(detail.dateOffsetSec ?? 0));
+  const [savingMeta, setSavingMeta] = useState(false);
+  const [metaSaved, setMetaSaved] = useState<string | null>(null);
+  const [metaError, setMetaError] = useState<string | null>(null);
 
   useEffect(() => {
     void window.gphotos?.getMapConfig().then(setMapConfig);
@@ -121,7 +139,17 @@ export function InfoPanel({ detail, onDetailUpdated, onOpenOnMap }: InfoPanelPro
     setExtractNote(null);
     setCopied(false);
     setStorageFeedback(null);
+    setMetaSaved(null);
+    setMetaError(null);
   }, [detail.mediaId]);
+
+  useEffect(() => {
+    setTitleInput(detail.title ?? '');
+    setCaptionInput(detail.caption ?? '');
+    setKeywords(detail.keywords ?? []);
+    setKeywordDraft('');
+    setOffsetInput(String(detail.dateOffsetSec ?? 0));
+  }, [detail.mediaId, detail.title, detail.caption, detail.keywords, detail.dateOffsetSec]);
 
   const camera = [detail.cameraMake, detail.cameraModel].filter(Boolean).join(' ');
   const specs: string[] = [];
@@ -215,21 +243,218 @@ export function InfoPanel({ detail, onDetailUpdated, onOpenOnMap }: InfoPanelPro
     onOpenOnMap?.({ lat: gpsLat, lon: gpsLon, zoom: 17, mediaId: detail.mediaId });
   };
 
+  const commitKeywordDraft = () => {
+    if (!keywordDraft.trim()) return;
+    setKeywords((prev) => mergeKeywordTokens(prev, keywordDraft));
+    setKeywordDraft('');
+    setMetaSaved(null);
+  };
+
+  const handleSaveMetadata = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!window.gphotos || savingMeta) return;
+    const mergedKeywords = mergeKeywordTokens(keywords, keywordDraft);
+    const nextOffset = Math.trunc(Number(offsetInput)) || 0;
+    setSavingMeta(true);
+    setMetaError(null);
+    setMetaSaved(null);
+    try {
+      const updated = await window.gphotos.updateMediaMetadata(detail.mediaId, {
+        title: titleInput.trim() || null,
+        caption: captionInput.trim() || null,
+        keywords: mergedKeywords,
+        dateOffsetSec: nextOffset,
+      });
+      if (updated) {
+        setKeywords(updated.keywords ?? mergedKeywords);
+        setKeywordDraft('');
+        onDetailUpdated?.(updated);
+        setMetaSaved('Saved');
+      } else {
+        setMetaError('Unable to update metadata.');
+      }
+    } catch (err) {
+      setMetaError(err instanceof Error ? err.message : 'Failed to save metadata.');
+    } finally {
+      setSavingMeta(false);
+    }
+  };
+
+  const showAiCaption =
+    Boolean(detail.aiCaption) && detail.aiCaption?.trim() !== (detail.caption?.trim() ?? '');
+
   return (
     <aside data-testid="lightbox-info-panel" className="info-panel">
-      <div>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         <h3>Info</h3>
+        {onClose && (
+          <button
+            type="button"
+            className="info-mini-btn"
+            onClick={onClose}
+            aria-label="Close Inspector"
+            title="Close Inspector"
+          >
+            <Icon name="x" size={12} />
+          </button>
+        )}
       </div>
 
       <div className="info-block">
         <div className="ib-title">{formatCaptureDate(detail.captureTsUtc, detail.tzOffsetSec)}</div>
-        <div className="ib-sub">Date source: {detail.dateSource}</div>
+        <div className="ib-sub">
+          Date source: {detail.dateSource}
+          {detail.dateOffsetSec !== 0 && (
+            <span> · Offset {detail.dateOffsetSec > 0 ? `+${detail.dateOffsetSec}s` : `${detail.dateOffsetSec}s`}</span>
+          )}
+        </div>
       </div>
 
       <div className="info-block">
-        <div className="ib-title">{detail.filename}</div>
+        <div className="ib-title">{detail.title ?? detail.filename}</div>
+        {detail.title && <div className="ib-sub">{detail.filename}</div>}
         <div className="ib-row tnum">{fileParts.join(' · ')}</div>
         {detail.exif?.colorSpace && <div className="ib-sub">Color space: {detail.exif.colorSpace}</div>}
+      </div>
+
+      <div className="info-block">
+        <form className="info-edit-form" onSubmit={(e) => void handleSaveMetadata(e)}>
+          <div className="ib-title">Metadata</div>
+          <label className="ib-sub">
+            Title
+            <input
+              type="text"
+              data-testid="info-title-input"
+              className="info-edit-input"
+              value={titleInput}
+              placeholder={detail.filename}
+              onChange={(e) => {
+                setTitleInput(e.target.value);
+                setMetaSaved(null);
+              }}
+            />
+          </label>
+          <label className="ib-sub">
+            Description
+            <textarea
+              data-testid="info-caption-input"
+              className="info-edit-input"
+              rows={2}
+              value={captionInput}
+              placeholder="Add a caption or description…"
+              onChange={(e) => {
+                setCaptionInput(e.target.value);
+                setMetaSaved(null);
+              }}
+            />
+          </label>
+          {showAiCaption && (
+            <div className="info-caption" title="AI-generated caption (read-only)">
+              AI: {detail.aiCaption}
+            </div>
+          )}
+          <label className="ib-sub">
+            Keywords
+            <input
+              type="text"
+              data-testid="info-keywords-input"
+              className="info-edit-input"
+              value={keywordDraft}
+              placeholder="Add keywords (comma or Enter)…"
+              onChange={(e) => {
+                setKeywordDraft(e.target.value);
+                setMetaSaved(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ',') {
+                  e.preventDefault();
+                  commitKeywordDraft();
+                }
+              }}
+              onBlur={commitKeywordDraft}
+            />
+          </label>
+          {keywords.length > 0 && (
+            <div className="info-keyword-chips">
+              {keywords.map((kw) => (
+                <span key={kw} className="info-keyword-chip">
+                  <span>{kw}</span>
+                  <button
+                    type="button"
+                    className="info-mini-btn"
+                    aria-label={`Remove keyword ${kw}`}
+                    onClick={() => {
+                      setKeywords((prev) => prev.filter((item) => item !== kw));
+                      setMetaSaved(null);
+                    }}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="ib-sub">Date/Time Offset (sec)</div>
+          <div className="info-offset-row">
+            <input
+              type="number"
+              step={1}
+              data-testid="info-date-offset-input"
+              className="info-edit-input tnum"
+              value={offsetInput}
+              onChange={(e) => {
+                setOffsetInput(e.target.value);
+                setMetaSaved(null);
+              }}
+            />
+            <button
+              type="button"
+              className="info-mini-btn"
+              onClick={() => {
+                setOffsetInput(String((Math.trunc(Number(offsetInput)) || 0) - 3600));
+                setMetaSaved(null);
+              }}
+            >
+              -1h
+            </button>
+            <button
+              type="button"
+              className="info-mini-btn"
+              onClick={() => {
+                setOffsetInput(String((Math.trunc(Number(offsetInput)) || 0) + 3600));
+                setMetaSaved(null);
+              }}
+            >
+              +1h
+            </button>
+            <button
+              type="button"
+              className="info-mini-btn"
+              onClick={() => {
+                setOffsetInput('0');
+                setMetaSaved(null);
+              }}
+            >
+              Reset 0
+            </button>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <button
+              type="submit"
+              data-testid="info-metadata-save-btn"
+              disabled={savingMeta}
+              className="info-mini-btn is-accent"
+            >
+              {savingMeta ? 'Saving…' : 'Save Metadata'}
+            </button>
+            {metaSaved && (
+              <span data-testid="info-metadata-saved" className="info-save-status">
+                {metaSaved}
+              </span>
+            )}
+          </div>
+          {metaError && <div className="note error">{metaError}</div>}
+        </form>
       </div>
 
       {(camera || detail.exif?.lensModel || specs.length > 0) && (
@@ -415,12 +640,18 @@ export function InfoPanel({ detail, onDetailUpdated, onOpenOnMap }: InfoPanelPro
             <button
               type="button"
               data-testid="info-reveal-finder-btn"
-              onClick={() => void window.gphotos?.revealInFinder(detail.mediaId)}
+              onClick={async () => {
+                if (!window.gphotos) return;
+                const res = await window.gphotos.revealInFinder(detail.mediaId);
+                if (!res.ok) {
+                  setStorageFeedback(res.message ?? 'Unable to reveal file in Finder.');
+                }
+              }}
               className="info-mini-btn"
               title="Show original file in Finder"
             >
               <Icon name="folder" size={12} />
-              Finder
+              Reveal in Finder
             </button>
           )}
         </div>

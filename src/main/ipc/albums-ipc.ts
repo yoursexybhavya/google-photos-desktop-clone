@@ -189,18 +189,33 @@ export async function pickExportDestination(
   return res.filePaths[0];
 }
 
+export function renameAlbum(db: Database.Database, albumId: string, title: string, description?: string): void {
+  const cleanTitle = title.trim();
+  if (!cleanTitle) {
+    if (description !== undefined) {
+      db.prepare('UPDATE albums SET description = ?, updated_at = ? WHERE album_id = ?').run(
+        description.trim() || null,
+        Date.now(),
+        albumId
+      );
+    }
+    return;
+  }
+  db.prepare('UPDATE albums SET title = ?, description = ?, updated_at = ? WHERE album_id = ?').run(
+    cleanTitle,
+    description?.trim() || null,
+    Date.now(),
+    albumId
+  );
+}
+
 export function registerAlbumsIpc(db: Database.Database, mediaServer: LocalMediaServer): void {
   ipcMain.handle('albums:list', () => listAlbums(db, mediaServer));
   ipcMain.handle('albums:create', (_ev, title: string, description?: string, initialMediaIds?: string[]) =>
     createAlbum(db, title, description, initialMediaIds)
   );
   ipcMain.handle('albums:rename', (_ev, albumId: string, title: string, description?: string) => {
-    db.prepare('UPDATE albums SET title = ?, description = ?, updated_at = ? WHERE album_id = ?').run(
-      title.trim() || 'Untitled Album',
-      description?.trim() || null,
-      Date.now(),
-      albumId
-    );
+    renameAlbum(db, albumId, title, description);
   });
   ipcMain.handle('albums:delete', (_ev, albumId: string) => {
     db.prepare('DELETE FROM albums WHERE album_id = ?').run(albumId);

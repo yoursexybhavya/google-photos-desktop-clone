@@ -96,20 +96,38 @@ async function scrollTimelineUntilSelector(
   selector: string,
   timeoutMs = 10_000
 ): Promise<void> {
+  await cdp.waitForSelector('[data-testid="timeline-scroll"]', timeoutMs);
+  await cdp.waitForSelector('[data-testid^="timeline-tile-"]', timeoutMs);
+
   const deadline = Date.now() + timeoutMs;
+  let wrapped = false;
   while (Date.now() <= deadline) {
-    const found = await cdp.count(selector);
-    if (found > 0) return;
-    await cdp.evaluate(() => {
-      const scroller = document.querySelector('[data-testid="timeline-scroll"]');
-      if (!scroller) return;
-      const step = Math.max(300, scroller.clientHeight * 0.7);
-      if (scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 4) {
-        scroller.scrollTop = Math.min(scroller.scrollHeight, scroller.scrollTop + step);
-      } else {
-        scroller.scrollTop = scroller.scrollHeight;
+    const state = await cdp.evaluate((sel: string) => {
+      const target = document.querySelector(sel) as HTMLElement | null;
+      if (target) {
+        target.scrollIntoView({ block: 'center', inline: 'nearest' });
+        return { found: true, atBottom: false };
       }
-    });
+      const scroller = document.querySelector('[data-testid="timeline-scroll"]') as HTMLElement | null;
+      if (!scroller) return { found: false, atBottom: false };
+      const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      const atBottom = scroller.scrollTop >= maxTop - 4;
+      if (!atBottom) {
+        const step = Math.max(240, Math.floor(scroller.clientHeight * 0.55));
+        scroller.scrollTop = Math.min(maxTop, scroller.scrollTop + step);
+      }
+      return { found: false, atBottom };
+    }, selector);
+    if (state.found) return;
+    if (state.atBottom) {
+      if (!wrapped) {
+        wrapped = true;
+        await cdp.evaluate(() => {
+          const scroller = document.querySelector('[data-testid="timeline-scroll"]') as HTMLElement | null;
+          if (scroller) scroller.scrollTop = 0;
+        });
+      }
+    }
     await new Promise((r) => setTimeout(r, 120));
   }
   throw new Error(`Timed out scrolling timeline to find selector: ${selector}`);
@@ -729,26 +747,24 @@ export const suite: TestSuite = {
           const stackTopSel = '[data-testid="timeline-tile-synth-stack-top-001"]';
           const offlineSel = `[data-testid="timeline-tile-${seeded.offlinePhotoId}"]`;
 
-          for (const sel of [v0Sel, v1Sel, liveSel, stackTopSel, offlineSel]) {
-            await scrollTimelineUntilSelector(app.cdp, sel, 10_000);
-          }
-
-          const v0Text = await app.cdp.getText(`${v0Sel} .tile-badge.video`);
-          const v1Text = await app.cdp.getText(`${v1Sel} .tile-badge.video`);
-          const liveText = await app.cdp.getText(`${liveSel} .tile-badge.live`);
-          const stackText = await app.cdp.getText(`${stackTopSel} .tile-badge.stack`);
-          const offlineText = await app.cdp.getText(`${offlineSel} [data-testid="tile-offline-badge"]`);
-
-          assertEqual(v0Text, '0:00', 'Zero-duration video badge should format as 0:00');
-          assertEqual(v1Text, '61:01', '3661000ms video badge should format as 61:01');
-          assertEqual(liveText, 'LIVE', 'Live photo tile should display LIVE badge');
-          assertIncludes(stackText, '2', 'Stacked top tile should display count 2 badge');
-          assertIncludes(offlineText, 'Offline', 'Offline photo tile should display Offline badge');
-
+          await scrollTimelineUntilSelector(app.cdp, v0Sel, 10_000);
+          assertEqual(await app.cdp.getText(`${v0Sel} .tile-badge.video`), '0:00', 'Zero-duration video badge should format as 0:00');
           await assertElementsWithinBounds(app.cdp, v0Sel, '.tile-badge.video');
+
+          await scrollTimelineUntilSelector(app.cdp, v1Sel, 10_000);
+          assertEqual(await app.cdp.getText(`${v1Sel} .tile-badge.video`), '61:01', '3661000ms video badge should format as 61:01');
           await assertElementsWithinBounds(app.cdp, v1Sel, '.tile-badge.video');
+
+          await scrollTimelineUntilSelector(app.cdp, liveSel, 10_000);
+          assertEqual(await app.cdp.getText(`${liveSel} .tile-badge.live`), 'LIVE', 'Live photo tile should display LIVE badge');
           await assertElementsWithinBounds(app.cdp, liveSel, '.tile-badge.live');
+
+          await scrollTimelineUntilSelector(app.cdp, stackTopSel, 10_000);
+          assertIncludes(await app.cdp.getText(`${stackTopSel} .tile-badge.stack`), '2', 'Stacked top tile should display count 2 badge');
           await assertElementsWithinBounds(app.cdp, stackTopSel, '.tile-badge.stack');
+
+          await scrollTimelineUntilSelector(app.cdp, offlineSel, 10_000);
+          assertIncludes(await app.cdp.getText(`${offlineSel} [data-testid="tile-offline-badge"]`), 'Offline', 'Offline photo tile should display Offline badge');
           await assertElementsWithinBounds(app.cdp, offlineSel, '[data-testid="tile-offline-badge"]');
 
           app.assertNoUncaughtErrors();
@@ -864,34 +880,38 @@ export const suite: TestSuite = {
             appPath: ctx.appPath,
           });
 
+          const expectZoomLabel = async (expected: string, msg: string) => {
+            await app!.cdp.waitForCondition(
+              `(document.querySelector(${JSON.stringify(ZOOM_LABEL_SELECTOR)})?.textContent ?? '').includes(${JSON.stringify(expected)})`,
+              3_000,
+              msg
+            );
+          };
+
           await app.cdp.waitForSelector(ZOOM_LABEL_SELECTOR, 10_000, { visible: true });
           assertIncludes(await app.cdp.getText(ZOOM_LABEL_SELECTOR), '200px', 'Initial zoom should be 200px');
           await assertNoHorizontalOverflow(app.cdp);
 
           await app.cdp.click(ZOOM_OUT_SELECTOR);
-          assertIncludes(await app.cdp.getText(ZOOM_LABEL_SELECTOR), '140px', 'Zoom out should step to 140px');
+          await expectZoomLabel('140px', 'Zoom out should step to 140px');
           await assertNoHorizontalOverflow(app.cdp);
 
           await app.cdp.click(ZOOM_OUT_SELECTOR);
-          assertIncludes(await app.cdp.getText(ZOOM_LABEL_SELECTOR), '140px', 'Zoom out should clamp at 140px');
+          await expectZoomLabel('140px', 'Zoom out should clamp at 140px');
 
           await app.cdp.pressKey('+');
-          assertIncludes(await app.cdp.getText(ZOOM_LABEL_SELECTOR), '200px', '+ key should step to 200px');
+          await expectZoomLabel('200px', '+ key should step to 200px');
           await assertNoHorizontalOverflow(app.cdp);
 
           await app.cdp.pressKey('+');
-          assertIncludes(await app.cdp.getText(ZOOM_LABEL_SELECTOR), '270px', '+ key should step to 270px');
+          await expectZoomLabel('270px', '+ key should step to 270px');
           await assertNoHorizontalOverflow(app.cdp);
 
           await app.cdp.click(ZOOM_IN_SELECTOR);
-          assertIncludes(await app.cdp.getText(ZOOM_LABEL_SELECTOR), '270px', 'Zoom in should clamp at 270px');
+          await expectZoomLabel('270px', 'Zoom in should clamp at 270px');
 
           await app.cdp.pressKey('z');
-          assertIncludes(
-            await app.cdp.getText(ZOOM_LABEL_SELECTOR),
-            '140px',
-            'Z key should wrap zoom from 270px to 140px'
-          );
+          await expectZoomLabel('140px', 'Z key should wrap zoom from 270px to 140px');
           await assertNoHorizontalOverflow(app.cdp);
 
           app.assertNoUncaughtErrors();

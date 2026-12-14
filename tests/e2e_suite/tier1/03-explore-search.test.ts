@@ -320,7 +320,7 @@ export const suite: TestSuite = {
             (await app.cdp.count('[data-testid="lightbox-favorite-btn"]')) > 0
               ? '[data-testid="lightbox-favorite-btn"]'
               : '.lb-toolbar button.fav';
-          await app.cdp.waitForSelector(favSel, 5_000);
+          await app.cdp.waitForSelector(`${favSel}:not([disabled])`, 5_000);
           await app.cdp.click(favSel);
           await app.cdp.waitForCondition(
             `(() => { const el = document.querySelector(${JSON.stringify(favSel)}); return Boolean(el) && !el.classList.contains('is-on') && !(el.textContent ?? '').includes('Favorited'); })()`,
@@ -555,7 +555,7 @@ export const suite: TestSuite = {
           );
 
           await app.cdp.click('[data-testid="nav-albums"]');
-          await app.cdp.waitForSelector('[data-testid="albums-view"]', 8_000);
+          await app.cdp.waitForSelector('[data-testid^="album-card-"]', 8_000);
           const albumsText = await app.cdp.getText('[data-testid="albums-view"]');
           assertIncludes(albumsText, 'Heritage', 'Albums view should show created Heritage album');
           assertIncludes(albumsText, '45 items', 'Heritage album must contain all 45 items (never capped at 40)');
@@ -826,6 +826,7 @@ export const suite: TestSuite = {
             (await app.cdp.count('[data-testid="lightbox-favorite-btn"]')) > 0
               ? '[data-testid="lightbox-favorite-btn"]'
               : '.lb-toolbar button.fav';
+          await app.cdp.waitForSelector(`${favSel}:not([disabled])`, 5_000);
           await app.cdp.click(favSel);
           await app.cdp.waitForCondition(
             `(() => { const el = document.querySelector(${JSON.stringify(favSel)}); return Boolean(el && (el.classList.contains('is-on') || (el.textContent ?? '').includes('Favorited'))); })()`,

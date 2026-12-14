@@ -142,6 +142,67 @@ function buildAppleSatelliteGlobeStyle(mapConfig: MapConfig): StyleSpecification
   };
 }
 
+function buildVectorMapStyle(mapConfig: MapConfig): StyleSpecification {
+  const sources: StyleSpecification['sources'] = {};
+  if (mapConfig.hasOfflineAssets && mapConfig.pmtilesUrl) {
+    sources.naturalearth = {
+      type: 'vector',
+      url: `pmtiles://${mapConfig.pmtilesUrl}`,
+    };
+  }
+  if (mapConfig.streetTileUrl) {
+    sources.street_raster = {
+      type: 'raster',
+      tiles: [mapConfig.streetTileUrl],
+      tileSize: 256,
+      minzoom: 0,
+      maxzoom: 19,
+    };
+  }
+
+  const layers: StyleSpecification['layers'] = [
+    { id: 'vector-bg', type: 'background', paint: { 'background-color': '#d8e7f4' } },
+  ];
+
+  if (sources.naturalearth) {
+    layers.push(
+      {
+        id: 'countries-fill',
+        type: 'fill',
+        source: 'naturalearth',
+        'source-layer': 'countries',
+        paint: { 'fill-color': '#eef2f6' },
+      },
+      {
+        id: 'countries-border',
+        type: 'line',
+        source: 'naturalearth',
+        'source-layer': 'countries',
+        paint: { 'line-color': '#9ab0c4', 'line-width': 1 },
+      }
+    );
+  }
+
+  if (sources.street_raster) {
+    layers.push({
+      id: 'street-raster-layer',
+      type: 'raster',
+      source: 'street_raster',
+      paint: { 'raster-opacity': 1, 'raster-fade-duration': 180 },
+    });
+  }
+
+  return {
+    version: 8,
+    projection: { type: 'mercator' },
+    glyphs: mapConfig.glyphsUrl ?? undefined,
+    sources,
+    layers,
+  };
+}
+
+type PlacesViewMode = 'map' | 'satellite' | 'grid';
+
 interface DeclusteredPin {
   lat: number;
   lon: number;
@@ -150,11 +211,18 @@ interface DeclusteredPin {
   coverThumbUrl: string;
 }
 
-function declusterForScreen(map: MapLibreMap, raw: PlaceCluster[], minDistancePx = 62): DeclusteredPin[] {
+function declusterForScreen(
+  map: MapLibreMap,
+  raw: PlaceCluster[],
+  isGlobe: boolean,
+  minDistancePx = 62
+): DeclusteredPin[] {
   if (raw.length === 0) return [];
   const center = map.getCenter();
   const zoom = map.getZoom();
-  const visible = raw.filter((c) => isPointVisibleOnGlobe(center.lat, center.lng, zoom, c.lat, c.lon));
+  const visible = isGlobe
+    ? raw.filter((c) => isPointVisibleOnGlobe(center.lat, center.lng, zoom, c.lat, c.lon))
+    : raw;
   if (visible.length === 0) return [];
 
   const sorted = [...visible].sort((a, b) => b.count - a.count);
@@ -199,6 +267,11 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
   const didInitialFitRef = useRef(false);
   const searchWrapRef = useRef<HTMLDivElement>(null);
 
+  const [viewMode, setViewMode] = useState<PlacesViewMode>('satellite');
+  const viewModeRef = useRef<PlacesViewMode>(viewMode);
+  viewModeRef.current = viewMode;
+  const appliedMapStyleRef = useRef<'map' | 'satellite'>('satellite');
+
   const [mapConfig, setMapConfig] = useState<MapConfig | null>(null);
   const [clusters, setClusters] = useState<PlaceCluster[]>([]);
   const [bearingDeg, setBearingDeg] = useState(0);
@@ -216,6 +289,10 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
   const [selectedPlace, setSelectedPlace] = useState<PlaceDirectoryEntry | null>(null);
   const [selectedPlaceItems, setSelectedPlaceItems] = useState<PlacesTimelineItem[]>([]);
   const [loadingPlaceItems, setLoadingPlaceItems] = useState(false);
+  const byPlaceOpenRef = useRef(byPlaceOpen);
+  byPlaceOpenRef.current = byPlaceOpen;
+  const placeDirLenRef = useRef(placeDirectory.length);
+  placeDirLenRef.current = placeDirectory.length;
 
   const [lightboxState, setLightboxState] = useState<{ items: PlacesTimelineItem[]; activeId: string } | null>(null);
 
@@ -234,10 +311,10 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
   }, []);
 
   useEffect(() => {
-    if (byPlaceOpen && placeDirectory.length === 0) {
+    if ((byPlaceOpen || viewMode === 'grid') && placeDirectory.length === 0) {
       void refreshDirectory();
     }
-  }, [byPlaceOpen, placeDirectory.length, refreshDirectory]);
+  }, [byPlaceOpen, viewMode, placeDirectory.length, refreshDirectory]);
 
   const sortedPlaces = useMemo(() => {
     const q = placeFilter.trim().toLowerCase();
@@ -263,7 +340,7 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
   const handleOpenPlaceEntry = async (entry: PlaceDirectoryEntry) => {
     setSelectedPlace(entry);
     setLoadingPlaceItems(true);
-    if (Number.isFinite(entry.lat) && Number.isFinite(entry.lon)) {
+    if (viewModeRef.current !== 'grid' && Number.isFinite(entry.lat) && Number.isFinite(entry.lon)) {
       mapRef.current?.flyTo({ center: [entry.lon, entry.lat], zoom: 12.2, duration: 900 });
     }
     try {
@@ -300,14 +377,17 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
   useEffect(() => {
     return window.gphotos?.onDrivesUpdated(() => {
       void refreshClusters();
+      if (placeDirLenRef.current > 0 || byPlaceOpenRef.current || viewModeRef.current === 'grid') {
+        void refreshDirectory();
+      }
     });
-  }, [refreshClusters]);
+  }, [refreshClusters, refreshDirectory]);
 
   const syncMarkers = useCallback(() => {
     const map = mapRef.current;
     if (!map) return;
 
-    const pins = declusterForScreen(map, clustersRef.current, 62);
+    const pins = declusterForScreen(map, clustersRef.current, viewModeRef.current === 'satellite', 62);
     for (const m of markersRef.current) m.remove();
 
     markersRef.current = pins.map((pin) => {
@@ -323,8 +403,10 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
 
       el.onclick = () => {
         if (el.classList.contains('maplibregl-marker-covered') || el.classList.contains('is-backside-culled')) return;
-        const center = map.getCenter();
-        if (!isPointVisibleOnGlobe(center.lat, center.lng, map.getZoom(), pin.lat, pin.lon)) return;
+        if (viewModeRef.current === 'satellite') {
+          const center = map.getCenter();
+          if (!isPointVisibleOnGlobe(center.lat, center.lng, map.getZoom(), pin.lat, pin.lon)) return;
+        }
 
         const z = map.getZoom();
         if (pin.count > 1 && z < 17.5) {
@@ -361,6 +443,12 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
   const updateHorizonVisibility = useCallback(() => {
     const map = mapRef.current;
     if (!map) return;
+    if (viewModeRef.current !== 'satellite') {
+      for (const marker of markersRef.current) {
+        marker.getElement().classList.remove('is-backside-culled');
+      }
+      return;
+    }
     const center = map.getCenter();
     const zoom = map.getZoom();
     for (const marker of markersRef.current) {
@@ -375,6 +463,9 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
     if (!mapContainerRef.current || !mapConfig) return;
     ensureMapLibreReady();
 
+    const initialMode: 'map' | 'satellite' = viewModeRef.current === 'map' ? 'map' : 'satellite';
+    appliedMapStyleRef.current = initialMode;
+
     const initialCenter: [number, number] = focusTarget
       ? [focusTarget.lon, focusTarget.lat]
       : [73.0, 26.25];
@@ -382,7 +473,7 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
 
     const map = new MapLibreMap({
       container: mapContainerRef.current,
-      style: buildAppleSatelliteGlobeStyle(mapConfig),
+      style: initialMode === 'map' ? buildVectorMapStyle(mapConfig) : buildAppleSatelliteGlobeStyle(mapConfig),
       center: initialCenter,
       zoom: initialZoom,
       minZoom: 1.2,
@@ -443,10 +534,37 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
     };
   }, [mapConfig, refreshClusters, updateHorizonVisibility]);
 
+  // Switch Map <-> Satellite without destroying the WebGL instance
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapConfig || viewMode === 'grid') return;
+    if (appliedMapStyleRef.current !== viewMode) {
+      appliedMapStyleRef.current = viewMode;
+      const center = map.getCenter();
+      const zoom = map.getZoom();
+      const bearing = map.getBearing();
+      const pitch = map.getPitch();
+      map.setStyle(viewMode === 'satellite' ? buildAppleSatelliteGlobeStyle(mapConfig) : buildVectorMapStyle(mapConfig));
+      map.once('style.load', () => {
+        if (mapRef.current !== map) return;
+        if (appliedMapStyleRef.current !== viewModeRef.current) return;
+        map.jumpTo({ center, zoom, bearing, pitch });
+        updateHorizonVisibility();
+        syncMarkers();
+      });
+    }
+    requestAnimationFrame(() => {
+      if (mapRef.current === map) map.resize();
+    });
+  }, [viewMode, mapConfig, updateHorizonVisibility, syncMarkers]);
+
   // Fly smoothly to explicit focus target requested from Photo InfoPanel ("Open on Map")
   useEffect(() => {
     if (!focusTarget || !mapRef.current) return;
     didInitialFitRef.current = true;
+    if (viewModeRef.current === 'grid') {
+      setViewMode('satellite');
+    }
     mapRef.current.flyTo({
       center: [focusTarget.lon, focusTarget.lat],
       zoom: focusTarget.zoom ?? 17,
@@ -498,15 +616,65 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
   };
 
   const handleBackClick = () => {
+    if (viewMode === 'grid' && selectedPlace) {
+      setSelectedPlace(null);
+      setSelectedPlaceItems([]);
+      return;
+    }
     const map = mapRef.current;
-    if (map && map.getZoom() > 4.2) {
+    if (viewMode !== 'grid' && map && map.getZoom() > 4.2) {
       map.easeTo({ zoom: 2.35, bearing: 0, pitch: 0, duration: 600 });
     } else {
       onBack?.();
     }
   };
 
-  const showStars = zoomLevel < 5.5;
+  const showStars = viewMode === 'satellite' && zoomLevel < 5.5;
+
+  const renderSelectedPlace = (isGrid: boolean) =>
+    selectedPlace && (
+      <>
+        <div className={isGrid ? 'places-grid-header' : 'abp-head'}>
+          <button
+            type="button"
+            className={isGrid ? 'places-grid-back' : 'abp-back'}
+            onClick={() => {
+              setSelectedPlace(null);
+              setSelectedPlaceItems([]);
+            }}
+          >
+            <Icon name="chevronLeft" size={14} />
+            All Places
+          </button>
+          <div className={isGrid ? 'places-grid-meta' : 'abp-place-meta'}>
+            <strong>{selectedPlace.city}</strong>
+            <small>
+              {[selectedPlace.region, selectedPlace.country].filter(Boolean).join(', ')} ·{' '}
+              {selectedPlace.count.toLocaleString()}
+            </small>
+          </div>
+        </div>
+        <div className={isGrid ? 'places-grid-photos' : 'abp-photos-grid'}>
+          {loadingPlaceItems ? (
+            <div className={isGrid ? 'empty-state' : 'abp-empty'}>Loading photos…</div>
+          ) : selectedPlaceItems.length === 0 ? (
+            <div className={isGrid ? 'empty-state' : 'abp-empty'}>No photos found for this place.</div>
+          ) : (
+            selectedPlaceItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={isGrid ? 'places-grid-tile' : 'abp-photo-tile'}
+                onClick={() => setLightboxState({ items: selectedPlaceItems, activeId: item.id })}
+              >
+                <img src={item.thumbUrl} loading="lazy" alt="" />
+                {item.mediaType === 'video' && <span className="abp-video-badge">▶</span>}
+              </button>
+            ))
+          )}
+        </div>
+      </>
+    );
 
   return (
     <div data-testid="places-view" className="places-view apple-maps-fullbleed">
@@ -523,230 +691,295 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
       </svg>
 
       {/* Full-bleed MapLibre 3D Globe + HD Apple/Google Satellite canvas */}
-      <div ref={mapContainerRef} data-testid="places-map-container" className="map-shell-full" />
+      <div
+        ref={mapContainerRef}
+        data-testid="places-map-container"
+        className={`map-shell-full${viewMode === 'grid' ? ' is-hidden' : ''}`}
+      />
 
-      {/* 1. Top-Left Floating Glass Back (<) + By Place Name Switcher */}
+      {/* 1. Top-Left Floating Glass Back (<) + Mode Switcher + By Place */}
       <button
         type="button"
         data-testid="map-back-btn"
         className="apple-glass-btn apple-back-btn"
-        title={zoomLevel > 4.2 ? 'Zoom out to Globe' : 'Back to Photos'}
+        title={viewMode !== 'grid' && zoomLevel > 4.2 ? 'Zoom out to Globe' : 'Back to Photos'}
         onClick={handleBackClick}
         aria-label="Back"
       >
         <Icon name="chevronLeft" size={16} />
       </button>
 
-      <button
-        type="button"
-        data-testid="map-by-place-btn"
-        className={`apple-glass-pill apple-by-place-btn${byPlaceOpen ? ' is-open' : ''}`}
-        onClick={() => setByPlaceOpen((v) => !v)}
-        title="Sort & browse photos by place name"
-      >
-        <Icon name="places" size={14} />
-        <span>By Place</span>
-      </button>
+      <div className="places-mode-pill" data-testid="places-mode-switcher" role="tablist" aria-label="Places view mode">
+        <button
+          type="button"
+          role="tab"
+          data-testid="places-mode-map"
+          aria-selected={viewMode === 'map'}
+          className={viewMode === 'map' ? 'is-active' : ''}
+          onClick={() => setViewMode('map')}
+        >
+          Map
+        </button>
+        <button
+          type="button"
+          role="tab"
+          data-testid="places-mode-satellite"
+          aria-selected={viewMode === 'satellite'}
+          className={viewMode === 'satellite' ? 'is-active' : ''}
+          onClick={() => setViewMode('satellite')}
+        >
+          Satellite
+        </button>
+        <button
+          type="button"
+          role="tab"
+          data-testid="places-mode-grid"
+          aria-selected={viewMode === 'grid'}
+          className={viewMode === 'grid' ? 'is-active' : ''}
+          onClick={() => setViewMode('grid')}
+        >
+          Grid
+        </button>
+      </div>
 
-      {byPlaceOpen && (
-        <aside className="apple-by-place-drawer" data-testid="places-by-name-drawer" aria-label="Photos by Place Name">
-          {selectedPlace ? (
-            <>
-              <div className="abp-head">
-                <button
-                  type="button"
-                  className="abp-back"
-                  onClick={() => {
-                    setSelectedPlace(null);
-                    setSelectedPlaceItems([]);
-                  }}
-                >
-                  <Icon name="chevronLeft" size={14} />
-                  All Places
-                </button>
-                <div className="abp-place-meta">
-                  <strong>{selectedPlace.city}</strong>
-                  <small>
-                    {[selectedPlace.region, selectedPlace.country].filter(Boolean).join(', ')} · {selectedPlace.count.toLocaleString()}
-                  </small>
-                </div>
-              </div>
-              <div className="abp-photos-grid">
-                {loadingPlaceItems ? (
-                  <div className="abp-empty">Loading photos…</div>
-                ) : selectedPlaceItems.length === 0 ? (
-                  <div className="abp-empty">No photos found for this place.</div>
-                ) : (
-                  selectedPlaceItems.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className="abp-photo-tile"
-                      onClick={() => setLightboxState({ items: selectedPlaceItems, activeId: item.id })}
-                    >
-                      <img src={item.thumbUrl} loading="lazy" alt="" />
-                      {item.mediaType === 'video' && (
-                        <span className="abp-video-badge">▶</span>
-                      )}
-                    </button>
-                  ))
-                )}
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="abp-controls">
-                <input
-                  type="search"
-                  data-testid="by-place-filter"
-                  value={placeFilter}
-                  onChange={(e) => setPlaceFilter(e.target.value)}
-                  placeholder="Filter place names…"
-                  className="abp-filter"
-                />
-                <div className="abp-sort-tabs">
-                  <button
-                    type="button"
-                    data-testid="by-place-sort-name"
-                    className={placeSort === 'name' ? 'is-active' : ''}
-                    onClick={() => setPlaceSort('name')}
-                  >
-                    Name A–Z
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="by-place-sort-count"
-                    className={placeSort === 'count' ? 'is-active' : ''}
-                    onClick={() => setPlaceSort('count')}
-                  >
-                    Most Photos
-                  </button>
-                </div>
-              </div>
-              <div className="abp-list">
-                {sortedPlaces.length === 0 ? (
-                  <div className="abp-empty">No geotagged places match.</div>
-                ) : (
-                  sortedPlaces.map((p, idx) => (
-                    <button
-                      key={`${p.country}-${p.region}-${p.city}-${idx}`}
-                      type="button"
-                      data-testid="by-place-row"
-                      className="abp-row"
-                      onClick={() => void handleOpenPlaceEntry(p)}
-                    >
-                      <img className="abp-thumb" src={p.coverThumbUrl} loading="lazy" alt="" />
-                      <div className="abp-row-text">
-                        <strong>{p.city}</strong>
-                        <small>{[p.region, p.country].filter(Boolean).join(', ')}</small>
-                      </div>
-                      <span className="abp-count tnum">{p.count.toLocaleString()}</span>
-                    </button>
-                  ))
-                )}
-              </div>
-            </>
+      {viewMode !== 'grid' && (
+        <>
+          <button
+            type="button"
+            data-testid="map-by-place-btn"
+            className={`apple-glass-pill apple-by-place-btn${byPlaceOpen ? ' is-open' : ''}`}
+            onClick={() => setByPlaceOpen((v) => !v)}
+            title="Sort & browse photos by place name"
+          >
+            <Icon name="places" size={14} />
+            <span>By Place</span>
+          </button>
+
+          {byPlaceOpen && (
+            <aside className="apple-by-place-drawer" data-testid="places-by-name-drawer" aria-label="Photos by Place Name">
+              {selectedPlace ? (
+                renderSelectedPlace(false)
+              ) : (
+                <>
+                  <div className="abp-controls">
+                    <input
+                      type="search"
+                      data-testid="by-place-filter"
+                      value={placeFilter}
+                      onChange={(e) => setPlaceFilter(e.target.value)}
+                      placeholder="Filter place names…"
+                      className="abp-filter"
+                    />
+                    <div className="abp-sort-tabs">
+                      <button
+                        type="button"
+                        data-testid="by-place-sort-name"
+                        className={placeSort === 'name' ? 'is-active' : ''}
+                        onClick={() => setPlaceSort('name')}
+                      >
+                        Name A–Z
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="by-place-sort-count"
+                        className={placeSort === 'count' ? 'is-active' : ''}
+                        onClick={() => setPlaceSort('count')}
+                      >
+                        Most Photos
+                      </button>
+                    </div>
+                  </div>
+                  <div className="abp-list">
+                    {sortedPlaces.length === 0 ? (
+                      <div className="abp-empty">No geotagged places match.</div>
+                    ) : (
+                      sortedPlaces.map((p, idx) => (
+                        <button
+                          key={`${p.country}-${p.region}-${p.city}-${idx}`}
+                          type="button"
+                          data-testid="by-place-row"
+                          className="abp-row"
+                          onClick={() => void handleOpenPlaceEntry(p)}
+                        >
+                          <img className="abp-thumb" src={p.coverThumbUrl} loading="lazy" alt="" />
+                          <div className="abp-row-text">
+                            <strong>{p.city}</strong>
+                            <small>{[p.region, p.country].filter(Boolean).join(', ')}</small>
+                          </div>
+                          <span className="abp-count tnum">{p.count.toLocaleString()}</span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </>
+              )}
+            </aside>
           )}
-        </aside>
+
+          {/* 2. Top-Right Floating Glass Search */}
+          <div ref={searchWrapRef} className="apple-search-anchor">
+            <form onSubmit={handleSearchSubmit} className="apple-glass-pill apple-search-pill">
+              <Icon name="search" size={14} />
+              <input
+                type="search"
+                data-testid="map-search-input"
+                value={searchQuery}
+                onFocus={() => setSearchOpen(true)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setSearchOpen(true);
+                }}
+                placeholder="Search"
+                aria-label="Search places or coordinates"
+              />
+            </form>
+
+            {searchOpen && searchResults.length > 0 && (
+              <div className="apple-search-popover" data-testid="map-search-results">
+                {searchResults.map((hit, i) => (
+                  <button
+                    key={`${hit.source}-${hit.name}-${i}`}
+                    type="button"
+                    className="apple-search-row"
+                    onClick={() => handleSelectHit(hit)}
+                  >
+                    <span className="asr-ic">
+                      <Icon name={hit.source === 'coordinates' ? 'pin' : 'places'} size={14} />
+                    </span>
+                    <span className="asr-text">
+                      <strong>{hit.name}</strong>
+                      <small>{hit.subtitle}</small>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 3 & 4. Bottom-Right Horizontal Pair: Compass (N) + Zoom Capsule (+/-) */}
+          <div className="apple-bottomright-controls">
+            <button
+              type="button"
+              data-testid="map-compass-btn"
+              className="apple-glass-btn apple-compass-btn"
+              title="Reset North"
+              onClick={() => mapRef.current?.easeTo({ bearing: 0, pitch: 0, duration: 350 })}
+              aria-label="Compass reset north"
+            >
+              <span
+                className="compass-needle"
+                style={{ transform: `rotate(${-bearingDeg}deg)` }}
+              >
+                N
+              </span>
+            </button>
+
+            <div className="apple-glass-pill apple-zoom-capsule" role="group" aria-label="Map zoom">
+              <button
+                type="button"
+                data-testid="map-zoom-in"
+                title="Zoom in"
+                onClick={() => mapRef.current?.zoomIn({ duration: 240 })}
+                aria-label="Zoom in"
+              >
+                +
+              </button>
+              <span className="zoom-sep" aria-hidden />
+              <button
+                type="button"
+                data-testid="map-zoom-out"
+                title="Zoom out"
+                onClick={() => mapRef.current?.zoomOut({ duration: 240 })}
+                aria-label="Zoom out"
+              >
+                −
+              </button>
+            </div>
+          </div>
+
+          {/* 5. Bottom-Left Underlined Legal link + compact attribution popover */}
+          <div className="apple-legal-anchor">
+            <button
+              type="button"
+              data-testid="map-legal-btn"
+              className="apple-legal-link"
+              onClick={() => setShowLegal((v) => !v)}
+            >
+              Legal
+            </button>
+            {showLegal && mapConfig && (
+              <div className="apple-legal-popover" role="dialog" aria-label="Map Legal Attribution">
+                {mapConfig.attributionText}
+              </div>
+            )}
+          </div>
+        </>
       )}
 
-      {/* 2. Top-Right Floating Glass Search */}
-      <div ref={searchWrapRef} className="apple-search-anchor">
-        <form onSubmit={handleSearchSubmit} className="apple-glass-pill apple-search-pill">
-          <Icon name="search" size={14} />
-          <input
-            type="search"
-            data-testid="map-search-input"
-            value={searchQuery}
-            onFocus={() => setSearchOpen(true)}
-            onChange={(e) => {
-              setSearchQuery(e.target.value);
-              setSearchOpen(true);
-            }}
-            placeholder="Search"
-            aria-label="Search places or coordinates"
-          />
-        </form>
-
-        {searchOpen && searchResults.length > 0 && (
-          <div className="apple-search-popover" data-testid="map-search-results">
-            {searchResults.map((hit, i) => (
+      {viewMode === 'grid' && (
+        <div className="places-grid-view" data-testid="places-grid-view">
+          <div className="places-grid-header">
+            <input
+              type="search"
+              data-testid="places-grid-filter"
+              value={placeFilter}
+              onChange={(e) => setPlaceFilter(e.target.value)}
+              placeholder="Filter place names…"
+              className="places-grid-filter"
+            />
+            <div className="places-grid-sort">
               <button
-                key={`${hit.source}-${hit.name}-${i}`}
                 type="button"
-                className="apple-search-row"
-                onClick={() => handleSelectHit(hit)}
+                className={placeSort === 'name' ? 'is-active' : ''}
+                onClick={() => setPlaceSort('name')}
               >
-                <span className="asr-ic">
-                  <Icon name={hit.source === 'coordinates' ? 'pin' : 'places'} size={14} />
-                </span>
-                <span className="asr-text">
-                  <strong>{hit.name}</strong>
-                  <small>{hit.subtitle}</small>
-                </span>
+                Name A–Z
               </button>
-            ))}
+              <button
+                type="button"
+                className={placeSort === 'count' ? 'is-active' : ''}
+                onClick={() => setPlaceSort('count')}
+              >
+                Most Photos
+              </button>
+            </div>
+            <span className="places-grid-summary tnum">
+              {sortedPlaces.length.toLocaleString()} {sortedPlaces.length === 1 ? 'place' : 'places'} ·{' '}
+              {sortedPlaces.reduce((sum, p) => sum + p.count, 0).toLocaleString()} photos
+            </span>
           </div>
-        )}
-      </div>
 
-      {/* 3 & 4. Bottom-Right Horizontal Pair: Compass (N) + Zoom Capsule (+/-) */}
-      <div className="apple-bottomright-controls">
-        <button
-          type="button"
-          data-testid="map-compass-btn"
-          className="apple-glass-btn apple-compass-btn"
-          title="Reset North"
-          onClick={() => mapRef.current?.easeTo({ bearing: 0, pitch: 0, duration: 350 })}
-          aria-label="Compass reset north"
-        >
-          <span
-            className="compass-needle"
-            style={{ transform: `rotate(${-bearingDeg}deg)` }}
-          >
-            N
-          </span>
-        </button>
-
-        <div className="apple-glass-pill apple-zoom-capsule" role="group" aria-label="Map zoom">
-          <button
-            type="button"
-            data-testid="map-zoom-in"
-            title="Zoom in"
-            onClick={() => mapRef.current?.zoomIn({ duration: 240 })}
-            aria-label="Zoom in"
-          >
-            +
-          </button>
-          <span className="zoom-sep" aria-hidden />
-          <button
-            type="button"
-            data-testid="map-zoom-out"
-            title="Zoom out"
-            onClick={() => mapRef.current?.zoomOut({ duration: 240 })}
-            aria-label="Zoom out"
-          >
-            −
-          </button>
+          {selectedPlace ? (
+            <div className="places-grid-drawer">
+              {renderSelectedPlace(true)}
+            </div>
+          ) : (
+            <div className="places-grid-cards">
+              {sortedPlaces.length === 0 ? (
+                <div className="empty-state">No geotagged places match.</div>
+              ) : (
+                sortedPlaces.map((p, idx) => (
+                  <button
+                    key={`${p.country}-${p.region}-${p.city}-${idx}`}
+                    type="button"
+                    className="places-grid-card"
+                    onClick={() => void handleOpenPlaceEntry(p)}
+                  >
+                    <div className="places-grid-card-thumb">
+                      <img src={p.coverThumbUrl} loading="lazy" alt="" />
+                      <span className="places-grid-count tnum">{p.count.toLocaleString()}</span>
+                    </div>
+                    <div className="places-grid-card-meta">
+                      <strong>{p.city}</strong>
+                      <small>{[p.region, p.country].filter(Boolean).join(', ')}</small>
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+          )}
         </div>
-      </div>
-
-      {/* 5. Bottom-Left Underlined Legal link + compact attribution popover */}
-      <div className="apple-legal-anchor">
-        <button
-          type="button"
-          data-testid="map-legal-btn"
-          className="apple-legal-link"
-          onClick={() => setShowLegal((v) => !v)}
-        >
-          Legal
-        </button>
-        {showLegal && mapConfig && (
-          <div className="apple-legal-popover" role="dialog" aria-label="Map Legal Attribution">
-            {mapConfig.attributionText}
-          </div>
-        )}
-      </div>
+      )}
 
       {lightboxState && (
         <LightboxModal

@@ -21,7 +21,7 @@ const TRANSPARENT_TILE_PNG = Buffer.from(
   'base64'
 );
 
-type MapTileLayer = 'satellite';
+type MapTileLayer = 'satellite' | 'street';
 
 interface AppleSatelliteSession {
   domain: string;
@@ -442,21 +442,103 @@ export class LocalMediaServer {
     fs.renameSync(tmp, filePath);
   }
 
+  private async fetchStreetTile(z: number, x: number, y: number): Promise<Buffer | null> {
+    const urls = [
+      `https://basemaps.cartocdn.com/rastertiles/voyager/${z}/${x}/${y}@2x.png`,
+      `https://tile.openstreetmap.org/${z}/${x}/${y}.png`,
+    ];
+    for (const url of urls) {
+      try {
+        const resp = await fetch(url, {
+          signal: AbortSignal.timeout(4000),
+          headers: {
+            'User-Agent': 'FOTOSK/1.0 (+https://github.com/fotosk)',
+          },
+        });
+        if (!resp.ok) continue;
+        const arr = Buffer.from(await resp.arrayBuffer());
+        // Valid PNG starts with 89 50 4E 47
+        if (arr.length < 100 || arr[0] !== 0x89 || arr[1] !== 0x50 || arr[2] !== 0x4e || arr[3] !== 0x47) {
+          continue;
+        }
+        return arr;
+      } catch {
+        // Try fallback provider
+      }
+    }
+    return null;
+  }
+
   private async handleMapTileRequest(pathname: string, res: http.ServerResponse): Promise<void> {
-    const m = pathname.match(/^\/maptile\/satellite\/(\d+)\/(\d+)\/(\d+)$/);
+    const m = pathname.match(/^\/maptile\/(satellite|street)\/(\d+)\/(\d+)\/(\d+)$/);
     if (!m) {
       res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
       res.end(TRANSPARENT_TILE_PNG);
       return;
     }
 
-    const z = Number(m[1]);
-    const x = Number(m[2]);
-    const y = Number(m[3]);
+    const layer = m[1] as MapTileLayer;
+    const z = Number(m[2]);
+    const x = Number(m[3]);
+    const y = Number(m[4]);
     const maxCoord = 1 << Math.min(21, z);
     if (z < 0 || z > 20 || x < 0 || y < 0 || x >= maxCoord || y >= maxCoord) {
       res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
       res.end(TRANSPARENT_TILE_PNG);
+      return;
+    }
+
+    if (layer === 'street') {
+      const streetCache = path.join(this.appSupportDir, 'cache', 'maptiles-v5', 'street', String(z), String(x), `${y}.png`);
+      if (fs.existsSync(streetCache)) {
+        const buf = fs.readFileSync(streetCache);
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'Content-Length': buf.length,
+          'Cache-Control': 'public, max-age=2592000',
+        });
+        res.end(buf);
+        return;
+      }
+
+      if (process.env.FOTOSK_OFFLINE_ONLY === '1') {
+        res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
+        res.end(TRANSPARENT_TILE_PNG);
+        return;
+      }
+
+      const key = `street/${z}/${x}/${y}`;
+      let pending = this.tileInFlight.get(key);
+      if (!pending) {
+        pending = (async () => {
+          try {
+            const buf = await this.fetchStreetTile(z, x, y);
+            if (buf) {
+              this.writeTileAtomic(streetCache, buf);
+            }
+            return buf;
+          } catch {
+            return null;
+          } finally {
+            this.tileInFlight.delete(key);
+          }
+        })();
+        this.tileInFlight.set(key, pending);
+      }
+
+      const fetched = await pending;
+      if (!fetched) {
+        res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
+        res.end(TRANSPARENT_TILE_PNG);
+        return;
+      }
+
+      res.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Content-Length': fetched.length,
+        'Cache-Control': 'public, max-age=2592000',
+      });
+      res.end(fetched);
       return;
     }
 

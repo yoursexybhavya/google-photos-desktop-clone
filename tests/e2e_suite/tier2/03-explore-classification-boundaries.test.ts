@@ -691,6 +691,11 @@ export const suite: TestSuite = {
           await app.cdp.click('[data-testid^="album-card-"]');
           await app.cdp.waitForSelector('[data-testid="album-detail-view"]', 8_000, { visible: true });
           assertIncludes(await app.cdp.getText('[data-testid="album-detail-view"]'), '45 items');
+          await app.cdp.waitForCondition(
+            `document.querySelectorAll('[data-testid^="album-tile-"]').length === 45`,
+            8_000,
+            '45 album tiles rendered'
+          );
           assertEqual(
             await app.cdp.count('[data-testid^="album-tile-"]'),
             45,

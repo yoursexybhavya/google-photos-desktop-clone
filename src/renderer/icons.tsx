@@ -46,7 +46,11 @@ export type IconName =
   | 'play'
   | 'settings'
   | 'send'
-  | 'copy';
+  | 'copy'
+  | 'squareGrid'
+  | 'aspectGrid'
+  | 'filter'
+  | 'folderOpen';
 
 const PATHS: Record<IconName, React.ReactNode> = {
   photos: (
@@ -273,6 +277,31 @@ const PATHS: Record<IconName, React.ReactNode> = {
     <>
       <rect x="9" y="9" width="11" height="11" rx="2" />
       <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </>
+  ),
+  squareGrid: (
+    <>
+      <rect x="3" y="3" width="8" height="8" rx="1.5" />
+      <rect x="13" y="3" width="8" height="8" rx="1.5" />
+      <rect x="3" y="13" width="8" height="8" rx="1.5" />
+      <rect x="13" y="13" width="8" height="8" rx="1.5" />
+    </>
+  ),
+  aspectGrid: (
+    <>
+      <rect x="3" y="4" width="10" height="7" rx="1.5" />
+      <rect x="15" y="4" width="6" height="7" rx="1.5" />
+      <rect x="3" y="13" width="6" height="7" rx="1.5" />
+      <rect x="11" y="13" width="10" height="7" rx="1.5" />
+    </>
+  ),
+  filter: (
+    <path d="M3 5h18l-7 8v5l-4 2v-7z" />
+  ),
+  folderOpen: (
+    <>
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3z" />
+      <path d="M3 10h18l-1.5 7.5a2 2 0 0 1-2 1.5H6.5a2 2 0 0 1-2-1.5z" />
     </>
   ),
 };

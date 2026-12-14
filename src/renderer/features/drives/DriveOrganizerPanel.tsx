@@ -200,7 +200,8 @@ export function DriveOrganizerPanel({
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span className="muted" style={{ fontSize: 12 }}>Mode:</span>
             <select
-              className="select"
+              className="input"
+              style={{ width: 'auto' }}
               data-testid="organize-mode-select"
               value={mode}
               onChange={(e) => {
@@ -218,7 +219,8 @@ export function DriveOrganizerPanel({
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span className="muted" style={{ fontSize: 12 }}>Template:</span>
             <select
-              className="select"
+              className="input"
+              style={{ width: 'auto' }}
               data-testid="organize-template-select"
               value={template}
               onChange={(e) => {

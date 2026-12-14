@@ -8,7 +8,7 @@ import { resolveAppResource } from '../db/database';
 import type { ThumbCacheManager } from '../cache/thumb-cache';
 import type { LocalMediaServer } from '../media-server';
 import { listDuplicateGroups, runDedupePass } from '../ai/bk-tree-dedupe';
-import { hybridSearch, upsertMediaEmbedding } from '../ai/vector-search';
+import { hybridSearch, parseStructuredSearchQuery, upsertMediaEmbedding } from '../ai/vector-search';
 import {
   hasStrongScreenshotEvidence,
   isDocumentFilename,
@@ -237,13 +237,14 @@ export async function runHybridSearch(
   appSupportDir: string,
   query: string
 ): Promise<SearchHit[]> {
+  const parsed = parseStructuredSearchQuery(query);
   const textModelPath = resolveAppResource(appSupportDir, path.join('models', 'mobileclip_s2_text.mlmodelc'));
   const tokenizerPath = resolveAppResource(appSupportDir, path.join('models', 'tokenizer.json'));
 
   let textEmbedding: number[] | null = null;
-  if (query.trim().length > 0 && fs.existsSync(textModelPath) && fs.existsSync(tokenizerPath)) {
+  if (parsed.freeText.length > 0 && fs.existsSync(textModelPath) && fs.existsSync(tokenizerPath)) {
     try {
-      const res = await bridge.textEmbed({ text: query, modelPath: textModelPath, tokenizerPath });
+      const res = await bridge.textEmbed({ text: parsed.freeText, modelPath: textModelPath, tokenizerPath });
       textEmbedding = res.embedding;
     } catch {
       textEmbedding = null;

@@ -38,13 +38,16 @@ Tracked conversation-by-conversation as features are requested, planned, and shi
   - Routed `ExploreView` category cards directly to exact SQL `ai:get-category-items` results with inline `LightboxModal` drill-down & count parity, added Suggested Smart Album creation toast, enabled cross-month-bucket Lightbox navigation across unloaded buckets in `TimelineView`, fixed `.zoom-controls .zoom-label` text wrapping, exposed Lightbox `Location` quick action + theme-aware `InfoPanel` tokens, uniformly aligned `UtilitiesView` cards, and wired `onMutated` callbacks across `AskPhotosView` and `PlacesMapView`.
 - **M4 — 3D Globe Back-Side Occlusion & Hit-Testing *(2026-12-14 — Implemented)*:**
   - Added 3D unit-sphere horizon culling (`globe-visibility.ts` + `PlacesMapView.tsx`) before `declusterForScreen` so far-side pins never appear or merge on the opposite hemisphere, synced back-side marker culling on 60fps `move` RAF + `moveend`, enforced `opacityWhenCovered: 0` + `.is-backside-culled`/`.maplibregl-marker-covered` click/hover blocking, and deleted dead `PlacesDirectoryView.tsx`.
+- **M5 & Full-App Bug Audit *(2026-12-14 — Implemented)*:**
+  - **Full-App Bug Audit:** Added macOS `hiddenInset` traffic-light clearance (`padding-left: 84px`, `-webkit-app-region: drag/no-drag`, synchronous `data-platform` & `data-fullscreen`, compact narrow `<= 1100px` Lightbox header), fixed Light-theme tokens & `z-index` / `Escape` isolation in `LocationEditorModal` & `InfoPanel`, fixed `PlacesMapView` Light-theme sidebar contrast, eliminated the `DeviceImportPanel` `useEffect` IPC loop, styled Drive/Import `<select>` controls with `.input`, aligned `explore-toast` & missing `data-testid`s, preserved existing album titles on blank rename, centered `.selection-bar` within `.app-main-col`, refreshed `By Place` directory on metadata updates, and converted `SearchView` result cards to accessible `<button>` elements.
+  - **Apple & Google Photos Parity (Schema V4):** Added non-destructive SQLite-only editable metadata (`custom_title`, `custom_caption`, `custom_keywords_json`, cumulative reversible `date_offset_sec` preserved across `fast-reconnect` rescans, synced into `fts_media`), `TimelineView` `Years | Months | Days | All Photos` switcher, `1:1 | AR` grid toggle, media type/favorites/documents/screenshots Filter menu with empty-state reset, `PlacesMapView` `Map | Satellite | Grid` mode switcher (Mercator offline vector + street raster tiles, `Satellite` default), keyboard shortcuts (`Space`, `ArrowLeft/Right` focus separate from selection, `F`, `Cmd/Ctrl+I`, `Cmd/Ctrl+Shift+E`, `Cmd/Ctrl+C`, `Delete/Backspace`, `Escape`), and structured search prefixes (`person:`, `place:`, `type:`, `year:`) with pre-fusion SQL filtering.
 
 ---
 
 ### Queued & Upcoming Features (User Requests)
 
 1. **UI/UX Overhaul & Feature Parity Phases *(Phase-by-phase — [`docs/ROADMAP.md`](./docs/ROADMAP.md))***
-   - **M5–Phase 5 — Power Features *(Next)*:** `Years | Months | Days | All Photos` switcher, Touch ID locked `Hidden` / `Recently Deleted`, interactive face bounding-box overlay & merge undo, non-destructive photo/video editor, Memories & Slideshows.
+   - **Next — Privacy, Face Overlay & Memories:** Touch ID locked `Hidden` / `Recently Deleted`, interactive face bounding-box overlay & merge undo, non-destructive photo/video editor, Memories & Slideshows.
 
 ---
 

@@ -241,12 +241,12 @@ export const suite: TestSuite = {
           await app.cdp.waitForSelector('[data-testid="merge-candidate-synth-cluster-alice"]', 6_000);
           await app.cdp.click('[data-testid="merge-candidate-synth-cluster-alice"]');
 
-          await app.cdp.waitForSelector('[data-testid="merge-confirm-modal"]', 6_000);
-          await app.cdp.click('[data-testid="confirm-merge-btn"]');
+          await app.cdp.waitForSelector('[data-testid="merge-batch-submit-btn"]', 6_000);
+          await app.cdp.click('[data-testid="merge-batch-submit-btn"]');
           await app.cdp.waitForCondition(
-            `document.querySelector('[data-testid="merge-confirm-modal"]') === null`,
+            `document.querySelector('[data-testid="merge-picker-modal"]') === null`,
             8_000,
-            'merge confirmation modal closes'
+            'merge picker modal closes after batch merge'
           );
 
           if ((await app.cdp.count('[data-testid="person-detail-view"]')) > 0) {
@@ -662,6 +662,11 @@ export const suite: TestSuite = {
 
           await app.cdp.click('[data-testid="nav-utilities"]');
           await app.cdp.waitForSelector('[data-testid="utilities-view"]', 8_000);
+          await app.cdp.waitForCondition(
+            `((document.querySelector('[data-testid="collection-card-favorites"] .cc-count')?.textContent) || '—').trim() !== '—'`,
+            6_000,
+            'Utilities smart collection counts loaded'
+          );
 
           assertIncludes(await app.cdp.getText('[data-testid="collection-card-favorites"]'), '2', 'Favorites count = 2');
           assertIncludes(await app.cdp.getText('[data-testid="collection-card-archive"]'), '2', 'Archive count = 2');
@@ -687,6 +692,11 @@ export const suite: TestSuite = {
               : '.back-link';
           await app.cdp.click(backSel);
           await app.cdp.waitForSelector('[data-testid="collection-card-trash"]', 8_000);
+          await app.cdp.waitForCondition(
+            `((document.querySelector('[data-testid="collection-card-trash"] .cc-count')?.textContent) || '').trim() === '0'`,
+            6_000,
+            'Trash count drops to 0'
+          );
           assertIncludes(await app.cdp.getText('[data-testid="collection-card-trash"]'), '0', 'Trash count drops to 0');
 
           await app.cdp.click('[data-testid="nav-photos"]');

@@ -108,7 +108,7 @@ export function ExploreView({ onSearchQuery }: ExploreViewProps): React.ReactEle
       </div>
 
       {albumToast && (
-        <div className="note good" data-testid="smart-album-toast" role="status">
+        <div className="note good" data-testid="explore-toast" role="status">
           {albumToast}
         </div>
       )}
@@ -213,7 +213,7 @@ export function ExploreView({ onSearchQuery }: ExploreViewProps): React.ReactEle
                   <button
                     key={alb.title}
                     type="button"
-                    data-testid={`smart-album-btn-${alb.title}`}
+                    data-testid={`suggested-album-btn-${alb.title}`}
                     disabled={creatingAlbumTitle === alb.title}
                     onClick={() => void handleCreateSuggestedAlbum(alb.title, alb.mediaIds, alb.count)}
                     className="btn btn-sm"

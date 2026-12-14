@@ -185,9 +185,9 @@ export const suite: TestSuite = {
           const copyBtnSel = await waitForAnySelector(
             app,
             [
-              '[data-testid="lightbox-copy-btn"]',
-              '.lb-toolbar button[title*="Copy" i]',
-              '.lb-toolbar button[aria-label*="Copy" i]',
+              '[data-testid="lightbox-copy-btn"]:not([disabled])',
+              '.lb-toolbar button[title*="Copy" i]:not([disabled])',
+              '.lb-toolbar button[aria-label*="Copy" i]:not([disabled])',
             ],
             5_000
           );
@@ -253,9 +253,9 @@ export const suite: TestSuite = {
           const dlBtnSel = await waitForAnySelector(
             app,
             [
-              '[data-testid="lightbox-download-btn"]',
-              '.lb-toolbar button[title*="Download" i]',
-              '.lb-toolbar button[aria-label*="Download" i]',
+              '[data-testid="lightbox-download-btn"]:not([disabled])',
+              '.lb-toolbar button[title*="Download" i]:not([disabled])',
+              '.lb-toolbar button[aria-label*="Download" i]:not([disabled])',
             ],
             5_000
           );
@@ -401,9 +401,9 @@ export const suite: TestSuite = {
           const locBtnSel = await waitForAnySelector(
             app,
             [
-              '[data-testid="lightbox-location-btn"]',
-              '.lb-toolbar button[title*="Location" i]',
-              '.lb-toolbar button[aria-label*="Location" i]',
+              '[data-testid="lightbox-location-btn"]:not([disabled])',
+              '.lb-toolbar button[title*="Location" i]:not([disabled])',
+              '.lb-toolbar button[aria-label*="Location" i]:not([disabled])',
             ],
             5_000
           );

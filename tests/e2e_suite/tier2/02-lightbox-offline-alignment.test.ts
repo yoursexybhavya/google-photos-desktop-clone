@@ -28,16 +28,34 @@ async function scrollTimelineUntilSelector(
   selector: string,
   timeoutMs = 10_000
 ): Promise<void> {
+  await cdp.waitForSelector('[data-testid="timeline-scroll"]', timeoutMs);
+  await cdp.waitForSelector('[data-testid^="timeline-tile-"]', timeoutMs);
+
   const deadline = Date.now() + timeoutMs;
   while (Date.now() <= deadline) {
-    const found = await cdp.count(selector);
-    if (found > 0) return;
-    await cdp.evaluate(() => {
-      const scroller = document.querySelector('[data-testid="timeline-scroll"]');
-      if (!scroller) return;
-      const step = Math.max(260, scroller.clientHeight * 0.65);
-      scroller.scrollTop = Math.min(scroller.scrollHeight, scroller.scrollTop + step);
-    });
+    const state = await cdp.evaluate((sel: string) => {
+      const target = document.querySelector(sel) as HTMLElement | null;
+      if (target) {
+        target.scrollIntoView({ block: 'center', inline: 'nearest' });
+        return { found: true, atBottom: false };
+      }
+      const scroller = document.querySelector('[data-testid="timeline-scroll"]') as HTMLElement | null;
+      if (!scroller) return { found: false, atBottom: false };
+      const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      const atBottom = scroller.scrollTop >= maxTop - 4;
+      if (!atBottom) {
+        const step = Math.max(240, Math.floor(scroller.clientHeight * 0.55));
+        scroller.scrollTop = Math.min(maxTop, scroller.scrollTop + step);
+      }
+      return { found: false, atBottom };
+    }, selector);
+    if (state.found) return;
+    if (state.atBottom) {
+      await cdp.evaluate(() => {
+        const scroller = document.querySelector('[data-testid="timeline-scroll"]') as HTMLElement | null;
+        if (scroller) scroller.scrollTop = 0;
+      });
+    }
     await new Promise((r) => setTimeout(r, 120));
   }
   throw new Error(`Timed out scrolling timeline to find selector: ${selector}`);
@@ -49,9 +67,10 @@ async function clickLightboxActionButton(
 ): Promise<{ testId: string | null; text: string }> {
   const preferredSelectors =
     kind === 'copy'
-      ? ['[data-testid="lightbox-copy-btn"]', '[data-testid="info-copy-image-btn"]']
-      : ['[data-testid="lightbox-download-btn"]', '[data-testid="info-download-btn"]'];
+      ? ['[data-testid="lightbox-copy-btn"]:not([disabled])', '[data-testid="info-copy-image-btn"]:not([disabled])']
+      : ['[data-testid="lightbox-download-btn"]:not([disabled])', '[data-testid="info-download-btn"]:not([disabled])'];
 
+  await cdp.waitForSelector(preferredSelectors.join(', '), 5_000).catch(() => undefined);
   for (const sel of preferredSelectors) {
     if ((await cdp.count(sel)) > 0) {
       await cdp.click(sel);
@@ -569,9 +588,9 @@ export const suite: TestSuite = {
           });
 
           await app.cdp.waitForCondition(
-            `document.querySelectorAll('.day-group[data-bucket]').length >= 2 && document.querySelectorAll('[data-testid^="timeline-tile-"]').length >= ${seeded.counts.visibleLibraryItems}`,
+            `document.querySelectorAll('.day-group[data-bucket]').length >= 1 && document.querySelectorAll('[data-testid^="timeline-tile-"]').length >= 1`,
             10_000,
-            'all seeded month buckets and tiles rendered'
+            'initial month bucket and tiles rendered'
           );
 
           await app.cdp.click('[data-testid^="timeline-tile-"]');

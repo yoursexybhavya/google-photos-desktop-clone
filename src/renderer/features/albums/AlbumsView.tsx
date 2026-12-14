@@ -5,13 +5,21 @@ import { Icon } from '../../icons';
 
 export function AlbumsView(): React.ReactElement {
   const [albums, setAlbums] = useState<AlbumRecord[]>([]);
+  const [loading, setLoading] = useState(true);
   const [activeAlbumId, setActiveAlbumId] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useState('');
 
   const refresh = useCallback(async () => {
-    if (!window.gphotos) return;
-    const list = await window.gphotos.listAlbums();
-    setAlbums(list);
+    if (!window.gphotos) {
+      setLoading(false);
+      return;
+    }
+    try {
+      const list = await window.gphotos.listAlbums();
+      setAlbums(list);
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -57,7 +65,12 @@ export function AlbumsView(): React.ReactElement {
         </button>
       </form>
 
-      {albums.length === 0 ? (
+      {loading && albums.length === 0 ? (
+        <div className="empty-state" data-testid="albums-loading" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span className="loading-spin" />
+          <span>Loading albums…</span>
+        </div>
+      ) : albums.length === 0 ? (
         <div className="empty-state">
           No virtual albums yet. Select photos in your Timeline or create one above—zero files are duplicated on disk.
         </div>

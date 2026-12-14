@@ -13,18 +13,32 @@ import type {
   TierBProviderId,
   TierCProviderId,
   TimelineFilter,
+  UpdateMediaMetadataInput,
   UpdateStatus,
 } from '../shared/platform-bridge';
 
 const api: DesktopApi = {
+  platform: process.platform,
+  isWindowFullscreen: () => ipcRenderer.invoke('app:is-fullscreen'),
+  onWindowFullscreenChange: (cb: (isFullscreen: boolean) => void) => {
+    const listener = (_ev: Electron.IpcRendererEvent, isFullscreen: boolean) => cb(isFullscreen);
+    ipcRenderer.on('app:fullscreen-changed', listener);
+    return () => {
+      ipcRenderer.removeListener('app:fullscreen-changed', listener);
+    };
+  },
   pingHelper: () => ipcRenderer.invoke('app:ping-helper'),
   getAppStatus: () => ipcRenderer.invoke('app:get-status'),
   getMediaUrl: (mediaId: string, tier: 'grid' | 'preview' | 'original' = 'grid') =>
     ipcRenderer.invoke('media:get-url', mediaId, tier),
   getTimelineBuckets: (viewFilter: TimelineFilter = 'library') => ipcRenderer.invoke('timeline:get-buckets', viewFilter),
+  getTimelineLevelSummaries: (level: 'years' | 'months', viewFilter: TimelineFilter = 'library') =>
+    ipcRenderer.invoke('timeline:get-level-summaries', level, viewFilter),
   getTimelineRange: (offset: number, limit: number, viewFilter: TimelineFilter = 'library') =>
     ipcRenderer.invoke('timeline:get-range', offset, limit, viewFilter),
   getMediaDetail: (mediaId: string) => ipcRenderer.invoke('timeline:get-detail', mediaId),
+  updateMediaMetadata: (mediaId: string, input: UpdateMediaMetadataInput) =>
+    ipcRenderer.invoke('media:update-metadata', mediaId, input),
   extractMediaLocation: (mediaId: string) => ipcRenderer.invoke('media:extract-location', mediaId),
   setMediaLocation: (mediaId: string, input: SetMediaLocationInput) =>
     ipcRenderer.invoke('media:set-location', mediaId, input),

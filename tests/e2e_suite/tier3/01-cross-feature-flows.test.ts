@@ -346,16 +346,15 @@ export const suite: TestSuite = {
 
           const hasLocationBtn = await app.cdp.count('[data-testid="lightbox-location-btn"]');
           if (hasLocationBtn > 0) {
+            await app.cdp.waitForSelector('[data-testid="lightbox-location-btn"]:not([disabled])', 6_000);
             await app.cdp.click('[data-testid="lightbox-location-btn"]');
             const jumpedDirectly = await app.cdp
               .waitForSelector('[data-testid="places-view"]', 2_000, { visible: true })
               .then(() => true)
               .catch(() => false);
             if (!jumpedDirectly) {
-              const infoMapCount = await app.cdp.count('[data-testid="info-view-on-map-btn"]');
-              if (infoMapCount > 0) {
-                await app.cdp.click('[data-testid="info-view-on-map-btn"]');
-              }
+              await app.cdp.waitForSelector('[data-testid="info-view-on-map-btn"]', 5_000, { visible: true });
+              await app.cdp.click('[data-testid="info-view-on-map-btn"]');
             }
           } else {
             await app.cdp.click('[data-testid="lightbox-info-btn"]');
@@ -579,14 +578,15 @@ export const suite: TestSuite = {
 
           // 4. Suggested Smart Album >40 parity: Heritage (45)
           await app.cdp.waitForCondition(
-            `Array.from(document.querySelectorAll('[data-testid^="suggested-album-btn-"], button')).some(b => /Heritage/i.test(b.textContent || ''))`,
+            `Boolean(document.querySelector('[data-testid="suggested-album-btn-Heritage"]')) || Array.from(document.querySelectorAll('button')).some(b => /Create\\s*[“"]Heritage/i.test(b.textContent || ''))`,
             6_000,
             'Heritage suggested smart album button'
           );
           const heritageBtnText = await app.cdp.evaluate(() => {
-            const btn = Array.from(
-              document.querySelectorAll('[data-testid^="suggested-album-btn-"], button')
-            ).find((b) => /Heritage/i.test(b.textContent ?? '')) as HTMLButtonElement | undefined;
+            const btn = (document.querySelector('[data-testid="suggested-album-btn-Heritage"]') ??
+              Array.from(document.querySelectorAll('button')).find((b) =>
+                /Create\s*[“"]Heritage/i.test(b.textContent ?? '')
+              )) as HTMLButtonElement | undefined;
             if (!btn) return '';
             btn.click();
             return (btn.textContent ?? '').trim();
@@ -823,11 +823,35 @@ export const suite: TestSuite = {
           await app.cdp.click(renameSaveSel);
           await new Promise((r) => setTimeout(r, 300));
 
+          const backSel = await resolveVisibleSelector(app.cdp, [
+            '[data-testid="person-back-btn"]',
+            '[data-testid="person-detail-view"] .back-link',
+          ]);
+          await app.cdp.click(backSel);
+          await app.cdp.waitForSelector('[data-testid="person-card-synth-cluster-alice"]', 6_000, {
+            visible: true,
+          });
+          await app.cdp.click('[data-testid="person-card-synth-cluster-alice"]');
+          await app.cdp.waitForSelector('[data-testid="person-detail-view"]', 6_000, { visible: true });
+
           await app.cdp.click('[data-testid="open-merge-picker-btn"]');
           await app.cdp.waitForSelector('[data-testid="merge-picker-modal"]', 6_000, { visible: true });
-          await app.cdp.click('[data-testid="merge-candidate-synth-cluster-alice"]');
-          await app.cdp.waitForSelector('[data-testid="merge-confirm-modal"]', 5_000, { visible: true });
-          await app.cdp.click('[data-testid="confirm-merge-btn"]');
+          await app.cdp.click('[data-testid="merge-candidate-synth-cluster-unnamed"]');
+          await app.cdp.waitForSelector('[data-testid="merge-batch-submit-btn"]', 5_000, { visible: true });
+          await app.cdp.click('[data-testid="merge-batch-submit-btn"]');
+          await app.cdp.waitForCondition(
+            `document.querySelector('[data-testid="merge-picker-modal"]') === null`,
+            8_000,
+            'merge picker modal closes after batch merge'
+          );
+
+          if ((await app.cdp.count('[data-testid="person-detail-view"]')) > 0) {
+            const detailBackSel = await resolveVisibleSelector(app.cdp, [
+              '[data-testid="person-back-btn"]',
+              '[data-testid="person-detail-view"] .back-link',
+            ]);
+            await app.cdp.click(detailBackSel);
+          }
 
           // 3. Verify Alice now has 2 faces and unnamed cluster is gone
           await app.cdp.waitForSelector('[data-testid="people-grid-view"]', 6_000, { visible: true });

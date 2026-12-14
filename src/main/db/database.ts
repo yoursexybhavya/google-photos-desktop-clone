@@ -17,7 +17,7 @@ export interface AppDatabases {
   close(): void;
 }
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const V2_GENUINE_DOC_LABELS = new Set([
   'document',
@@ -333,8 +333,21 @@ export function openDatabases(appSupportDir = getDefaultAppSupportDir()): AppDat
   libraryDb.exec(schemaSql);
 
   const cols = libraryDb.prepare('PRAGMA table_info(media_items)').all() as Array<{ name: string }>;
-  if (!cols.some((c) => c.name === 'face_scanned_at')) {
+  const colNames = new Set(cols.map((c) => c.name));
+  if (!colNames.has('face_scanned_at')) {
     libraryDb.exec('ALTER TABLE media_items ADD COLUMN face_scanned_at INTEGER;');
+  }
+  if (!colNames.has('custom_title')) {
+    libraryDb.exec('ALTER TABLE media_items ADD COLUMN custom_title TEXT;');
+  }
+  if (!colNames.has('custom_caption')) {
+    libraryDb.exec('ALTER TABLE media_items ADD COLUMN custom_caption TEXT;');
+  }
+  if (!colNames.has('custom_keywords_json')) {
+    libraryDb.exec('ALTER TABLE media_items ADD COLUMN custom_keywords_json TEXT;');
+  }
+  if (!colNames.has('date_offset_sec')) {
+    libraryDb.exec('ALTER TABLE media_items ADD COLUMN date_offset_sec INTEGER NOT NULL DEFAULT 0;');
   }
   libraryDb.exec(
     "CREATE INDEX IF NOT EXISTS idx_media_face_scan ON media_items(is_trashed, media_type, face_scanned_at) WHERE is_trashed = 0 AND media_type IN ('photo', 'raw');"
@@ -350,9 +363,13 @@ export function openDatabases(appSupportDir = getDefaultAppSupportDir()): AppDat
     applyV2DocumentCleanupMigration(libraryDb);
   }
 
-  libraryDb
-    .prepare('INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)')
-    .run(SCHEMA_VERSION, Date.now());
+  const now = Date.now();
+  const insertMigration = libraryDb.prepare(
+    'INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)'
+  );
+  for (let version = 2; version <= SCHEMA_VERSION; version += 1) {
+    insertMigration.run(version, now);
+  }
 
   const vectorsDb = new Database(vectorsPath);
   configurePragmas(vectorsDb);
