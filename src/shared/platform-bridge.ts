@@ -391,6 +391,9 @@ export interface PlatformBridge {
   textEmbed(req: TextEmbedRequest): Promise<TextEmbedResult>;
   pixelsDiffer(pathA: string, pathB: string): Promise<boolean>;
   composeContactSheet(tiles: ContactSheetTileInput[], outPath: string): Promise<ContactSheetComposeResult>;
+  listConnectedDevices?(): Promise<ConnectedDeviceRecord[]>;
+  scanDeviceMedia?(deviceId: string): Promise<DeviceMediaRecord[]>;
+  downloadDeviceItem?(req: { deviceId: string; itemId: string; destDir: string; destFilename: string }): Promise<{ savedPath: string; bytesWritten: number }>;
   dispose(): Promise<void>;
 }
 

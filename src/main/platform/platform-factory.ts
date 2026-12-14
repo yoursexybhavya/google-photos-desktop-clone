@@ -6,10 +6,12 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { promisify } from 'node:util';
 import type {
+  ConnectedDeviceRecord,
   ContactSheetComposeResult,
   ContactSheetTileInput,
   DetectFacesRequest,
   DetectFacesResponse,
+  DeviceMediaRecord,
   ExtractedFileMetadata,
   HashFileResult,
   HelperVersionResult,
@@ -177,6 +179,29 @@ export class StdioPlatformBridgeBase implements PlatformBridge {
 
   composeContactSheet(tiles: ContactSheetTileInput[], outPath: string): Promise<ContactSheetComposeResult> {
     return this.call<ContactSheetComposeResult>('compose_contact_sheet', { tiles, outPath });
+  }
+
+  async listConnectedDevices(): Promise<ConnectedDeviceRecord[]> {
+    try {
+      const res = await this.call<{ devices: ConnectedDeviceRecord[] }>('list_connected_devices', {});
+      return res.devices ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  async scanDeviceMedia(deviceId: string): Promise<DeviceMediaRecord[]> {
+    const res = await this.call<{ items: DeviceMediaRecord[] }>('scan_device_media', { deviceId });
+    return res.items ?? [];
+  }
+
+  downloadDeviceItem(req: {
+    deviceId: string;
+    itemId: string;
+    destDir: string;
+    destFilename: string;
+  }): Promise<{ savedPath: string; bytesWritten: number }> {
+    return this.call<{ savedPath: string; bytesWritten: number }>('download_device_item', req);
   }
 
   async dispose(): Promise<void> {

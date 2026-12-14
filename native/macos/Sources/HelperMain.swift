@@ -192,6 +192,35 @@ private func handleLine(_ line: String) {
             return
         }
         writeJsonLine(["id": id, "result": res])
+    case "list_connected_devices":
+        writeJsonLine(["id": id, "result": ["devices": DeviceImporter.shared.listConnectedDevices()]])
+    case "scan_device_media":
+        guard let deviceId = params["deviceId"] as? String else {
+            writeJsonLine(["id": id, "error": ["code": "invalid_params", "message": "Missing deviceId"]])
+            return
+        }
+        writeJsonLine(["id": id, "result": ["items": DeviceImporter.shared.scanDeviceMedia(deviceId: deviceId)]])
+    case "download_device_item":
+        guard let deviceId = params["deviceId"] as? String,
+              let itemId = params["itemId"] as? String,
+              let destDir = params["destDir"] as? String,
+              let destFilename = params["destFilename"] as? String else {
+            writeJsonLine(["id": id, "error": ["code": "invalid_params", "message": "Missing deviceId, itemId, destDir, or destFilename"]])
+            return
+        }
+        let outcome = DeviceImporter.shared.downloadDeviceItem(
+            deviceId: deviceId,
+            itemId: itemId,
+            destDir: destDir,
+            destFilename: destFilename
+        )
+        if let err = outcome.error {
+            writeJsonLine(["id": id, "error": ["code": "device_download_error", "message": err]])
+            return
+        }
+        let saved = outcome.savedPath ?? (destDir as NSString).appendingPathComponent(destFilename)
+        let bytesWritten = ((try? FileManager.default.attributesOfItem(atPath: saved)[.size]) as? NSNumber)?.int64Value ?? 0
+        writeJsonLine(["id": id, "result": ["savedPath": saved, "bytesWritten": bytesWritten]])
     default:
         if unimplementedMethods.contains(method) {
             writeJsonLine([
@@ -216,8 +245,16 @@ private func handleLine(_ line: String) {
 @main
 struct HelperCLI {
     static func main() {
-        while let line = readLine(strippingNewline: true) {
-            handleLine(line)
+        let reqQueue = DispatchQueue(label: "com.gphotos.requests", qos: .userInitiated, attributes: .concurrent)
+        DispatchQueue(label: "com.gphotos.stdin", qos: .userInitiated).async {
+            while let line = readLine(strippingNewline: true) {
+                reqQueue.async {
+                    handleLine(line)
+                }
+            }
+            exit(0)
         }
+        Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { _ in }
+        RunLoop.main.run()
     }
 }
