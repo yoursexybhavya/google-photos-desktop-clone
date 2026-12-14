@@ -15,56 +15,56 @@
       :root {
         color-scheme: dark;
 
-        /* Surfaces (dark default) */
-        --paper: #0e0f13;
-        --surface: #16171c;
-        --surface-2: #1d1f26;
-        --elevated: #20222a;
-        --hover: #23252e;
-        --hair: #2a2c36;
-        --border: #343744;
-        --border-strong: #44475a;
+        /* Surfaces (Apple Photos neutral charcoal dark) */
+        --paper: #1c1c1e;
+        --surface: #242426;
+        --surface-2: #2c2c2e;
+        --elevated: #323236;
+        --hover: rgba(255, 255, 255, 0.08);
+        --hair: rgba(255, 255, 255, 0.08);
+        --border: rgba(255, 255, 255, 0.12);
+        --border-strong: rgba(255, 255, 255, 0.22);
 
         /* Ink */
-        --ink: #eef0f5;
-        --ink-2: #aab0c0;
-        --ink-3: #7b8194;
+        --ink: #f5f5f7;
+        --ink-2: #a1a1a6;
+        --ink-3: #8e8e93;
         --ink-12: rgba(255, 255, 255, 0.12);
 
-        /* Accent (Google-blue) */
-        --accent: #8ab4f8;
-        --accent-strong: #669df6;
-        --accent-tint: rgba(138, 180, 248, 0.16);
-        --accent-tint-strong: rgba(138, 180, 248, 0.28);
-        --accent-ink: #cfe2ff;
-        --accent-glow: rgba(138, 180, 248, 0.4);
-        --on-accent: #0b1220;
+        /* Accent (Apple System Blue Dark) */
+        --accent: #0a84ff;
+        --accent-strong: #409cff;
+        --accent-tint: rgba(10, 132, 255, 0.18);
+        --accent-tint-strong: rgba(10, 132, 255, 0.3);
+        --accent-ink: #66b2ff;
+        --accent-glow: rgba(10, 132, 255, 0.32);
+        --on-accent: #ffffff;
 
         /* Semantic */
-        --green: #81c995;
-        --green-tint: rgba(129, 201, 149, 0.16);
-        --amber: #fdd663;
-        --amber-tint: rgba(253, 214, 99, 0.18);
-        --danger: #f28b82;
-        --danger-tint: rgba(242, 139, 130, 0.16);
+        --green: #30d158;
+        --green-tint: rgba(48, 209, 88, 0.16);
+        --amber: #ffd60a;
+        --amber-tint: rgba(255, 214, 10, 0.16);
+        --danger: #ff453a;
+        --danger-tint: rgba(255, 69, 58, 0.16);
 
         /* App shell */
-        --header-bg: rgba(20, 21, 27, 0.82);
-        --sidebar-bg: #121319;
-        --search-bg: #1c1e25;
-        --backdrop: rgba(6, 6, 9, 0.6);
-        --lb-bg: rgba(6, 6, 8, 0.96);
+        --header-bg: rgba(28, 28, 30, 0.78);
+        --sidebar-bg: rgba(34, 34, 36, 0.86);
+        --search-bg: rgba(255, 255, 255, 0.07);
+        --backdrop: rgba(0, 0, 0, 0.56);
+        --lb-bg: rgba(12, 12, 14, 0.96);
 
         /* Elevation */
-        --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4), 0 2px 8px rgba(0, 0, 0, 0.32);
-        --shadow-2: 0 6px 18px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.34);
-        --shadow-3: 0 18px 50px rgba(0, 0, 0, 0.55), 0 6px 16px rgba(0, 0, 0, 0.45);
+        --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.36), 0 2px 8px rgba(0, 0, 0, 0.26);
+        --shadow-2: 0 6px 18px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.3);
+        --shadow-3: 0 18px 48px rgba(0, 0, 0, 0.54), 0 6px 16px rgba(0, 0, 0, 0.4);
 
         /* Scrollbars */
-        --scroll-thumb: rgba(255, 255, 255, 0.16);
-        --scroll-thumb-hover: rgba(255, 255, 255, 0.3);
+        --scroll-thumb: rgba(255, 255, 255, 0.18);
+        --scroll-thumb-hover: rgba(255, 255, 255, 0.32);
 
-        --dot-halo: rgba(129, 201, 149, 0.2);
+        --dot-halo: rgba(48, 209, 88, 0.2);
         --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", Inter,
           "Segoe UI", system-ui, sans-serif;
       }
@@ -72,49 +72,51 @@
       :root[data-theme="light"] {
         color-scheme: light;
 
+        /* Surfaces (Apple Photos alabaster light) */
         --paper: #ffffff;
-        --surface: #f6f8fc;
-        --surface-2: #eef1f7;
+        --surface: #f5f5f7;
+        --surface-2: #ececee;
         --elevated: #ffffff;
-        --hover: #eaeef5;
-        --hair: #e6e9f0;
-        --border: #d9dee8;
-        --border-strong: #c4ccda;
+        --hover: rgba(0, 0, 0, 0.05);
+        --hair: rgba(0, 0, 0, 0.08);
+        --border: rgba(0, 0, 0, 0.11);
+        --border-strong: rgba(0, 0, 0, 0.2);
 
-        --ink: #1b1d23;
-        --ink-2: #4a4f5c;
-        --ink-3: #80868f;
+        --ink: #1d1d1f;
+        --ink-2: #515154;
+        --ink-3: #86868b;
         --ink-12: rgba(0, 0, 0, 0.08);
 
-        --accent: #1a73e8;
-        --accent-strong: #1967d2;
-        --accent-tint: rgba(26, 115, 232, 0.1);
-        --accent-tint-strong: rgba(26, 115, 232, 0.18);
-        --accent-ink: #1a56c4;
-        --accent-glow: rgba(26, 115, 232, 0.25);
+        /* Accent (Apple System Blue Light) */
+        --accent: #007aff;
+        --accent-strong: #0062cc;
+        --accent-tint: rgba(0, 122, 255, 0.12);
+        --accent-tint-strong: rgba(0, 122, 255, 0.2);
+        --accent-ink: #0051a8;
+        --accent-glow: rgba(0, 122, 255, 0.24);
         --on-accent: #ffffff;
 
-        --green: #188038;
-        --green-tint: rgba(24, 128, 56, 0.1);
-        --amber: #b06000;
-        --amber-tint: rgba(176, 96, 0, 0.12);
-        --danger: #c5221f;
-        --danger-tint: rgba(197, 34, 31, 0.1);
+        --green: #28cd41;
+        --green-tint: rgba(40, 205, 65, 0.12);
+        --amber: #b25000;
+        --amber-tint: rgba(178, 80, 0, 0.12);
+        --danger: #ff3b30;
+        --danger-tint: rgba(255, 59, 48, 0.1);
 
-        --header-bg: rgba(255, 255, 255, 0.8);
-        --sidebar-bg: #fbfcfe;
-        --search-bg: #eef1f7;
-        --backdrop: rgba(20, 24, 33, 0.32);
-        --lb-bg: rgba(12, 13, 16, 0.95);
+        --header-bg: rgba(255, 255, 255, 0.82);
+        --sidebar-bg: rgba(245, 245, 247, 0.88);
+        --search-bg: rgba(0, 0, 0, 0.05);
+        --backdrop: rgba(0, 0, 0, 0.28);
+        --lb-bg: rgba(18, 18, 20, 0.96);
 
-        --shadow-1: 0 1px 2px rgba(20, 24, 33, 0.1), 0 2px 8px rgba(20, 24, 33, 0.08);
-        --shadow-2: 0 6px 18px rgba(20, 24, 33, 0.12), 0 2px 6px rgba(20, 24, 33, 0.08);
-        --shadow-3: 0 18px 50px rgba(20, 24, 33, 0.18), 0 6px 16px rgba(20, 24, 33, 0.12);
+        --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.08), 0 2px 8px rgba(0, 0, 0, 0.06);
+        --shadow-2: 0 6px 18px rgba(0, 0, 0, 0.1), 0 2px 6px rgba(0, 0, 0, 0.06);
+        --shadow-3: 0 18px 48px rgba(0, 0, 0, 0.16), 0 6px 16px rgba(0, 0, 0, 0.1);
 
         --scroll-thumb: rgba(0, 0, 0, 0.18);
         --scroll-thumb-hover: rgba(0, 0, 0, 0.32);
 
-        --dot-halo: rgba(24, 128, 56, 0.18);
+        --dot-halo: rgba(40, 205, 65, 0.18);
       }
 
       * { box-sizing: border-box; }

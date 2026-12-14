@@ -47,6 +47,9 @@ function createWindow(isSmokeTest: boolean): BrowserWindow {
     height: 820,
     show: !isSmokeTest,
     title: 'FOTOSK',
+    backgroundColor: '#1c1c1e',
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    trafficLightPosition: process.platform === 'darwin' ? { x: 16, y: 17 } : undefined,
     icon: isSmokeTest ? undefined : resolveAppIconPath(),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),

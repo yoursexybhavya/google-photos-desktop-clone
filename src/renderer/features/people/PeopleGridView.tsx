@@ -212,7 +212,7 @@ export function PeopleGridView(): React.ReactElement {
           )}
         </div>
       ) : (
-        <div className="people-grid stagger">
+        <div className="people-grid">
           {clusters.map((c) => (
             <button
               key={c.clusterId}

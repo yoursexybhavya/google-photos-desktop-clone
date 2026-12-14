@@ -62,7 +62,7 @@ export function AlbumsView(): React.ReactElement {
           No virtual albums yet. Select photos in your Timeline or create one above—zero files are duplicated on disk.
         </div>
       ) : (
-        <div className="grid-cards stagger">
+        <div className="grid-cards">
           {albums.map((a) => (
             <button
               key={a.albumId}

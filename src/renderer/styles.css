@@ -316,8 +316,8 @@ select.input {
   color: var(--ink);
 }
 .card-hover {
-  transition: transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.18s ease,
-    border-color 0.18s ease;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.16s ease;
 }
 .card-hover:hover {
   transform: translateY(-2px);
@@ -340,53 +340,71 @@ select.input {
 /* ================================ APP SHELL ============================== */
 .app {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   height: 100%;
   background: var(--paper);
   overflow: hidden;
 }
+.app-main-col {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
 
-/* Top bar */
+/* Top toolbar */
 .app-header {
-  height: 64px;
+  height: 54px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 14px;
   padding: 0 18px;
   border-bottom: 1px solid var(--hair);
   background: var(--header-bg);
-  backdrop-filter: saturate(180%) blur(18px);
-  -webkit-backdrop-filter: saturate(180%) blur(18px);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  -webkit-app-region: drag;
   position: relative;
   z-index: 20;
+}
+.app-header .search-pill,
+.app-header button,
+.app-header input {
+  -webkit-app-region: no-drag;
+}
+.sidebar-drag-spacer {
+  height: 32px;
+  flex-shrink: 0;
+  -webkit-app-region: drag;
 }
 .app-brand {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 10px;
+  padding: 2px 8px 10px;
   min-width: 0;
+  -webkit-app-region: drag;
 }
-.brand-mark {
+.brand-icon-img {
   width: 30px;
   height: 30px;
-  border-radius: 9px;
-  display: grid;
-  place-items: center;
-  background: linear-gradient(150deg, var(--accent), var(--accent-strong));
-  color: var(--on-accent);
-  box-shadow: 0 4px 12px var(--accent-glow);
+  border-radius: 7px;
+  object-fit: cover;
   flex-shrink: 0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
 }
 .app-brand b {
-  font-size: 16px;
+  font-size: 14.5px;
   font-weight: 700;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
 }
 .app-brand small {
   display: block;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
   color: var(--ink-3);
   letter-spacing: 0.01em;
@@ -507,82 +525,74 @@ select.input {
   flex-shrink: 0;
 }
 
-/* Sidebar */
-.app-body {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-}
+/* Sidebar (native macOS vibrancy material) */
 .app-sidebar {
-  width: 236px;
+  width: 224px;
   flex-shrink: 0;
   border-right: 1px solid var(--hair);
   background: var(--sidebar-bg);
-  padding: 14px 12px;
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+  padding: 10px 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   overflow-y: auto;
 }
 .sidebar-section {
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
   color: var(--ink-3);
-  padding: 14px 12px 6px;
+  padding: 8px 10px 4px;
 }
 .nav-item {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   width: 100%;
   text-align: left;
-  padding: 9px 12px;
+  padding: 7px 10px;
   border: none;
-  border-radius: 11px;
+  border-radius: 8px;
   background: transparent;
   color: var(--ink-2);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   position: relative;
-  transition: background 0.18s ease, color 0.18s ease;
+  transition: background 0.14s cubic-bezier(0.22, 1, 0.36, 1), color 0.14s ease;
 }
 .nav-item .nav-ic {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   display: grid;
   place-items: center;
-  color: var(--ink-3);
-  transition: color 0.18s ease, transform 0.18s ease;
+  color: var(--accent);
+  opacity: 0.85;
+  transition: opacity 0.14s ease, color 0.14s ease;
 }
 .nav-item:hover {
   background: var(--hover);
   color: var(--ink);
 }
 .nav-item:hover .nav-ic {
-  color: var(--ink);
+  opacity: 1;
 }
 .nav-item.is-active {
-  background: var(--accent-tint);
-  color: var(--accent-ink);
+  background: var(--hover);
+  color: var(--ink);
   font-weight: 600;
 }
 .nav-item.is-active .nav-ic {
-  color: var(--accent-ink);
+  color: var(--accent);
+  opacity: 1;
 }
-/* sliding active indicator */
-.nav-item.is-active::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 3px;
-  height: 18px;
-  border-radius: 99px;
-  background: var(--accent);
+:root[data-theme="dark"] .nav-item.is-active {
+  background: rgba(255, 255, 255, 0.11);
+}
+:root[data-theme="light"] .nav-item.is-active {
+  background: rgba(0, 0, 0, 0.08);
 }
 .nav-item .nav-count {
   margin-left: auto;
@@ -1193,18 +1203,20 @@ select.input {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 32px;
+  height: 30px;
   padding: 0 11px;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.08);
   color: #fff;
   font-size: 12px;
   font-weight: 600;
+  line-height: 1;
+  vertical-align: middle;
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease;
+  transition: background 0.14s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.14s ease;
 }
 .lb-btn:disabled {
   opacity: 0.45;
@@ -2214,10 +2226,14 @@ select.input {
   display: none;
 }
 .app.is-places-fullbleed .app-sidebar {
-  background: rgba(18, 20, 27, 0.88);
-  backdrop-filter: blur(24px) saturate(160%);
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  background: rgba(28, 28, 30, 0.84);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
   border-right: 1px solid rgba(255, 255, 255, 0.1);
+}
+.maplibregl-marker-covered {
+  opacity: 0 !important;
+  pointer-events: none !important;
 }
 .places-view.apple-maps-fullbleed {
   position: relative;
@@ -3222,23 +3238,23 @@ select.input {
   to { opacity: 1; }
 }
 @keyframes fade-up {
-  from { opacity: 0; transform: translateY(8px); }
+  from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
 }
 @keyframes tile-fade {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes backdrop-in {
   from { opacity: 0; }
   to { opacity: 1; }
 }
 @keyframes modal-pop {
-  from { opacity: 0; transform: translateY(14px) scale(0.97); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
+  from { opacity: 0; transform: scale(0.985); }
+  to { opacity: 1; transform: scale(1); }
 }
 @keyframes bar-spring {
-  from { opacity: 0; transform: translateX(-50%) translateY(20px); }
+  from { opacity: 0; transform: translateX(-50%) translateY(8px); }
   to { opacity: 1; transform: translateX(-50%) translateY(0); }
 }
 @keyframes lb-fade {
@@ -3246,16 +3262,16 @@ select.input {
   to { opacity: 1; }
 }
 @keyframes lb-media {
-  from { opacity: 0.2; transform: scale(0.985); }
-  to { opacity: 1; transform: scale(1); }
+  from { opacity: 0.7; }
+  to { opacity: 1; }
 }
 @keyframes panel-slide {
-  from { opacity: 0; transform: translateX(24px); }
+  from { opacity: 0; transform: translateX(12px); }
   to { opacity: 1; transform: translateX(0); }
 }
 @keyframes nav-pop {
-  from { opacity: 0; transform: scale(0.96); }
-  to { opacity: 1; transform: scale(1); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes spin {
   to { transform: rotate(360deg); }
@@ -3269,18 +3285,10 @@ select.input {
   animation: spin 0.7s linear infinite;
 }
 
-/* staggered reveal for grid cards */
+/* Disable AI stagger delays cleanly */
 .stagger > * {
-  animation: fade-up 0.4s ease both;
+  animation: fade-in 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
-.stagger > *:nth-child(1) { animation-delay: 0.02s; }
-.stagger > *:nth-child(2) { animation-delay: 0.05s; }
-.stagger > *:nth-child(3) { animation-delay: 0.08s; }
-.stagger > *:nth-child(4) { animation-delay: 0.11s; }
-.stagger > *:nth-child(5) { animation-delay: 0.14s; }
-.stagger > *:nth-child(6) { animation-delay: 0.17s; }
-.stagger > *:nth-child(7) { animation-delay: 0.2s; }
-.stagger > *:nth-child(8) { animation-delay: 0.23s; }
 
 /* =========================== REDUCED MOTION ============================ */
 @media (prefers-reduced-motion: reduce) {

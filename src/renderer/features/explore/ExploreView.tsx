@@ -69,7 +69,7 @@ export function ExploreView({ onSearchQuery }: ExploreViewProps): React.ReactEle
 
       {tab === 'categories' && summary && (
         <>
-          <div className="cat-grid stagger">
+          <div className="cat-grid">
             {summary.categories.map((cat) => (
               <button
                 key={cat.key}

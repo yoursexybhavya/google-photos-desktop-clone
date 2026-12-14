@@ -12,6 +12,7 @@ import { TimelineView } from './features/timeline/TimelineView';
 import { DiagnosticsModal } from './components/DiagnosticsModal';
 import type { MapJumpTarget } from './features/places/PlacesMapView';
 import { Icon, type IconName } from './icons';
+import fotoskIconUrl from '../../resources/icon.png';
 
 const PlacesMapView = React.lazy(() =>
   import('./features/places/PlacesMapView').then((m) => ({ default: m.PlacesMapView }))
@@ -169,123 +170,128 @@ export function App(): React.ReactElement {
 
   return (
     <div className={`app${section === 'places' ? ' is-places-fullbleed' : ''}`}>
-      <header className="app-header">
+      <nav className="app-sidebar" aria-label="Primary navigation">
+        <div className="sidebar-drag-spacer" aria-hidden />
         <div className="app-brand">
-          <span className="brand-mark" aria-hidden>
-            <Icon name="photos" size={18} />
-          </span>
+          <img
+            src={fotoskIconUrl}
+            alt="FOTOSK"
+            data-testid="app-brand-icon"
+            className="brand-icon-img"
+          />
           <span>
             <b>FOTOSK</b>
-            <small>Local-First Desktop</small>
+            <small>Local Library</small>
           </span>
         </div>
 
-        <div className="search-wrap">
-          <form
-            className="search-pill"
-            onSubmit={(e) => {
-              e.preventDefault();
-              setSection('search');
-            }}
-            role="search"
-          >
-            <Icon name="search" size={17} />
-            <input
-              ref={searchRef}
-              type="search"
-              data-testid="global-search-input"
-              value={searchQuery}
-              onFocus={() => setSearchFocused(true)}
-              onBlur={() => window.setTimeout(() => setSearchFocused(false), 120)}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search photos, places, people, OCR text…"
-            />
-            <span className="kbd" title="Press / to search">/</span>
+        <div className="sidebar-section">Library</div>
+        {NAV_ITEMS.map((item) => {
+          const active = item.id === section;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              data-testid={`nav-${item.id}`}
+              className={`nav-item${active ? ' is-active' : ''}`}
+              onClick={() => setSection(item.id)}
+              title={item.hint}
+            >
+              <span className="nav-ic">
+                <Icon name={item.icon} size={18} />
+              </span>
+              {item.label}
+            </button>
+          );
+        })}
 
-            <div className={`search-filters${searchFocused && !searchQuery ? ' show' : ''}`}>
-              {QUICK_FILTERS.map((f) => (
-                <button
-                  key={f.q}
-                  type="button"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    setSearchQuery(f.q);
-                    setSection('search');
-                  }}
-                >
-                  <span className="sf-ic">
-                    <Icon name={f.icon} size={15} />
-                  </span>
-                  {f.label}
-                </button>
-              ))}
-            </div>
-          </form>
+        <div className="sidebar-foot">
+          <div className="drive-summary">
+            <span className={`ds-dot ${onlineVolumes > 0 ? 'online' : 'offline'}${totalVolumes === 0 ? ' offline' : ''}`} />
+            <span className="ds-text tnum">
+              <b>{onlineVolumes} online</b>
+              {totalVolumes > 0 ? ` · ${totalVolumes} total drives` : ' · no drives'}
+            </span>
+          </div>
         </div>
+      </nav>
 
-        <div className="header-actions">
-          {updateStatus?.state === 'ready_to_install' && (
+      <div className="app-main-col">
+        <header className="app-header">
+          <div className="search-wrap">
+            <form
+              className="search-pill"
+              onSubmit={(e) => {
+                e.preventDefault();
+                setSection('search');
+              }}
+              role="search"
+            >
+              <Icon name="search" size={16} />
+              <input
+                ref={searchRef}
+                type="search"
+                data-testid="global-search-input"
+                value={searchQuery}
+                onFocus={() => setSearchFocused(true)}
+                onBlur={() => window.setTimeout(() => setSearchFocused(false), 120)}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search photos, places, people, OCR text…"
+              />
+              <span className="kbd" title="Press / to search">/</span>
+
+              <div className={`search-filters${searchFocused && !searchQuery ? ' show' : ''}`}>
+                {QUICK_FILTERS.map((f) => (
+                  <button
+                    key={f.q}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      setSearchQuery(f.q);
+                      setSection('search');
+                    }}
+                  >
+                    <span className="sf-ic">
+                      <Icon name={f.icon} size={15} />
+                    </span>
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </form>
+          </div>
+
+          <div className="header-actions">
+            {updateStatus?.state === 'ready_to_install' && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => void window.gphotos?.installUpdate()}
+                title={`Install FOTOSK v${updateStatus.latestVersion} and relaunch`}
+              >
+                Update to v{updateStatus.latestVersion}
+              </button>
+            )}
             <button
               type="button"
-              className="btn btn-sm btn-primary"
-              onClick={() => void window.gphotos?.installUpdate()}
-              title={`Install FOTOSK v${updateStatus.latestVersion} and relaunch`}
+              className="icon-btn"
+              title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+              aria-label="Toggle theme"
             >
-              Update to v{updateStatus.latestVersion}
+              <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={16} />
             </button>
-          )}
-          <button
-            type="button"
-            className="icon-btn"
-            title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-            aria-label="Toggle theme"
-          >
-            <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={17} />
-          </button>
-          <button
-            type="button"
-            data-testid="diagnostics-btn"
-            className="btn btn-sm"
-            onClick={() => setShowDiagnostics(true)}
-          >
-            <Icon name="pulse" size={14} />
-            Diagnostics
-          </button>
-        </div>
-      </header>
-
-      <div className="app-body">
-        <nav className="app-sidebar" aria-label="Primary navigation">
-          {NAV_ITEMS.map((item) => {
-            const active = item.id === section;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                data-testid={`nav-${item.id}`}
-                className={`nav-item${active ? ' is-active' : ''}`}
-                onClick={() => setSection(item.id)}
-                title={item.hint}
-              >
-                <span className="nav-ic">
-                  <Icon name={item.icon} size={20} />
-                </span>
-                {item.label}
-              </button>
-            );
-          })}
-
-          <div className="sidebar-foot">
-            <div className="drive-summary">
-              <span className={`ds-dot ${onlineVolumes > 0 ? 'online' : 'offline'}${totalVolumes === 0 ? ' offline' : ''}`} />
-              <span className="ds-text">
-                <b>{onlineVolumes} online</b>
-                {totalVolumes > 0 ? ` · ${totalVolumes} total drives` : ' · no drives'}
-              </span>
-            </div>
+            <button
+              type="button"
+              data-testid="diagnostics-btn"
+              className="btn btn-sm"
+              onClick={() => setShowDiagnostics(true)}
+            >
+              <Icon name="pulse" size={14} />
+              Diagnostics
+            </button>
           </div>
-        </nav>
+        </header>
 
         <main className="app-main">
           <ErrorBoundary resetKey={section} title="This view could not render">
