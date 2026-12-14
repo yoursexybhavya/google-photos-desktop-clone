@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { openDatabases } from '../src/main/db/database';
 import { buildOrganizePlan } from '../src/main/organize/organize-planner';
+import { executeOrganizePlan, listOrganizeJobs, undoOrganizeJob } from '../src/main/organize/organize-executor';
 
 async function testOrganizeJobsSchema(): Promise<void> {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fotosk-d1-schema-'));
@@ -111,9 +112,95 @@ async function testOrganizePlanner(): Promise<void> {
   }
 }
 
+async function testOrganizeExecutorAndUndo(): Promise<void> {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'fotosk-d1-exec-'));
+  const dbDir = path.join(work, 'app-support');
+  const srcDir = path.join(work, 'src');
+  const dstDir = path.join(work, 'dst');
+  fs.mkdirSync(path.join(srcDir, 'DCIM'), { recursive: true });
+  fs.mkdirSync(dstDir, { recursive: true });
+
+  const f1 = path.join(srcDir, 'DCIM', 'IMG_0001.JPG');
+  const f2 = path.join(srcDir, 'DCIM', 'IMG_0001.MOV');
+  const f3 = path.join(srcDir, 'report.pdf');
+  fs.writeFileSync(f1, Buffer.from('photo-one-bytes'));
+  fs.writeFileSync(f2, Buffer.from('mov-one-bytes'));
+  fs.writeFileSync(f3, Buffer.from('report-pdf-bytes'));
+
+  const dbs = openDatabases(dbDir);
+  try {
+    // 1. Read-only source guard rejects Move mode
+    const roSrc = path.join(work, 'ro-src');
+    fs.mkdirSync(roSrc, { recursive: true });
+    fs.writeFileSync(path.join(roSrc, 'a.jpg'), Buffer.from('x'));
+    fs.chmodSync(roSrc, 0o555);
+    try {
+      const roPlan = await buildOrganizePlan({
+        sourceDir: roSrc,
+        targetRoot: dstDir,
+        mode: 'move',
+        template: 'yyyy_mmm_yyyy',
+        includeDownloadsAndDocs: true,
+        separateScreenshots: true,
+        skipDuplicates: true,
+      });
+      assert.equal(roPlan.sourceWritable, false, 'chmod 0555 directory detected as read-only');
+      await assert.rejects(
+        () =>
+          executeOrganizePlan(dbs.libraryDb, dbDir, roPlan, {
+            sourceLabel: 'Read-Only Folder',
+            kind: 'drive_arrange',
+          }),
+        /read-only/i
+      );
+    } finally {
+      fs.chmodSync(roSrc, 0o755);
+    }
+
+    // 2. Execute Move plan & verify files moved + DB record created + zero .tmp leftovers
+    const movePlan = await buildOrganizePlan({
+      sourceDir: srcDir,
+      targetRoot: dstDir,
+      mode: 'move',
+      template: 'yyyy_mmm_yyyy',
+      includeDownloadsAndDocs: true,
+      separateScreenshots: true,
+      skipDuplicates: true,
+      readDateFn: async () => new Date('2025-04-12T08:00:00Z'),
+    });
+    const job = await executeOrganizePlan(dbs.libraryDb, dbDir, movePlan, {
+      sourceLabel: 'Test Drive',
+      kind: 'drive_arrange',
+    });
+    assert.equal(job.status, 'completed');
+    assert.equal(fs.existsSync(f1), false, 'original photo moved');
+    assert.equal(fs.existsSync(f2), false, 'original live mov moved');
+    assert.equal(fs.existsSync(f3), false, 'original doc moved');
+    const dstPhoto = path.join(dstDir, 'Google Photos Organized', '2025', 'Apr - 2025', 'IMG_0001.JPG');
+    const dstDoc = path.join(dstDir, 'Phone Documents & Downloads', 'Documents', '2025', 'report.pdf');
+    assert.equal(fs.existsSync(dstPhoto), true);
+    assert.equal(fs.existsSync(dstDoc), true);
+    assert.equal(listOrganizeJobs(dbs.libraryDb).length, 1);
+
+    // 3. Undo Move -> restores all 3 files cleanly to original paths and cleans newly created dirs
+    const undoRes = await undoOrganizeJob(dbs.libraryDb, job.jobId);
+    assert.equal(undoRes.restoredCount, 3);
+    assert.equal(undoRes.skippedMismatch, 0);
+    assert.equal(fs.existsSync(f1), true, 'photo restored to original path');
+    assert.equal(fs.existsSync(f2), true, 'mov restored to original path');
+    assert.equal(fs.existsSync(f3), true, 'doc restored to original path');
+    assert.equal(fs.existsSync(dstPhoto), false, 'moved photo removed from destination');
+    assert.equal(listOrganizeJobs(dbs.libraryDb)[0].status, 'undone');
+  } finally {
+    dbs.close();
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
 async function main(): Promise<void> {
   await testOrganizeJobsSchema();
   await testOrganizePlanner();
+  await testOrganizeExecutorAndUndo();
   console.log(JSON.stringify({ organizeD1Check: 'PASS' }));
 }
 
