@@ -17,7 +17,7 @@ export interface AppDatabases {
   close(): void;
 }
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const V2_GENUINE_DOC_LABELS = new Set([
   'document',
@@ -269,7 +269,7 @@ export function applyV2DocumentCleanupMigration(libraryDb: Database.Database): v
 
     libraryDb
       .prepare('INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)')
-      .run(SCHEMA_VERSION, now);
+      .run(2, now);
   });
 
   tx();
@@ -342,13 +342,17 @@ export function openDatabases(appSupportDir = getDefaultAppSupportDir()): AppDat
   libraryDb.exec('CREATE INDEX IF NOT EXISTS idx_faces_cluster ON faces(cluster_id);');
   libraryDb.exec('CREATE INDEX IF NOT EXISTS idx_faces_media ON faces(media_id);');
 
-  const currentVersion = libraryDb
-    .prepare('SELECT version FROM schema_migrations WHERE version = ?')
-    .get(SCHEMA_VERSION) as { version: number } | undefined;
+  const v2Applied = libraryDb
+    .prepare('SELECT version FROM schema_migrations WHERE version = 2')
+    .get() as { version: number } | undefined;
 
-  if (!currentVersion) {
+  if (!v2Applied) {
     applyV2DocumentCleanupMigration(libraryDb);
   }
+
+  libraryDb
+    .prepare('INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)')
+    .run(SCHEMA_VERSION, Date.now());
 
   const vectorsDb = new Database(vectorsPath);
   configurePragmas(vectorsDb);

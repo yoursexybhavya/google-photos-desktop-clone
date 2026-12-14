@@ -192,3 +192,17 @@ CREATE VIRTUAL TABLE IF NOT EXISTS fts_media USING fts5(
     ai_caption,
     tokenize = 'unicode61 remove_diacritics 2'
 );
+
+-- 8. Connected Phone Import & Drive Organizer Jobs (Schema V3)
+CREATE TABLE IF NOT EXISTS organize_jobs (
+    job_id          TEXT PRIMARY KEY,
+    kind            TEXT NOT NULL CHECK (kind IN ('drive_arrange', 'phone_import')),
+    mode            TEXT NOT NULL CHECK (mode IN ('copy', 'move')),
+    source_label    TEXT NOT NULL,
+    target_root     TEXT NOT NULL,
+    status          TEXT NOT NULL CHECK (status IN ('completed', 'cancelled', 'failed', 'undone')),
+    summary_json    TEXT NOT NULL,
+    manifest_path   TEXT NOT NULL,
+    created_at      INTEGER NOT NULL,
+    undone_at       INTEGER
+);
