@@ -6,6 +6,9 @@ import type {
   FaceScanStatus,
   MapBounds,
   OfflineCacheStats,
+  OrganizeJobProgress,
+  OrganizeMode,
+  OrganizeTemplate,
   SetMediaLocationInput,
   TierBProviderId,
   TierCProviderId,
@@ -126,6 +129,40 @@ const api: DesktopApi = {
     ipcRenderer.on('drives:updated', listener);
     return () => {
       ipcRenderer.removeListener('drives:updated', listener);
+    };
+  },
+  listConnectedDevicesForImport: () => ipcRenderer.invoke('organize:list-devices'),
+  planDriveArrange: (opts: {
+    sourceDir: string;
+    targetRoot: string;
+    mode: OrganizeMode;
+    template: OrganizeTemplate;
+    includeDownloadsAndDocs: boolean;
+    separateScreenshots: boolean;
+    skipDuplicates: boolean;
+  }) => ipcRenderer.invoke('organize:plan-drive', opts),
+  executeDriveArrange: (opts: { planId: string; sourceLabel: string; autoIndexPhotos?: boolean }) =>
+    ipcRenderer.invoke('organize:execute-drive', opts),
+  planDeviceImport: (opts: {
+    sourceKind: 'ios_usb' | 'android_adb' | 'mounted_volume' | 'folder';
+    deviceId: string;
+    sourcePath?: string;
+    targetRoot: string;
+    template: OrganizeTemplate;
+    includeDownloadsAndDocs: boolean;
+    separateScreenshots: boolean;
+    skipDuplicates: boolean;
+  }) => ipcRenderer.invoke('organize:plan-device-import', opts),
+  executeDeviceImport: (opts: { planId: string; sourceLabel: string; autoIndexPhotos?: boolean }) =>
+    ipcRenderer.invoke('organize:execute-device-import', opts),
+  cancelOrganizeJob: () => ipcRenderer.invoke('organize:cancel-job'),
+  listOrganizeJobs: () => ipcRenderer.invoke('organize:list-jobs'),
+  undoOrganizeJob: (jobId: string) => ipcRenderer.invoke('organize:undo-job', jobId),
+  onOrganizeProgress: (cb: (progress: OrganizeJobProgress) => void) => {
+    const listener = (_ev: Electron.IpcRendererEvent, p: OrganizeJobProgress) => cb(p);
+    ipcRenderer.on('organize:progress', listener);
+    return () => {
+      ipcRenderer.removeListener('organize:progress', listener);
     };
   },
   getUpdateStatus: () => ipcRenderer.invoke('app:get-update-status'),

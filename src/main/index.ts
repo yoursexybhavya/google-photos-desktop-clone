@@ -5,6 +5,7 @@ import { AppDatabases, openDatabases, resolveAppResource } from './db/database';
 import { ThumbCacheManager } from './cache/thumb-cache';
 import { LocalMediaServer } from './media-server';
 import { registerDrivesIpc } from './ipc/drives-ipc';
+import { registerOrganizeIpc } from './ipc/organize-ipc';
 import { registerTimelineIpc } from './ipc/timeline-ipc';
 import { registerAlbumsIpc } from './ipc/albums-ipc';
 import { registerPlacesIpc } from './ipc/places-ipc';
@@ -166,6 +167,7 @@ if (app && typeof app.whenReady === 'function') {
     closePlacesGazetteer = placesHooks.closeGazetteer;
     registerAppIpc(dbs, bridge, mediaServer);
     registerDrivesIpc(dbs.libraryDb, bridge, placesHooks.refreshPlaces, thumbCache);
+    registerOrganizeIpc(dbs.libraryDb, bridge, dbs.appSupportDir, () => placesHooks.refreshPlaces());
     registerTimelineIpc(dbs.libraryDb, mediaServer, bridge, placesHooks.getGazetteer, thumbCache, dbs.appSupportDir);
     registerAlbumsIpc(dbs.libraryDb, mediaServer);
     registerPeopleIpc(dbs.libraryDb, bridge, mediaServer, thumbCache, dbs.appSupportDir);

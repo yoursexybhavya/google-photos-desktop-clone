@@ -682,6 +682,8 @@ export interface OrganizePlanResult {
   summary: OrganizePlanSummary;
 }
 
+export type OrganizePlanPreview = Omit<OrganizePlanResult, 'entries'>;
+
 export interface OrganizeJobProgress {
   jobId: string;
   processed: number;
@@ -815,6 +817,32 @@ export interface DesktopApi {
   scanWatchRoot(rootId: string): Promise<ScanSummary>;
   removeWatchRoot(rootId: string): Promise<void>;
   onDrivesUpdated(cb: () => void): () => void;
+  listConnectedDevicesForImport(): Promise<DeviceDiscoverySnapshot>;
+  planDriveArrange(opts: {
+    sourceDir: string;
+    targetRoot: string;
+    mode: OrganizeMode;
+    template: OrganizeTemplate;
+    includeDownloadsAndDocs: boolean;
+    separateScreenshots: boolean;
+    skipDuplicates: boolean;
+  }): Promise<OrganizePlanPreview>;
+  executeDriveArrange(opts: { planId: string; sourceLabel: string; autoIndexPhotos?: boolean }): Promise<OrganizeJobRecord>;
+  planDeviceImport(opts: {
+    sourceKind: 'ios_usb' | 'android_adb' | 'mounted_volume' | 'folder';
+    deviceId: string;
+    sourcePath?: string;
+    targetRoot: string;
+    template: OrganizeTemplate;
+    includeDownloadsAndDocs: boolean;
+    separateScreenshots: boolean;
+    skipDuplicates: boolean;
+  }): Promise<OrganizePlanPreview>;
+  executeDeviceImport(opts: { planId: string; sourceLabel: string; autoIndexPhotos?: boolean }): Promise<OrganizeJobRecord>;
+  cancelOrganizeJob(): Promise<void>;
+  listOrganizeJobs(): Promise<OrganizeJobRecord[]>;
+  undoOrganizeJob(jobId: string): Promise<{ restoredCount: number; skippedMismatch: number }>;
+  onOrganizeProgress(cb: (progress: OrganizeJobProgress) => void): () => void;
   getUpdateStatus(): Promise<UpdateStatus>;
   checkForUpdates(): Promise<UpdateStatus>;
   installUpdate(): Promise<boolean>;
