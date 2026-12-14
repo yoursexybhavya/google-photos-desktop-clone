@@ -631,6 +631,107 @@ export interface MediaDetail {
   stackMembers: StackMemberDetail[];
 }
 
+export type OrganizeTemplate = 'yyyy_mmm_yyyy' | 'yyyy_mm' | 'yyyy_mm_dd';
+export type OrganizeMode = 'copy' | 'move';
+export type OrganizeItemCategory = 'photo' | 'video' | 'screenshot' | 'document' | 'download';
+export type OrganizePlanAction = 'copy' | 'move' | 'skip_duplicate';
+
+export interface OrganizePlanEntry {
+  srcPath: string;
+  filename: string;
+  byteSize: number;
+  category: OrganizeItemCategory;
+  resolvedIsoDate: string | null;
+  targetRelPath: string;
+  dstPath: string;
+  action: OrganizePlanAction;
+  renamedFromCollision: boolean;
+  pairedWithSrcPath: string | null;
+}
+
+export interface OrganizeTreePreviewBucket {
+  folderRelPath: string;
+  count: number;
+  bytes: number;
+}
+
+export interface OrganizePlanSummary {
+  totalScanned: number;
+  actionableCount: number;
+  actionableBytes: number;
+  skippedDuplicateCount: number;
+  collisionRenamedCount: number;
+  pairedGroupCount: number;
+  byCategory: Record<OrganizeItemCategory, number>;
+  previewBuckets: OrganizeTreePreviewBucket[];
+}
+
+export interface OrganizePlanResult {
+  planId: string;
+  sourceDir: string;
+  targetRoot: string;
+  mode: OrganizeMode;
+  template: OrganizeTemplate;
+  sourceWritable: boolean;
+  targetWritable: boolean;
+  readOnlyReason: string | null;
+  entries: OrganizePlanEntry[];
+  summary: OrganizePlanSummary;
+}
+
+export interface OrganizeJobProgress {
+  jobId: string;
+  processed: number;
+  total: number;
+  bytesDone: number;
+  bytesTotal: number;
+  currentFile: string;
+  done: boolean;
+  cancelled: boolean;
+}
+
+export interface OrganizeJobRecord {
+  jobId: string;
+  kind: 'drive_arrange' | 'phone_import';
+  mode: OrganizeMode;
+  sourceLabel: string;
+  targetRoot: string;
+  status: 'completed' | 'cancelled' | 'failed' | 'undone';
+  summary: OrganizePlanSummary;
+  manifestPath: string;
+  createdAt: number;
+  undoneAt: number | null;
+}
+
+export interface ConnectedDeviceRecord {
+  deviceId: string;
+  name: string;
+  kind: 'ios_usb' | 'android_adb' | 'mounted_volume' | 'folder';
+  transport: string;
+  requiresUnlock: boolean;
+  isRestricted: boolean;
+  itemCount: number | null;
+  mountPath: string | null;
+  hint: string | null;
+}
+
+export interface DeviceMediaRecord {
+  itemId: string;
+  deviceId: string;
+  filename: string;
+  relPath: string | null;
+  uti: string;
+  category: OrganizeItemCategory;
+  byteSize: number;
+  creationDateIso: string | null;
+}
+
+export interface DeviceDiscoverySnapshot {
+  devices: ConnectedDeviceRecord[];
+  adbAvailable: boolean;
+  adbHint: string | null;
+}
+
 export interface DesktopApi {
   pingHelper(): Promise<PingResult>;
   getAppStatus(): Promise<AppStatusSnapshot>;
