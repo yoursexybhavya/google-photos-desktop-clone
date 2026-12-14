@@ -20,6 +20,7 @@ import type {
 } from '../../../shared/platform-bridge';
 import { LightboxModal } from '../lightbox/LightboxModal';
 import { Icon } from '../../icons';
+import { isPointVisibleOnGlobe } from './globe-visibility';
 
 export interface MapJumpTarget {
   lat: number;
@@ -151,11 +152,15 @@ interface DeclusteredPin {
 
 function declusterForScreen(map: MapLibreMap, raw: PlaceCluster[], minDistancePx = 62): DeclusteredPin[] {
   if (raw.length === 0) return [];
-  const sorted = [...raw].sort((a, b) => b.count - a.count);
+  const center = map.getCenter();
+  const zoom = map.getZoom();
+  const visible = raw.filter((c) => isPointVisibleOnGlobe(center.lat, center.lng, zoom, c.lat, c.lon));
+  if (visible.length === 0) return [];
+
+  const sorted = [...visible].sort((a, b) => b.count - a.count);
   const placed: Array<DeclusteredPin & { px: number; py: number }> = [];
 
   for (const c of sorted) {
-    if (!Number.isFinite(c.lat) || !Number.isFinite(c.lon)) continue;
     const pt = map.project([c.lon, c.lat]);
     let parent: (DeclusteredPin & { px: number; py: number }) | null = null;
     for (const existing of placed) {
@@ -189,6 +194,8 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const markersRef = useRef<Marker[]>([]);
+  const clustersRef = useRef<PlaceCluster[]>([]);
+  const moveRafRef = useRef<number | null>(null);
   const didInitialFitRef = useRef(false);
   const searchWrapRef = useRef<HTMLDivElement>(null);
 
@@ -296,6 +303,73 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
     });
   }, [refreshClusters]);
 
+  const syncMarkers = useCallback(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const pins = declusterForScreen(map, clustersRef.current, 62);
+    for (const m of markersRef.current) m.remove();
+
+    markersRef.current = pins.map((pin) => {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.setAttribute('data-testid', 'map-cluster-marker');
+      el.className = 'map-cluster-marker';
+      el.title = `${pin.count.toLocaleString()} photo${pin.count === 1 ? '' : 's'} · ${pin.lat.toFixed(5)}, ${pin.lon.toFixed(5)}`;
+
+      const countBadge =
+        pin.count > 1 ? `<span class="cluster-count tnum">${pin.count.toLocaleString()}</span>` : '';
+      el.innerHTML = `<span class="mcm-card"><img src="${pin.coverThumbUrl}" alt="" />${countBadge}</span>`;
+
+      el.onclick = () => {
+        if (el.classList.contains('maplibregl-marker-covered') || el.classList.contains('is-backside-culled')) return;
+        const center = map.getCenter();
+        if (!isPointVisibleOnGlobe(center.lat, center.lng, map.getZoom(), pin.lat, pin.lon)) return;
+
+        const z = map.getZoom();
+        if (pin.count > 1 && z < 17.5) {
+          map.easeTo({ center: [pin.lon, pin.lat], zoom: Math.min(19.2, z + 3.2), duration: 500 });
+          return;
+        }
+        if (!window.gphotos) return;
+        const pad = z >= 17 ? 0.002 : 0.03;
+        void window.gphotos
+          .getViewportPlacesItems(
+            {
+              minLat: pin.lat - pad,
+              maxLat: pin.lat + pad,
+              minLon: pin.lon - pad,
+              maxLon: pin.lon + pad,
+            },
+            false,
+            120,
+            0
+          )
+          .then((items) => {
+            const list = items.length > 0 ? items : [];
+            const activeId = list.some((i) => i.id === pin.coverMediaId) ? pin.coverMediaId : (list[0]?.id ?? pin.coverMediaId);
+            setLightboxState({ items: list, activeId });
+          });
+      };
+
+      return new Marker({ element: el, anchor: 'bottom', opacityWhenCovered: 0 })
+        .setLngLat([pin.lon, pin.lat])
+        .addTo(map);
+    });
+  }, []);
+
+  const updateHorizonVisibility = useCallback(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const center = map.getCenter();
+    const zoom = map.getZoom();
+    for (const marker of markersRef.current) {
+      const ll = marker.getLngLat();
+      const visible = isPointVisibleOnGlobe(center.lat, center.lng, zoom, ll.lat, ll.lng);
+      marker.getElement().classList.toggle('is-backside-culled', !visible);
+    }
+  }, []);
+
   // Initialize MapLibre 3D Globe + Apple Satellite map
   useEffect(() => {
     if (!mapContainerRef.current || !mapConfig) return;
@@ -331,7 +405,16 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
       await refreshClusters();
     };
 
+    const scheduleHorizonRaf = () => {
+      if (moveRafRef.current !== null) return;
+      moveRafRef.current = requestAnimationFrame(() => {
+        moveRafRef.current = null;
+        updateHorizonVisibility();
+      });
+    };
+
     const onMoveEnd = () => {
+      updateHorizonVisibility();
       void refreshClusters();
     };
     const onRotate = () => {
@@ -343,17 +426,22 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
 
     void syncInitial();
     map.on('load', syncInitial);
+    map.on('move', scheduleHorizonRaf);
     map.on('moveend', onMoveEnd);
     map.on('rotate', onRotate);
     map.on('zoom', onZoom);
 
     return () => {
+      if (moveRafRef.current !== null) {
+        cancelAnimationFrame(moveRafRef.current);
+        moveRafRef.current = null;
+      }
       for (const m of markersRef.current) m.remove();
       markersRef.current = [];
       map.remove();
       mapRef.current = null;
     };
-  }, [mapConfig, refreshClusters]);
+  }, [mapConfig, refreshClusters, updateHorizonVisibility]);
 
   // Fly smoothly to explicit focus target requested from Photo InfoPanel ("Open on Map")
   useEffect(() => {
@@ -366,55 +454,11 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
     });
   }, [focusTarget]);
 
-  // Sync declustered Apple-style thumbnail callout markers
+  // Sync declustered Apple-style thumbnail callout markers whenever cluster data refreshes
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-
-    const pins = declusterForScreen(map, clusters, 62);
-    for (const m of markersRef.current) m.remove();
-
-    markersRef.current = pins.map((pin) => {
-      const el = document.createElement('button');
-      el.type = 'button';
-      el.setAttribute('data-testid', 'map-cluster-marker');
-      el.className = 'map-cluster-marker';
-      el.title = `${pin.count.toLocaleString()} photo${pin.count === 1 ? '' : 's'} · ${pin.lat.toFixed(5)}, ${pin.lon.toFixed(5)}`;
-
-      const countBadge =
-        pin.count > 1 ? `<span class="cluster-count tnum">${pin.count.toLocaleString()}</span>` : '';
-      el.innerHTML = `<span class="mcm-card"><img src="${pin.coverThumbUrl}" alt="" />${countBadge}</span>`;
-
-      el.onclick = () => {
-        const z = map.getZoom();
-        if (pin.count > 1 && z < 17.5) {
-          map.easeTo({ center: [pin.lon, pin.lat], zoom: Math.min(19.2, z + 3.2), duration: 500 });
-          return;
-        }
-        if (!window.gphotos) return;
-        const pad = z >= 17 ? 0.002 : 0.03;
-        void window.gphotos
-          .getViewportPlacesItems(
-            {
-              minLat: pin.lat - pad,
-              maxLat: pin.lat + pad,
-              minLon: pin.lon - pad,
-              maxLon: pin.lon + pad,
-            },
-            false,
-            120,
-            0
-          )
-          .then((items) => {
-            const list = items.length > 0 ? items : [];
-            const activeId = list.some((i) => i.id === pin.coverMediaId) ? pin.coverMediaId : (list[0]?.id ?? pin.coverMediaId);
-            setLightboxState({ items: list, activeId });
-          });
-      };
-
-      return new Marker({ element: el, anchor: 'bottom' }).setLngLat([pin.lon, pin.lat]).addTo(map);
-    });
-  }, [clusters]);
+    clustersRef.current = clusters;
+    syncMarkers();
+  }, [clusters, syncMarkers]);
 
   // Live location & coordinate search
   useEffect(() => {
