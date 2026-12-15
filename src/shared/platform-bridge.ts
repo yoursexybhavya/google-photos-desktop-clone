@@ -423,7 +423,7 @@ export interface UpdateStatus {
   error: string | null;
 }
 
-  export type NavSection = 'photos' | 'explore' | 'places' | 'people' | 'albums' | 'utilities' | 'drives' | 'search';
+  export type NavSection = 'photos' | 'explore' | 'places' | 'people' | 'albums' | 'utilities' | 'drives' | 'bugs' | 'search';
 
 export type TimelineFilter =
   | 'library'
@@ -878,4 +878,69 @@ export interface DesktopApi {
   checkForUpdates(): Promise<UpdateStatus>;
   installUpdate(): Promise<boolean>;
   onUpdateStatus(cb: (status: UpdateStatus) => void): () => void;
+  listPublicBugs(query?: string, status?: string): Promise<BugListResponse>;
+  validateBugEmail(email: string): Promise<BugEmailValidationResult>;
+  requestBugOtp(email: string): Promise<{ ok: boolean; otpToken?: { expiresAt: number; sig: string }; reason?: string }>;
+  verifyBugOtp(email: string, code: string, otpToken: { expiresAt: number; sig: string }): Promise<{ ok: boolean; verifiedEmailToken?: { emailHash: string; expiresAt: number; sig: string }; reason?: string }>;
+  pickBugAttachments(): Promise<{ files: BugAttachmentSelection[]; error?: string }>;
+  submitBugReport(input: BugSubmitRequest): Promise<BugSubmitResult>;
+}
+
+export interface PublicBugItem {
+  bugId: string;
+  title: string;
+  summary: string;
+  category: string;
+  severity: string;
+  status: 'open' | 'investigating' | 'fixed';
+  appVersion: string;
+  platform: string;
+  attachmentCount: number;
+  createdAt: string;
+}
+
+export interface BugListResponse {
+  bugs: PublicBugItem[];
+  total: number;
+  otpRequired: boolean;
+  maxAttachments: number;
+  maxTotalBytes: number;
+  error?: string;
+}
+
+export interface BugEmailValidationResult {
+  ok: boolean;
+  canonicalEmail?: string | null;
+  domain?: string | null;
+  reason?: string | null;
+  otpRequired?: boolean;
+}
+
+export interface BugAttachmentSelection {
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+  filePath?: string;
+  base64Data?: string;
+  previewDataUrl?: string;
+}
+
+export interface BugSubmitRequest {
+  name: string;
+  email: string;
+  title: string;
+  description: string;
+  category: string;
+  severity: string;
+  includeDiagnostics: boolean;
+  verifiedEmailToken?: { emailHash: string; expiresAt: number; sig: string } | null;
+  attachments: BugAttachmentSelection[];
+}
+
+export interface BugSubmitResult {
+  ok: boolean;
+  bugId?: string;
+  bug?: PublicBugItem;
+  reason?: string;
 }

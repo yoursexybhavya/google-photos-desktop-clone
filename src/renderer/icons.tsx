@@ -50,7 +50,9 @@ export type IconName =
   | 'squareGrid'
   | 'aspectGrid'
   | 'filter'
-  | 'folderOpen';
+  | 'folderOpen'
+  | 'bug'
+  | 'shield';
 
 const PATHS: Record<IconName, React.ReactNode> = {
   photos: (
@@ -302,6 +304,19 @@ const PATHS: Record<IconName, React.ReactNode> = {
     <>
       <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1H3z" />
       <path d="M3 10h18l-1.5 7.5a2 2 0 0 1-2 1.5H6.5a2 2 0 0 1-2-1.5z" />
+    </>
+  ),
+  bug: (
+    <>
+      <path d="M8 7a4 4 0 0 1 8 0v1H8z" />
+      <rect x="6.5" y="8" width="11" height="11" rx="5.5" />
+      <path d="M6.5 12H3M21 12h-3.5M7 9l-3-2M17 9l3-2M7 16l-3 2M17 16l3 2M12 8v11" />
+    </>
+  ),
+  shield: (
+    <>
+      <path d="M12 3 4 6.5v5.2c0 4.6 3.4 8.7 8 9.8 4.6-1.1 8-5.2 8-9.8V6.5z" />
+      <path d="m9 12 2 2 4-4" />
     </>
   ),
 };

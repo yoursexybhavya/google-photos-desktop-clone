@@ -4038,3 +4038,228 @@ select.input {
   gap: 6px;
   color: var(--ink-2);
 }
+
+/* ----------------------------- Bug Reports View --------------------------- */
+.seg-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+.seg-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.seg-btn.is-active {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+}
+.bugs-view {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 880px;
+}
+.bugs-tabs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.bugs-filter-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.bugs-filter-row .input {
+  flex: 1;
+  min-width: 220px;
+}
+.bugs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.bug-row-card {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bug-row-card h3 {
+  margin: 0;
+  font-size: 15px;
+}
+.bug-row-card p {
+  margin: 0;
+  font-size: 13px;
+}
+.bug-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.bug-id {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.bug-badges {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.bug-pill {
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+.bug-pill.status-open {
+  color: #f59e0b;
+}
+.bug-pill.status-investigating {
+  color: var(--accent);
+}
+.bug-pill.status-fixed {
+  color: #22c55e;
+}
+.bug-pill.sev-critical,
+.bug-pill.sev-high {
+  color: #ef4444;
+}
+.bug-row-meta {
+  display: flex;
+  gap: 14px;
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+.bug-form-card {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.bug-guard-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(10, 132, 255, 0.1);
+  border: 1px solid rgba(10, 132, 255, 0.25);
+  font-size: 12.5px;
+}
+.bug-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.bug-form-card .field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.bug-email-row {
+  display: flex;
+  gap: 8px;
+}
+.bug-email-row .input {
+  flex: 1;
+}
+.bug-email-status {
+  font-size: 12px;
+}
+.bug-email-status.is-ok {
+  color: #22c55e;
+}
+.bug-email-status.is-err {
+  color: #ef4444;
+}
+.bug-otp-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.bug-dropzone {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+.bug-attachments-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+.bug-att-chip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.bug-att-thumb {
+  width: 38px;
+  height: 38px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+.bug-att-thumb.is-video {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(10, 132, 255, 0.14);
+  color: var(--accent);
+}
+.bug-att-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  font-size: 12px;
+}
+.bug-att-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bug-check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.bug-submit-actions {
+  display: flex;
+  justify-content: flex-end;
+}

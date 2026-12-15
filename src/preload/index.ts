@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
   AlbumSortMode,
+  BugSubmitRequest,
   DesktopApi,
   ExploreCategoryKey,
   FaceScanStatus,
@@ -189,6 +190,13 @@ const api: DesktopApi = {
       ipcRenderer.removeListener('app:update-status', listener);
     };
   },
+  listPublicBugs: (query = '', status = 'all') => ipcRenderer.invoke('bugs:list', query, status),
+  validateBugEmail: (email: string) => ipcRenderer.invoke('bugs:validate-email', email),
+  requestBugOtp: (email: string) => ipcRenderer.invoke('bugs:request-otp', email),
+  verifyBugOtp: (email: string, code: string, otpToken: { expiresAt: number; sig: string }) =>
+    ipcRenderer.invoke('bugs:verify-otp', email, code, otpToken),
+  pickBugAttachments: () => ipcRenderer.invoke('bugs:pick-attachments'),
+  submitBugReport: (input: BugSubmitRequest) => ipcRenderer.invoke('bugs:submit', input),
 };
 
 contextBridge.exposeInMainWorld('gphotos', api);

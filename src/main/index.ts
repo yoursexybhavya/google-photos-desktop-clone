@@ -12,6 +12,7 @@ import { registerPlacesIpc } from './ipc/places-ipc';
 import { registerPeopleIpc } from './ipc/people-ipc';
 import { registerSearchAndDedupeIpc } from './ipc/search-ipc';
 import { registerAiOrgIpc } from './ipc/ai-org-ipc';
+import { registerBugsIpc } from './ipc/bugs-ipc';
 import { AutoUpdateService, registerAutoUpdateIpc } from './updater/auto-updater';
 import {
   createPlatformBridge,
@@ -189,6 +190,7 @@ if (app && typeof app.whenReady === 'function') {
     registerPeopleIpc(dbs.libraryDb, bridge, mediaServer, thumbCache, dbs.appSupportDir);
     registerSearchAndDedupeIpc(dbs.libraryDb, dbs.vectorsDb, bridge, mediaServer, thumbCache, dbs.appSupportDir);
     registerAiOrgIpc(dbs.libraryDb, dbs.vectorsDb, bridge, mediaServer, thumbCache, dbs.appSupportDir);
+    registerBugsIpc(dbs.libraryDb);
     autoUpdater = new AutoUpdateService(dbs.appSupportDir);
     registerAutoUpdateIpc(autoUpdater);
     if (!isSmokeTest && !isBench50k && !isPhase3E2e && !isPhase4E2e && !isPhase5E2e) {
