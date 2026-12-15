@@ -13,6 +13,7 @@ import { DiagnosticsModal } from './components/DiagnosticsModal';
 import type { MapJumpTarget } from './features/places/PlacesMapView';
 import { Icon, type IconName } from './icons';
 import fotoskIconUrl from '../../resources/icon.png';
+import { installWebDemoBridge } from './web-demo-bridge';
 
 const PlacesMapView = React.lazy(() =>
   import('./features/places/PlacesMapView').then((m) => ({ default: m.PlacesMapView }))
@@ -81,6 +82,10 @@ declare global {
   interface Window {
     gphotos?: DesktopApi;
   }
+}
+
+if (typeof window !== 'undefined' && !window.gphotos) {
+  installWebDemoBridge();
 }
 
 if (typeof document !== 'undefined') {
