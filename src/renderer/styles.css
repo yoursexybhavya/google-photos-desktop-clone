@@ -4263,3 +4263,83 @@ select.input {
   display: flex;
   justify-content: flex-end;
 }
+
+/* ----------------------------- Support / Coffee View ---------------------- */
+.support-view {
+  max-width: 720px;
+}
+.support-hero-card {
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.support-header-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+.support-header-row h2 {
+  margin: 0 0 6px;
+  font-size: 18px;
+}
+.support-header-row p {
+  margin: 0;
+  font-size: 13px;
+}
+.support-icon-badge {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(10, 132, 255, 0.14);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.support-tiers-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.support-tier-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  cursor: pointer;
+}
+.support-tier-btn.is-active {
+  border-color: var(--accent);
+  background: rgba(10, 132, 255, 0.12);
+}
+.tier-title {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.tier-price {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.support-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.support-url-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+}

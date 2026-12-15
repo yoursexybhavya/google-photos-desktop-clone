@@ -35,6 +35,7 @@
           <a href="#architecture">Architecture</a>
           <a href="#download">Download</a>
           <a href="#bugs">Bugs</a>
+          <a href="#support">Support</a>
           <a href="#server">Update Server</a>
         </nav>
         <div class="nav-actions">
@@ -284,7 +285,7 @@
 
             <div class="checksum-box">
               <span class="checksum-label">SHA-256</span>
-              <code class="num" id="mac-sha-value">4d1ef4133e6ad9fe81e73d7e49b6eda502d7bd952e9fa656db42fc5a005df840</code>
+              <code class="num" id="mac-sha-value">8ca1e8419f746abcce863a6b00d21cdd9e388ae22465d174354b494052783cb8</code>
             </div>
 
             <details class="install-note">
@@ -538,6 +539,67 @@
           <pre class="json-viewer num" id="server-json-output">{ "status": "loading live manifest..." }</pre>
         </div>
       </section>
+
+      <section class="support-section container" id="support">
+        <div class="support-panel">
+          <div class="support-panel-copy">
+            <div class="support-badge-row">
+              <span class="status-pill pill-live">Open-Source Support</span>
+              <span class="platform-sub" id="web-support-creator">Creator: Bhavya Jangid</span>
+            </div>
+            <h2>Support FOTOSK on Buy Me a Coffee</h2>
+            <p>
+              FOTOSK is free and stores zero photos on third-party clouds. Buying a coffee directly funds the upcoming Windows x64 build, macOS notarization certificates, and drive benchmarks.
+            </p>
+            <div class="support-url-pill">
+              <code id="web-support-url">https://buymeacoffee.com/yoursexybhavya</code>
+              <button type="button" class="btn-mini" id="copy-support-btn">Copy URL</button>
+            </div>
+          </div>
+
+          <div class="support-panel-actions">
+            <div class="web-tier-grid" id="web-support-tiers" role="radiogroup" aria-label="Choose coffee amount">
+              <button type="button" class="web-tier-card is-active" data-tier="1 Coffee">
+                <strong>1 Coffee</strong>
+                <span class="num">~$5 · ₹199</span>
+              </button>
+              <button type="button" class="web-tier-card" data-tier="3 Coffees">
+                <strong>3 Coffees</strong>
+                <span class="num">~$15 · ₹499</span>
+              </button>
+              <button type="button" class="web-tier-card" data-tier="Sponsor Build">
+                <strong>Sponsor Build</strong>
+                <span class="num">~$25 · ₹999</span>
+              </button>
+            </div>
+
+            <div class="support-cta-row">
+              <a
+                class="btn btn-primary btn-lg"
+                id="web-support-bmc-btn"
+                href="https://buymeacoffee.com/yoursexybhavya"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Buy 1 Coffee on Buy Me a Coffee
+              </a>
+              <a
+                class="btn btn-quiet btn-lg"
+                href="https://github.com/yoursexybhavya/google-photos-desktop-clone"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Star Public Repo
+              </a>
+            </div>
+
+            <div class="support-url-pill" id="web-support-upi-row" hidden>
+              <span>0% Fee UPI ID: <code id="web-support-upi-id"></code></span>
+              <button type="button" class="btn-mini" id="copy-upi-btn">Copy UPI</button>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
 
     <footer class="footer container">
@@ -560,10 +622,25 @@
         >
           Releases
         </a>
+        <a href="https://buymeacoffee.com/yoursexybhavya" target="_blank" rel="noopener noreferrer">
+          Buy Me a Coffee
+        </a>
         <a href="/api/latest.json" target="_blank" rel="noopener noreferrer">Update Manifest JSON</a>
       </div>
     </footer>
 
     <script src="/app.js"></script>
+    <script
+      data-name="BMC-Widget"
+      data-cfasync="false"
+      src="https://cdnjs.buymeacoffee.com/1.0.0/widget.prod.min.js"
+      data-id="yoursexybhavya"
+      data-description="Support FOTOSK development on Buy Me a Coffee!"
+      data-message=""
+      data-color="#0A84FF"
+      data-position="Right"
+      data-x_margin="18"
+      data-y_margin="18"
+    ></script>
   </body>
 </html>

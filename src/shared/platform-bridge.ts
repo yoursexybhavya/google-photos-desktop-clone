@@ -423,7 +423,7 @@ export interface UpdateStatus {
   error: string | null;
 }
 
-  export type NavSection = 'photos' | 'explore' | 'places' | 'people' | 'albums' | 'utilities' | 'drives' | 'bugs' | 'search';
+  export type NavSection = 'photos' | 'explore' | 'places' | 'people' | 'albums' | 'utilities' | 'drives' | 'bugs' | 'support' | 'search';
 
 export type TimelineFilter =
   | 'library'
@@ -884,6 +884,25 @@ export interface DesktopApi {
   verifyBugOtp(email: string, code: string, otpToken: { expiresAt: number; sig: string }): Promise<{ ok: boolean; verifiedEmailToken?: { emailHash: string; expiresAt: number; sig: string }; reason?: string }>;
   pickBugAttachments(): Promise<{ files: BugAttachmentSelection[]; error?: string }>;
   submitBugReport(input: BugSubmitRequest): Promise<BugSubmitResult>;
+  getSupportConfig(): Promise<SupportConfig>;
+  openExternalUrl(url: string): Promise<{ ok: boolean; reason?: string }>;
+}
+
+export interface SupportTier {
+  id: string;
+  label: string;
+  coffees: number;
+  approxUsd: number;
+  approxInr: number;
+}
+
+export interface SupportConfig {
+  creatorName: string;
+  bmcSlug: string;
+  bmcUrl: string;
+  upiId: string | null;
+  upiPayBase: string | null;
+  tiers: SupportTier[];
 }
 
 export interface PublicBugItem {

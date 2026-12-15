@@ -197,6 +197,8 @@ const api: DesktopApi = {
     ipcRenderer.invoke('bugs:verify-otp', email, code, otpToken),
   pickBugAttachments: () => ipcRenderer.invoke('bugs:pick-attachments'),
   submitBugReport: (input: BugSubmitRequest) => ipcRenderer.invoke('bugs:submit', input),
+  getSupportConfig: () => ipcRenderer.invoke('support:get-config'),
+  openExternalUrl: (url: string) => ipcRenderer.invoke('app:open-external', url),
 };
 
 contextBridge.exposeInMainWorld('gphotos', api);

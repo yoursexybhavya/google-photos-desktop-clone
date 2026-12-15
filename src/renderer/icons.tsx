@@ -52,7 +52,8 @@ export type IconName =
   | 'filter'
   | 'folderOpen'
   | 'bug'
-  | 'shield';
+  | 'shield'
+  | 'coffee';
 
 const PATHS: Record<IconName, React.ReactNode> = {
   photos: (
@@ -317,6 +318,13 @@ const PATHS: Record<IconName, React.ReactNode> = {
     <>
       <path d="M12 3 4 6.5v5.2c0 4.6 3.4 8.7 8 9.8 4.6-1.1 8-5.2 8-9.8V6.5z" />
       <path d="m9 12 2 2 4-4" />
+    </>
+  ),
+  coffee: (
+    <>
+      <path d="M17 8h1a3 3 0 1 1 0 6h-1" />
+      <path d="M4 8h13v7a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" />
+      <path d="M8 2v2M12 2v2" />
     </>
   ),
 };

@@ -623,3 +623,48 @@ document.getElementById('web-bug-form')?.addEventListener('submit', async (e) =>
 });
 
 loadPublicBugs();
+
+// ============================================================================
+// Buy Me a Coffee & Creator Support Section
+// ============================================================================
+attachCopy('copy-support-btn', () => document.getElementById('web-support-url')?.textContent?.trim() || 'https://buymeacoffee.com/yoursexybhavya');
+attachCopy('copy-upi-btn', () => document.getElementById('web-support-upi-id')?.textContent?.trim() || '');
+
+document.querySelectorAll('#web-support-tiers .web-tier-card').forEach((card) => {
+  card.addEventListener('click', () => {
+    document.querySelectorAll('#web-support-tiers .web-tier-card').forEach((c) => {
+      c.classList.toggle('is-active', c === card);
+    });
+    const label = card.dataset.tier || 'a Coffee';
+    const cta = document.getElementById('web-support-bmc-btn');
+    if (cta) cta.textContent = `Buy ${label} on Buy Me a Coffee`;
+  });
+});
+
+async function loadSupportConfig() {
+  try {
+    const resp = await fetch('/api/support', { cache: 'no-store' });
+    if (!resp.ok) return;
+    const cfg = await resp.json();
+    if (cfg.creatorName) {
+      const el = document.getElementById('web-support-creator');
+      if (el) el.textContent = `Creator: ${cfg.creatorName}`;
+    }
+    if (cfg.bmcUrl) {
+      const codeEl = document.getElementById('web-support-url');
+      const btnEl = document.getElementById('web-support-bmc-btn');
+      if (codeEl) codeEl.textContent = cfg.bmcUrl;
+      if (btnEl) btnEl.href = cfg.bmcUrl;
+    }
+    if (cfg.upiId) {
+      const row = document.getElementById('web-support-upi-row');
+      const upiEl = document.getElementById('web-support-upi-id');
+      if (upiEl) upiEl.textContent = cfg.upiId;
+      if (row) row.hidden = false;
+    }
+  } catch {
+    // Keep static Buy Me a Coffee defaults when offline
+  }
+}
+
+loadSupportConfig();

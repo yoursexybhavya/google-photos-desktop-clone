@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, ipcMain, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AppDatabases, openDatabases, resolveAppResource } from './db/database';
@@ -21,6 +21,7 @@ import {
   WinPlatformBridge,
 } from './platform/platform-factory';
 import { AppStatusSnapshot, PingResult, PlatformBridge } from '../shared/platform-bridge';
+import { FALLBACK_SUPPORT_CONFIG, isAllowedExternalUrl } from '../shared/support-config';
 
 export { createPlatformBridge, resolveHelperBinary, StdioMacPlatformBridge, WinPlatformBridge };
 
@@ -108,6 +109,23 @@ function registerAppIpc(
 ): void {
   ipcMain.handle('app:is-fullscreen', () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.isFullScreen() : false));
   ipcMain.handle('app:ping-helper', () => currentBridge.ping());
+  ipcMain.handle('app:open-external', async (_ev, rawUrl: string) => {
+    if (!isAllowedExternalUrl(rawUrl)) {
+      return { ok: false, reason: 'Blocked disallowed external URL.' };
+    }
+    await shell.openExternal(rawUrl);
+    return { ok: true };
+  });
+  ipcMain.handle('support:get-config', async () => {
+    const base = (process.env.FOTOSK_SUPPORT_API_URL || process.env.FOTOSK_BUG_API_URL || 'https://fotosk.vercel.app').replace(/\/+$/, '');
+    try {
+      const resp = await fetch(`${base}/api/support`, { signal: AbortSignal.timeout(5000) });
+      if (resp.ok) return await resp.json();
+    } catch {
+      // Fallback to verified bundled creator config when offline
+    }
+    return FALLBACK_SUPPORT_CONFIG;
+  });
   ipcMain.handle('media:get-url', (_ev, mediaId: string, tier: 'grid' | 'preview' | 'original' = 'grid') =>
     currentMediaServer.getMediaUrl(mediaId, tier)
   );

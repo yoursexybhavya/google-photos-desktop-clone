@@ -231,6 +231,23 @@ export const suite: TestSuite = {
             () => document.querySelector('[data-testid="bugs-list"]')?.textContent ?? ''
           );
           assert(!String(listedText).includes('reporter@example.com'), 'Email ID must never appear in public list');
+
+          // 4. Verify Buy Me a Coffee Support view & external URL allowlist guard
+          await cdp.click('[data-testid="nav-support"]');
+          await cdp.waitForSelector('[data-testid="support-view"]', 5000, { visible: true });
+          const bmcUrl = await cdp.evaluate(
+            () => document.querySelector('[data-testid="support-bmc-url"]')?.textContent?.trim() ?? ''
+          );
+          assertEqual(bmcUrl, 'https://buymeacoffee.com/yoursexybhavya', 'Expected creator BMC URL');
+          await cdp.click('[data-testid="support-tier-coffee-3"]');
+          const openCtaText = await cdp.evaluate(
+            () => document.querySelector('[data-testid="support-open-bmc-btn"]')?.textContent ?? ''
+          );
+          assert(openCtaText.includes('3 Coffees'), `Expected 3 Coffees button label, got: ${openCtaText}`);
+          const blockedUrlRes = await cdp.evaluate(
+            () => window.gphotos!.openExternalUrl('https://evil.example/steal')
+          );
+          assertEqual(blockedUrlRes.ok, false, 'Non-allowlisted external URL must be rejected');
         } finally {
           if (appHandle) await appHandle.close();
           await mockServer.close();

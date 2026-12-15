@@ -6,6 +6,7 @@ import {
   validateBugInput,
   validateEmailPrecheck,
 } from '../src/shared/bug-validation';
+import { isAllowedExternalUrl } from '../src/shared/support-config';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const emailGuard = require('../api/_lib/email-guard');
 
@@ -278,7 +279,20 @@ async function main(): Promise<void> {
   assert.equal(bugs[0].email, undefined);
   assert.equal(bugs[0].attachments, undefined);
 
-  console.log(JSON.stringify({ bugReportsUnitCheck: 'PASS', apiHandlersTested: 5 }));
+  // 8. Support config & allowlisted external URL checks
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const supportHandler = require('../api/support');
+  const supRes = await invokeHandler(supportHandler, { method: 'GET' });
+  assert.equal(supRes.statusCode, 200);
+  assert.equal(supRes.payload.bmcSlug, 'yoursexybhavya');
+  assert.equal(supRes.payload.bmcUrl, 'https://buymeacoffee.com/yoursexybhavya');
+  assert.equal(isAllowedExternalUrl('https://buymeacoffee.com/yoursexybhavya'), true);
+  assert.equal(isAllowedExternalUrl('https://github.com/yoursexybhavya/google-photos-desktop-clone'), true);
+  assert.equal(isAllowedExternalUrl('http://buymeacoffee.com/yoursexybhavya'), false);
+  assert.equal(isAllowedExternalUrl('javascript:alert(1)'), false);
+  assert.equal(isAllowedExternalUrl('https://evil.example/phish'), false);
+
+  console.log(JSON.stringify({ bugReportsUnitCheck: 'PASS', apiHandlersTested: 6 }));
 }
 
 main().catch((err) => {

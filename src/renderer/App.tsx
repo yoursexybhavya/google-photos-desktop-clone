@@ -9,6 +9,7 @@ import { PeopleGridView } from './features/people/PeopleGridView';
 import { SearchView } from './features/search/SearchView';
 import { ExploreView } from './features/explore/ExploreView';
 import { BugReportsView } from './features/bugs/BugReportsView';
+import { SupportView } from './features/support/SupportView';
 import { TimelineView } from './features/timeline/TimelineView';
 import { DiagnosticsModal } from './components/DiagnosticsModal';
 import type { MapJumpTarget } from './features/places/PlacesMapView';
@@ -101,6 +102,7 @@ const NAV_ITEMS: Array<{ id: NavSection; label: string; hint: string; icon: Icon
   { id: 'utilities', label: 'Utilities', hint: 'Duplicates, Screenshots, Archive & Trash', icon: 'utilities' },
   { id: 'drives', label: 'Drives', hint: 'External volumes & fast-reconnect status', icon: 'drives' },
   { id: 'bugs', label: 'Bug Reports', hint: 'Browse known bugs & upload screenshots or videos', icon: 'bug' },
+  { id: 'support', label: 'Buy Me a Coffee', hint: 'Support FOTOSK development & upcoming releases', icon: 'coffee' },
 ];
 
 const QUICK_FILTERS: Array<{ q: string; label: string; icon: IconName }> = [
@@ -388,6 +390,8 @@ export function App(): React.ReactElement {
                 <DrivesView />
               ) : section === 'bugs' ? (
                 <BugReportsView />
+              ) : section === 'support' ? (
+                <SupportView />
               ) : (
                 <section className="card" style={{ maxWidth: 680, padding: 18, fontSize: 13, lineHeight: 1.6 }}>
                   <div className="subhead" style={{ marginBottom: 8 }}>Library &amp; Helper Status</div>
