@@ -34,6 +34,7 @@
           <a href="#showcase">Showcase</a>
           <a href="#architecture">Architecture</a>
           <a href="#download">Download</a>
+          <a href="#bugs">Bugs</a>
           <a href="#server">Update Server</a>
         </nav>
         <div class="nav-actions">
@@ -341,6 +342,180 @@
               </a>
             </div>
           </article>
+        </div>
+      </section>
+
+      <section class="bugs-section container" id="bugs">
+        <div class="section-head">
+          <h2>Known Bugs &amp; Protected Issue Upload</h2>
+          <p>
+            Search tracked FOTOSK issues or upload a bug report with screenshots and screen-recording videos. Reporter emails are stored privately and verified to block temporary &amp; disposable mail spam.
+          </p>
+        </div>
+
+        <div class="bugs-portal-grid">
+          <div class="bugs-tracker-card">
+            <div class="bugs-tracker-head">
+              <div>
+                <h3>Known Bugs</h3>
+                <span class="platform-sub num" id="web-bugs-count">Loading tracked bugs…</span>
+              </div>
+              <button type="button" class="btn-mini" id="web-bugs-refresh">Refresh</button>
+            </div>
+
+            <div class="bugs-tracker-controls">
+              <label class="sr-only" for="web-bugs-search">Filter known bugs</label>
+              <input
+                id="web-bugs-search"
+                class="field-input"
+                type="search"
+                placeholder="Search title, bug ID, version…"
+              />
+              <div class="bug-status-tabs" id="web-bug-status-tabs" role="tablist" aria-label="Filter bugs by status">
+                <button type="button" class="stage-tab is-active" data-bug-status="all">All</button>
+                <button type="button" class="stage-tab" data-bug-status="open">Open</button>
+                <button type="button" class="stage-tab" data-bug-status="investigating">Investigating</button>
+                <button type="button" class="stage-tab" data-bug-status="fixed">Fixed</button>
+              </div>
+            </div>
+
+            <div class="web-bugs-list" id="web-bugs-list" aria-live="polite">
+              <div class="bug-empty">Loading known bugs…</div>
+            </div>
+          </div>
+
+          <form class="bug-submit-card" id="web-bug-form" novalidate>
+            <div class="bug-shield-bar">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  d="M12 3 4 6.5v5.2c0 4.6 3.4 8.7 8 9.8 4.6-1.1 8-5.2 8-9.8V6.5z m-3 9 2 2 4-4"
+                />
+              </svg>
+              <span>Anti-temp-mail &amp; DNS MX guard enabled · Emails &amp; media stay private</span>
+            </div>
+
+            <input
+              type="text"
+              name="company_website"
+              id="web-bug-hp"
+              class="hp-field"
+              tabindex="-1"
+              autocomplete="off"
+              aria-hidden="true"
+            />
+
+            <div class="bug-two-col">
+              <label class="form-field">
+                <span>Your Name (optional)</span>
+                <input id="web-bug-name" class="field-input" type="text" placeholder="Your name" />
+              </label>
+
+              <label class="form-field">
+                <span>Email ID (required · temp mail blocked)</span>
+                <div class="email-verify-row">
+                  <input
+                    id="web-bug-email"
+                    class="field-input"
+                    type="email"
+                    required
+                    placeholder="you@domain.com"
+                  />
+                  <button type="button" class="btn-mini" id="web-bug-check-email">Verify</button>
+                </div>
+                <span class="email-guard-msg" id="web-email-guard-msg" aria-live="polite"></span>
+              </label>
+            </div>
+
+            <div class="bug-otp-box" id="web-bug-otp-box" hidden>
+              <button type="button" class="btn-mini" id="web-bug-send-otp">Send 6-Digit Code</button>
+              <input
+                id="web-bug-otp-code"
+                class="field-input"
+                type="text"
+                placeholder="6-digit OTP"
+                maxlength="6"
+              />
+              <button type="button" class="btn-mini" id="web-bug-verify-otp">Confirm Code</button>
+            </div>
+
+            <label class="form-field">
+              <span>Bug Title</span>
+              <input
+                id="web-bug-title"
+                class="field-input"
+                type="text"
+                required
+                placeholder="Concise summary of what went wrong"
+              />
+            </label>
+
+            <div class="bug-two-col">
+              <label class="form-field">
+                <span>Area / Section</span>
+                <select id="web-bug-category" class="field-input">
+                  <option value="ui">UI &amp; Layout</option>
+                  <option value="places">Places &amp; Globe</option>
+                  <option value="people">People &amp; Faces</option>
+                  <option value="drives">Drives &amp; Import</option>
+                  <option value="performance">Performance</option>
+                  <option value="crash">Crash / Hang</option>
+                  <option value="other">Other</option>
+                </select>
+              </label>
+              <label class="form-field">
+                <span>Severity</span>
+                <select id="web-bug-severity" class="field-input">
+                  <option value="low">Low</option>
+                  <option value="medium" selected>Medium</option>
+                  <option value="high">High</option>
+                  <option value="critical">Critical</option>
+                </select>
+              </label>
+            </div>
+
+            <label class="form-field">
+              <span>Steps to Reproduce &amp; Details</span>
+              <textarea
+                id="web-bug-description"
+                class="field-input"
+                rows="4"
+                required
+                placeholder="Steps to reproduce, macOS version, and expected vs actual behavior…"
+              ></textarea>
+            </label>
+
+            <div class="web-dropzone" id="web-bug-dropzone">
+              <div class="dropzone-copy">
+                <strong>Attach Photos or Videos</strong>
+                <span class="num">PNG, JPG, WEBP (&le; 15 MB) · MP4, MOV, WEBM (&le; 50 MB) · Max 4 files / 50 MB</span>
+              </div>
+              <input
+                id="web-bug-files"
+                type="file"
+                accept="image/png,image/jpeg,image/webp,video/mp4,video/quicktime,video/webm"
+                multiple
+                hidden
+              />
+              <button type="button" class="btn btn-surface" id="web-bug-pick-btn">
+                Choose Photos / Videos
+              </button>
+            </div>
+
+            <div class="web-att-preview-grid" id="web-bug-previews"></div>
+
+            <div class="form-feedback" id="web-bug-feedback" role="status" aria-live="polite"></div>
+
+            <div class="bug-submit-footer">
+              <button type="submit" class="btn btn-primary btn-lg" id="web-bug-submit-btn">
+                Submit Bug Report
+              </button>
+            </div>
+          </form>
         </div>
       </section>
 
