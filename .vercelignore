@@ -7,6 +7,10 @@ cache
 native
 dist
 dist-electron
+src
+tests
+scripts
+resources
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm

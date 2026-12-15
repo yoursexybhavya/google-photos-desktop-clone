@@ -1,5 +1,14 @@
 {
-  "installCommand": "npm install --ignore-scripts",
-  "buildCommand": "npm run build:renderer",
-  "outputDirectory": "dist"
+  "buildCommand": "",
+  "outputDirectory": "website",
+  "rewrites": [
+    {
+      "source": "/api/latest.json",
+      "destination": "/api/latest"
+    },
+    {
+      "source": "/api/releases/latest",
+      "destination": "/api/latest"
+    }
+  ]
 }

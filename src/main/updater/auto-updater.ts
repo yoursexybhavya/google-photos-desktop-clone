@@ -7,6 +7,7 @@ import path from 'node:path';
 import type { UpdateStatus } from '../../shared/platform-bridge';
 
 const DEFAULT_GITHUB_REPO = 'yoursexybhavya/google-photos-desktop-clone';
+const DEFAULT_VERCEL_UPDATE_URL = 'https://fotosk.vercel.app/api/latest.json';
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 export interface ReleaseAssetInfo {
@@ -30,17 +31,37 @@ export function compareSemver(a: string, b: string): number {
 function getManifestUrl(): string {
   const override = process.env.FOTOSK_UPDATE_URL ?? process.env.GPHOTOS_UPDATE_MANIFEST_URL;
   if (override) return override;
-  const repo = process.env.FOTOSK_GITHUB_REPO ?? DEFAULT_GITHUB_REPO;
-  return `https://api.github.com/repos/${repo}/releases/latest`;
+  if (process.env.FOTOSK_GITHUB_REPO) {
+    return `https://api.github.com/repos/${process.env.FOTOSK_GITHUB_REPO}/releases/latest`;
+  }
+  return DEFAULT_VERCEL_UPDATE_URL;
+}
+
+function getFallbackManifestUrl(): string | null {
+  if (process.env.FOTOSK_UPDATE_URL || process.env.GPHOTOS_UPDATE_MANIFEST_URL || process.env.FOTOSK_GITHUB_REPO) {
+    return null;
+  }
+  return `https://api.github.com/repos/${DEFAULT_GITHUB_REPO}/releases/latest`;
 }
 
 export async function fetchLatestRelease(platform = process.platform): Promise<ReleaseAssetInfo | null> {
-  const url = getManifestUrl();
-  const resp = await fetch(url, {
-    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'FOTOSK-AutoUpdater' },
-    signal: AbortSignal.timeout(8000),
-  });
-  if (!resp.ok) return null;
+  const candidates = [getManifestUrl(), getFallbackManifestUrl()].filter((u): u is string => Boolean(u));
+  let resp: Response | null = null;
+  for (const url of candidates) {
+    try {
+      const attempt = await fetch(url, {
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'FOTOSK-AutoUpdater' },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (attempt.ok) {
+        resp = attempt;
+        break;
+      }
+    } catch {
+      // Try next manifest endpoint when fallback is configured.
+    }
+  }
+  if (!resp || !resp.ok) return null;
   const data = (await resp.json()) as {
     version?: string;
     tag_name?: string;
