@@ -1,6 +1,15 @@
 # FOTOSK — Local-First Google Photos & Apple Photos Desktop Clone
 
-**FOTOSK** is a local-first desktop photo and video manager built with **Electron 45, React 19, TypeScript, Vite, SQLite WAL (`FTS5` + `R-Tree` + `sqlite-vec`), MapLibre GL JS, and a native macOS Swift helper** (with Windows Python/ONNX worker parity).
+[![Live Showcase](https://img.shields.io/badge/Website-fotosk.vercel.app-0A84FF?style=flat-square)](https://fotosk.vercel.app)
+[![macOS Release](https://img.shields.io/badge/macOS-v0.1.1%20Apple%20Silicon-30D158?style=flat-square)](https://github.com/yoursexybhavya/google-photos-desktop-clone/releases/tag/v0.1.1)
+[![Windows Coming Soon](https://img.shields.io/badge/Windows-Coming%20Soon-FFD60A?style=flat-square)](#)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-yoursexybhavya-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/yoursexybhavya)
+
+**FOTOSK** is a local-first desktop photo and video manager built with **Electron 45, React 19, TypeScript, Vite, SQLite WAL (`FTS5` + `R-Tree` + `sqlite-vec`), MapLibre GL JS, and a native macOS Swift helper** (with Windows Python/ONNX worker parity in development — installer coming soon).
+
+- **Website, Downloads & Auto-Update Server:** [https://fotosk.vercel.app](https://fotosk.vercel.app)
+- **Known Bugs & Anti-Temp-Mail Issue Portal:** [https://fotosk.vercel.app/#bugs](https://fotosk.vercel.app/#bugs) (also built directly into the FOTOSK desktop sidebar)
+- **Support Development:** [https://buymeacoffee.com/yoursexybhavya](https://buymeacoffee.com/yoursexybhavya)
 
 > External hard drives and photo libraries are indexed **strictly read-only** by default using persistent Volume UUIDs; thumbnails, AI embeddings, face clusters, albums, and metadata caches live on your local SSD (`~/Library/Application Support/GooglePhotosClone/`).
 
@@ -41,6 +50,10 @@ Tracked conversation-by-conversation as features are requested, planned, and shi
 - **M5 & Full-App Bug Audit *(2026-12-14 — Implemented)*:**
   - **Full-App Bug Audit:** Added macOS `hiddenInset` traffic-light clearance (`padding-left: 84px`, `-webkit-app-region: drag/no-drag`, synchronous `data-platform` & `data-fullscreen`, compact narrow `<= 1100px` Lightbox header), fixed Light-theme tokens & `z-index` / `Escape` isolation in `LocationEditorModal` & `InfoPanel`, fixed `PlacesMapView` Light-theme sidebar contrast, eliminated the `DeviceImportPanel` `useEffect` IPC loop, styled Drive/Import `<select>` controls with `.input`, aligned `explore-toast` & missing `data-testid`s, preserved existing album titles on blank rename, centered `.selection-bar` within `.app-main-col`, refreshed `By Place` directory on metadata updates, and converted `SearchView` result cards to accessible `<button>` elements.
   - **Apple & Google Photos Parity (Schema V4):** Added non-destructive SQLite-only editable metadata (`custom_title`, `custom_caption`, `custom_keywords_json`, cumulative reversible `date_offset_sec` preserved across `fast-reconnect` rescans, synced into `fts_media`), `TimelineView` `Years | Months | Days | All Photos` switcher, `1:1 | AR` grid toggle, media type/favorites/documents/screenshots Filter menu with empty-state reset, `PlacesMapView` `Map | Satellite | Grid` mode switcher (Mercator offline vector + street raster tiles, `Satellite` default), keyboard shortcuts (`Space`, `ArrowLeft/Right` focus separate from selection, `F`, `Cmd/Ctrl+I`, `Cmd/Ctrl+Shift+E`, `Cmd/Ctrl+C`, `Delete/Backspace`, `Escape`), and structured search prefixes (`person:`, `place:`, `type:`, `year:`) with pre-fusion SQL filtering.
+- **Public Launch, Protected Bug Portal & Buy Me a Coffee *(2026-12-15 — Shipped Live)*:**
+  - **Showcase & Auto-Update Server (`website/`, `api/latest.js`):** Deployed darkroom landing showcase, macOS Apple Silicon download portal (`v0.1.1`), Windows `Coming Soon` notice, and live Vercel update manifest (`/api/latest.json`) wired into `auto-updater.ts`.
+  - **Private Bug Reports & Anti-Temp-Mail (`api/bugs/`, `BugReportsView.tsx`, `website/#bugs`):** Provisioned private Vercel Blob store (`fotosk-bugs`) with direct presigned photo/video uploads, sanitized `GET /api/bugs` public tracker, disposable-domain + live DNS MX validation, SHA-256 PoW challenge, honeypot, rate limiting, and optional 6-digit Email OTP (`RESEND_API_KEY`).
+  - **Buy Me a Coffee & Creator Support (`api/support.js`, `SupportView.tsx`, `website/#support`):** Added live `/api/support` config, allowlisted external browser launcher (`app:open-external`), desktop & web coffee tiers (`https://buymeacoffee.com/yoursexybhavya`), custom darkroom renders, and floating BMC widget.
 
 ---
 
