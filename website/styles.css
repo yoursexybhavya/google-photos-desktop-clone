@@ -1212,12 +1212,41 @@ textarea.field-input {
 .support-panel {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 24px;
-  align-items: center;
+  gap: 28px;
+  align-items: stretch;
   background: var(--surface);
   border: 1px solid var(--hairline-strong);
   border-radius: var(--radius-lg);
   padding: 28px;
+}
+
+.support-art-frame,
+.support-banner-preview {
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  background: #060709;
+  margin-bottom: 16px;
+}
+
+.support-art-frame img,
+.support-banner-preview img {
+  width: 100%;
+  height: auto;
+  display: block;
+  object-fit: cover;
+}
+
+.support-art-frame img {
+  aspect-ratio: 16 / 10;
+}
+
+.support-banner-preview {
+  margin-bottom: 4px;
+}
+
+.support-banner-preview img {
+  aspect-ratio: 16 / 9;
 }
 
 .support-badge-row {

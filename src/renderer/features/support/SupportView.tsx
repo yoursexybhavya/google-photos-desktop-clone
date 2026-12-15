@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { FALLBACK_SUPPORT_CONFIG } from '../../../shared/support-config';
 import type { SupportConfig } from '../../../shared/platform-bridge';
 import { Icon } from '../../icons';
+import coffeeStudioUrl from '../../../../resources/bmc-coffee-studio.jpg';
 
 export function SupportView(): React.ReactElement {
   const [config, setConfig] = useState<SupportConfig>(FALLBACK_SUPPORT_CONFIG);
@@ -42,6 +43,9 @@ export function SupportView(): React.ReactElement {
   return (
     <div className="support-view" data-testid="support-view">
       <section className="card support-hero-card">
+        <div className="support-visual-banner">
+          <img src={coffeeStudioUrl} alt="FOTOSK Darkroom Espresso & Mac Studio" />
+        </div>
         <div className="support-header-row">
           <div className="support-icon-badge">
             <Icon name="coffee" size={22} />

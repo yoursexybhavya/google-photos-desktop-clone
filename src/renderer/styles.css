@@ -4274,6 +4274,19 @@ select.input {
   flex-direction: column;
   gap: 18px;
 }
+.support-visual-banner {
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: #0a0c10;
+  max-height: 220px;
+}
+.support-visual-banner img {
+  width: 100%;
+  height: 220px;
+  object-fit: cover;
+  display: block;
+}
 .support-header-row {
   display: flex;
   align-items: flex-start;
