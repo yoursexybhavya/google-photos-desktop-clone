@@ -33,6 +33,7 @@
     "smoke": "GPHOTOS_SMOKE_TEST=1 ./node_modules/.bin/electron ."
   },
   "dependencies": {
+    "@vercel/blob": "^2.9.0",
     "better-sqlite3": "^13.2.0",
     "maplibre-gl": "^6.21.0",
     "pmtiles": "^4.5.0",

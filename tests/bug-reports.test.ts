@@ -140,7 +140,145 @@ async function main(): Promise<void> {
   assert.equal((publicBug as Record<string, unknown>).attachments, undefined);
   assert.equal(publicBug.attachmentCount, 1);
 
-  console.log(JSON.stringify({ bugReportsUnitCheck: 'PASS' }));
+  // 7. End-to-end API handler tests against injected in-memory private store
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const bugStore = require('../api/_lib/bug-store');
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const challengeHandler = require('../api/bugs/challenge');
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const submitHandler = require('../api/bugs/submit');
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const listHandler = require('../api/bugs/index');
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const uploadTokenHandler = require('../api/bugs/upload-token');
+
+  const memStore = new Map<string, unknown>();
+  bugStore.setBugStoreDriverForTests({
+    async readJson(pathname: string) {
+      return memStore.has(pathname) ? JSON.parse(JSON.stringify(memStore.get(pathname))) : null;
+    },
+    async writeJson(pathname: string, data: unknown) {
+      memStore.set(pathname, JSON.parse(JSON.stringify(data)));
+    },
+    async presignPut({ pathname }: { pathname: string }) {
+      return {
+        pathname,
+        presignedUrl: `https://mock.private.blob.vercel-storage.com/${pathname}?sig=ok`,
+        expiresAt: Date.now() + 60_000,
+      };
+    },
+  });
+
+  const invokeHandler = async (
+    fn: (req: unknown, res: unknown) => Promise<void>,
+    reqOpts: { method?: string; body?: unknown; query?: Record<string, string>; headers?: Record<string, string> }
+  ) => {
+    let statusCode = 200;
+    let payload: unknown = null;
+    const res = {
+      setHeader: () => undefined,
+      status(code: number) {
+        statusCode = code;
+        return res;
+      },
+      json(data: unknown) {
+        payload = data;
+      },
+      end() {
+        return undefined;
+      },
+    };
+    await fn(
+      {
+        method: reqOpts.method ?? 'POST',
+        body: reqOpts.body ?? {},
+        query: reqOpts.query ?? {},
+        headers: reqOpts.headers ?? { 'x-forwarded-for': '203.0.113.10' },
+      },
+      res
+    );
+    return { statusCode, payload: payload as Record<string, unknown> };
+  };
+
+  // Fetch challenge & solve PoW
+  const chRes = await invokeHandler(challengeHandler, { method: 'GET' });
+  assert.equal(chRes.statusCode, 200);
+  const solvedNonce = await solvePowChallenge(String(chRes.payload.nonce), Number(chRes.payload.difficulty));
+  const solvedChallenge = { ...chRes.payload, solution: solvedNonce };
+
+  // Temp-mail must fail upload-token & submit
+  const tempRes = await invokeHandler(uploadTokenHandler, {
+    body: {
+      email: 'attacker@10minutemail.com',
+      challenge: solvedChallenge,
+      files: [{ name: 'pic.png', type: 'image/png', size: 1024 }],
+    },
+  });
+  assert.equal(tempRes.statusCode, 422);
+
+  // Honeypot must fail submit
+  const botRes = await invokeHandler(submitHandler, {
+    body: {
+      email: 'realperson@gmail.com',
+      honeypot: 'http://spam.example',
+      title: 'Spam bug report',
+      description: 'Spam body that should be dropped',
+      category: 'other',
+      severity: 'low',
+      challenge: solvedChallenge,
+    },
+  });
+  assert.equal(botRes.statusCode, 400);
+
+  // Real user gets presigned upload URL for MP4 video & PNG screenshot, then submits
+  const tokenRes = await invokeHandler(uploadTokenHandler, {
+    body: {
+      email: 'bhavya.user+test@gmail.com',
+      challenge: solvedChallenge,
+      files: [{ name: 'clip.mp4', type: 'video/mp4', size: 4_000_000 }],
+    },
+  });
+  assert.equal(tokenRes.statusCode, 200);
+  const uploads = tokenRes.payload.uploads as Array<Record<string, unknown>>;
+  assert.equal(uploads.length, 1);
+
+  const subRes = await invokeHandler(submitHandler, {
+    body: {
+      name: 'Bhavya',
+      email: 'bhavya.user+test@gmail.com',
+      title: 'Video playback stutters after sleep wake',
+      description: 'Playing 4K MOV in Lightbox stalls until pressing Left then Right arrow.',
+      category: 'ui',
+      severity: 'high',
+      appVersion: '0.1.1',
+      platform: 'darwin',
+      challenge: solvedChallenge,
+      attachments: [
+        {
+          name: 'clip.mp4',
+          type: 'video/mp4',
+          size: 4_000_000,
+          pathname: uploads[0].pathname,
+          blobUrl: 'https://test.private.blob.vercel-storage.com/attachments/UPL-1/clip.mp4',
+        },
+      ],
+    },
+  });
+  assert.equal(subRes.statusCode, 201);
+  assert.equal(subRes.payload.ok, true);
+
+  // Public list returns bug WITHOUT email or private attachment URLs
+  const listRes = await invokeHandler(listHandler, { method: 'GET', query: { status: 'open' } });
+  assert.equal(listRes.statusCode, 200);
+  const bugs = listRes.payload.bugs as Array<Record<string, unknown>>;
+  assert.equal(bugs.length, 1);
+  assert.equal(bugs[0].title, 'Video playback stutters after sleep wake');
+  assert.equal(bugs[0].attachmentCount, 1);
+  assert.equal(bugs[0].reporter, undefined);
+  assert.equal(bugs[0].email, undefined);
+  assert.equal(bugs[0].attachments, undefined);
+
+  console.log(JSON.stringify({ bugReportsUnitCheck: 'PASS', apiHandlersTested: 5 }));
 }
 
 main().catch((err) => {
