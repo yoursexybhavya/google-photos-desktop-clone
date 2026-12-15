@@ -136,7 +136,7 @@ function buildAppleSatelliteGlobeStyle(mapConfig: MapConfig): StyleSpecification
       'horizon-fog-blend': 0.65,
       'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 0.96, 4.5, 0.68, 6.5, 0],
     },
-    glyphs: mapConfig.glyphsUrl ?? undefined,
+    ...(mapConfig.glyphsUrl ? { glyphs: mapConfig.glyphsUrl } : {}),
     sources,
     layers,
   };
@@ -195,7 +195,7 @@ function buildVectorMapStyle(mapConfig: MapConfig): StyleSpecification {
   return {
     version: 8,
     projection: { type: 'mercator' },
-    glyphs: mapConfig.glyphsUrl ?? undefined,
+    ...(mapConfig.glyphsUrl ? { glyphs: mapConfig.glyphsUrl } : {}),
     sources,
     layers,
   };

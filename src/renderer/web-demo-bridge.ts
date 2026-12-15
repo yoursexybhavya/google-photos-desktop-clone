@@ -613,7 +613,7 @@ export function installWebDemoBridge(): void {
     exportAlbum: async (_albumId, destDir) => ({ destDir, exportedCount: 0, apfsClonedCount: 0, copiedCount: 0, skippedOfflineCount: 0, exportedPaths: [] }),
     exportMedia: async (_mediaIds, destDir) => ({ destDir, exportedCount: 0, apfsClonedCount: 0, copiedCount: 0, skippedOfflineCount: 0, exportedPaths: [] }),
     getMapConfig: async () => ({
-      pmtilesUrl: '',
+      pmtilesUrl: null,
       satelliteTileUrl: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
       streetTileUrl: 'https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
       glyphsUrl: null,
