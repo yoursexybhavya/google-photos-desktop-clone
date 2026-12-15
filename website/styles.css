@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --canvas: #08090c;
   --surface: #111318;
   --surface-elevated: #181b22;
@@ -604,7 +605,7 @@ h1 {
 /* Downloads */
 .platform-grid {
   display: grid;
-  grid-template-columns: 1.15fr 0.85fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 18px;
 }
 
@@ -658,7 +659,8 @@ h1 {
 }
 
 .platform-stats strong {
-  font-size: 0.88rem;
+  font-size: 0.84rem;
+  white-space: nowrap;
 }
 
 .platform-actions {
@@ -789,8 +791,10 @@ h1 {
   font-size: 0.78rem;
   line-height: 1.5;
   color: #cbd5e1;
-  overflow-x: auto;
-  max-height: 280px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  max-height: 290px;
 }
 
 /* Footer */
