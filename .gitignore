@@ -12,5 +12,7 @@
 *.sqlite-wal
 *.sqlite-shm
 .DS_Store
+.vercel
 .env
 .env.*
+.env*
