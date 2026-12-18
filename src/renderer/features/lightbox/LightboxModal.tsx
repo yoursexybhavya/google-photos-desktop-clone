@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { MediaDetail } from '../../../shared/platform-bridge';
 import { InfoPanel } from './InfoPanel';
 import { Icon } from '../../icons';
+import { PhotoEditor } from '../editor/PhotoEditor';
 
 interface LightboxModalProps {
   mediaId: string;
@@ -29,6 +30,7 @@ export function LightboxModal({
   const [copyingImage, setCopyingImage] = useState(false);
   const [savingOriginal, setSavingOriginal] = useState(false);
   const [showInfo, setShowInfo] = useState(initialShowInfo);
+  const [editing, setEditing] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [hoverLive, setHoverLive] = useState(false);
   const [pinnedLive, setPinnedLive] = useState(false);
@@ -400,6 +402,17 @@ export function LightboxModal({
           </button>
           <button
             type="button"
+            data-testid="lightbox-edit-btn"
+            className="lightbox-edit-btn"
+            disabled={!detail}
+            title="Open in the Dark Studio editor"
+            onClick={() => setEditing(true)}
+          >
+            <Icon name="sliders" size={15} />
+            Edit
+          </button>
+          <button
+            type="button"
             data-testid="lightbox-favorite-btn"
             disabled={!detail}
             className={`lb-btn fav${detail?.isFavorite ? ' is-on' : ''}`}
@@ -602,6 +615,17 @@ export function LightboxModal({
           </div>
         )}
       </div>
+
+      {editing && (
+        <PhotoEditor
+          mediaId={mediaId}
+          onClose={() => setEditing(false)}
+          onSaved={() => {
+            setEditing(false);
+            onMutated();
+          }}
+        />
+      )}
     </div>
   );
 }

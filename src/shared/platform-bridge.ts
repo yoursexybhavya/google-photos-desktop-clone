@@ -334,6 +334,12 @@ export interface DownloadItemResult {
   message?: string;
 }
 
+/** Result of the photo editor's Done export (`media:save-edit`). */
+export interface SaveEditedResult {
+  path: string | null;
+  error?: string;
+}
+
 export interface RevealInFinderResult {
   ok: boolean;
   path?: string;
@@ -434,7 +440,8 @@ export type TimelineFilter =
   | 'videos'
   | 'screenshots'
   | 'documents'
-  | 'recently_added';
+  | 'recently_added'
+  | 'raw';
 
 export type TimelineBrowseLevel = 'years' | 'months' | 'days' | 'all';
 export type TimelineGridMode = 'ar' | 'square';
@@ -780,6 +787,8 @@ export interface DesktopApi {
   clearMediaLocation(mediaId: string): Promise<MediaDetail | null>;
   copyMediaImage(mediaId: string): Promise<CopyImageResult>;
   downloadMediaItem(mediaId: string): Promise<DownloadItemResult>;
+  /** Persists an editor export (base64 JPEG) beside the original, falling back to userData/edits. */
+  saveEditedImage(mediaId: string, jpegBase64: string): Promise<SaveEditedResult>;
   revealInFinder(mediaId: string): Promise<RevealInFinderResult>;
   setFavorite(mediaIds: string[], value: boolean): Promise<number>;
   setArchived(mediaIds: string[], value: boolean): Promise<number>;

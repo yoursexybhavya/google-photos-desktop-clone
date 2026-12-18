@@ -10,6 +10,7 @@ import {
   MediaType,
   PlatformBridge,
   RevealInFinderResult,
+  SaveEditedResult,
   SetMediaLocationInput,
   StackMemberDetail,
   TimelineBucket,
@@ -63,6 +64,8 @@ function buildFilterWhere(filter: TimelineFilter): string {
       return "m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND (m.is_screenshot = 1 OR EXISTS (SELECT 1 FROM ai_annotations a WHERE a.media_id = m.media_id AND a.doc_type = 'screenshot'))";
     case 'documents':
       return "m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.is_document = 1 AND m.media_type != 'video'";
+    case 'raw':
+      return "m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.media_type = 'raw'";
     case 'recently_added':
       return 'm.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0';
     default:
@@ -1176,6 +1179,42 @@ export function registerTimelineIpc(
     }
     shell.showItemInFolder(res.srcPath);
     return { ok: true, path: res.srcPath };
+  });
+  // Photo editor (Done): persist the rendered base64 JPEG next to the original
+  // file (…-edited.jpg), falling back to userData/edits when the volume is offline.
+  ipcMain.handle('media:save-edit', (_ev, mediaId: string, jpegBase64: string): SaveEditedResult => {
+    try {
+      if (!mediaId || typeof jpegBase64 !== 'string' || jpegBase64.length < 16) {
+        return { path: null, error: 'Invalid edit payload.' };
+      }
+      const buf = Buffer.from(jpegBase64, 'base64');
+      if (buf.length < 32) {
+        return { path: null, error: 'Empty image payload.' };
+      }
+      let outPath: string | null = null;
+      const reveal = resolveRevealPath(db, mediaId);
+      if (reveal.ok && reveal.srcPath) {
+        const dir = path.dirname(reveal.srcPath);
+        const ext = path.extname(reveal.srcPath);
+        const base = path.basename(reveal.srcPath, ext);
+        const candidate = path.join(dir, `${base}-edited.jpg`);
+        try {
+          fs.writeFileSync(candidate, buf);
+          outPath = candidate;
+        } catch {
+          outPath = null; // read-only volume → fall through to userData
+        }
+      }
+      if (!outPath) {
+        const fbDir = path.join(app.getPath('userData'), 'edits');
+        fs.mkdirSync(fbDir, { recursive: true });
+        outPath = path.join(fbDir, `${mediaId}.jpg`);
+        fs.writeFileSync(outPath, buf);
+      }
+      return { path: outPath };
+    } catch (err) {
+      return { path: null, error: err instanceof Error ? err.message : String(err) };
+    }
   });
   ipcMain.handle('timeline:set-favorite', (_ev, mediaIds: string[], value: boolean) =>
     batchUpdateFlag(db, 'is_favorite', mediaIds, value)

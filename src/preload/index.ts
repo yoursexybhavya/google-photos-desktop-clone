@@ -46,6 +46,8 @@ const api: DesktopApi = {
   clearMediaLocation: (mediaId: string) => ipcRenderer.invoke('media:clear-location', mediaId),
   copyMediaImage: (mediaId: string) => ipcRenderer.invoke('media:copy-image', mediaId),
   downloadMediaItem: (mediaId: string) => ipcRenderer.invoke('media:download-item', mediaId),
+  saveEditedImage: (mediaId: string, jpegBase64: string) =>
+    ipcRenderer.invoke('media:save-edit', mediaId, jpegBase64),
   revealInFinder: (mediaId: string) => ipcRenderer.invoke('media:reveal-in-finder', mediaId),
   setFavorite: (mediaIds: string[], value: boolean) => ipcRenderer.invoke('timeline:set-favorite', mediaIds, value),
   setArchived: (mediaIds: string[], value: boolean) => ipcRenderer.invoke('timeline:set-archived', mediaIds, value),

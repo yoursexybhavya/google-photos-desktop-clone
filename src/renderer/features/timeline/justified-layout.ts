@@ -127,8 +127,26 @@ export function packDayGroups(
   viewportWidth: number,
   targetRowHeight = 200,
   gap = 4,
-  gridMode: TimelineGridMode = 'ar'
+  gridMode: TimelineGridMode = 'ar',
+  headerless = false
 ): { groups: DayGroup[]; totalHeight: number } {
+  // Apple Photos "All Photos": one continuous justified canvas — rows flow
+  // across day boundaries with NO date headings anywhere.
+  if (headerless) {
+    const packed = packJustifiedRows(items, viewportWidth, targetRowHeight, gap, gridMode);
+    return {
+      groups: [
+        {
+          dayKey: '__continuous__',
+          label: '',
+          rows: packed.rows,
+          totalHeight: packed.totalHeight,
+        },
+      ],
+      totalHeight: packed.totalHeight,
+    };
+  }
+
   const byDay = new Map<string, { label: string; items: TimelineItemDescriptor[] }>();
   for (const item of items) {
     const { dayKey, label } = formatDayKeyAndLabel(item.ts, item.tzOffsetSec);
@@ -163,14 +181,16 @@ export function estimateBucketHeight(
   targetRowHeight = 200,
   avgAspectRatio = 1.25,
   gap = 4,
-  gridMode: TimelineGridMode = 'ar'
+  gridMode: TimelineGridMode = 'ar',
+  headerless = false
 ): number {
   if (count <= 0 || viewportWidth <= 0) return 0;
   const effectiveAr = gridMode === 'square' ? 1.0 : avgAspectRatio;
   const approxPerRow = Math.max(1, viewportWidth / (targetRowHeight * effectiveAr + gap));
   const approxRows = Math.max(1, Math.ceil(count / approxPerRow));
   const approxDays = Math.min(approxRows, Math.max(1, Math.ceil(count / 8)));
-  return approxDays * HEADER_HEIGHT + approxRows * (targetRowHeight + gap) + 16;
+  const headerBlock = headerless ? 0 : approxDays * HEADER_HEIGHT;
+  return headerBlock + approxRows * (targetRowHeight + gap) + 16;
 }
 
 /** Applies single-frame scroll offset correction when an above-viewport bucket switches from estimated to measured height. */
