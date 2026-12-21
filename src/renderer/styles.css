@@ -5036,13 +5036,21 @@ select.input {
 
 /* chrome row: traffic lights (non-darwin) + sidebar toggle */
 .ap-side-chrome {
-  position: relative;
+  position: sticky;
+  top: 0;
+  z-index: 8;
   height: 44px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   padding: 0 12px;
+  background: rgba(34, 34, 37, 0.98);
+  backdrop-filter: saturate(180%) blur(28px);
+  -webkit-backdrop-filter: saturate(180%) blur(28px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-top-left-radius: 16px;
+  border-top-right-radius: 16px;
   -webkit-app-region: drag;
 }
 .ap-traffic {
@@ -5231,14 +5239,21 @@ button.ap-section.is-active {
 
 /* sidebar footer: brand + app utilities */
 .sidebar-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 8;
   flex-shrink: 0;
   margin-top: auto;
   padding: 8px 10px 10px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom-left-radius: 16px;
+  border-bottom-right-radius: 16px;
   display: flex;
   align-items: center;
   gap: 8px;
-  background: transparent;
+  background: rgba(34, 34, 37, 0.98);
+  backdrop-filter: saturate(180%) blur(28px);
+  -webkit-backdrop-filter: saturate(180%) blur(28px);
 }
 .app-brand {
   display: flex;
@@ -5380,6 +5395,11 @@ button.ap-section.is-active {
 }
 :root[data-theme='light'] .app-sidebar {
   background: rgba(246, 246, 248, 0.84);
+  border-color: rgba(0, 0, 0, 0.08);
+}
+:root[data-theme='light'] .ap-side-chrome,
+:root[data-theme='light'] .sidebar-foot {
+  background: rgba(246, 246, 248, 0.98);
   border-color: rgba(0, 0, 0, 0.08);
 }
 :root[data-theme='light'] .nav-item {

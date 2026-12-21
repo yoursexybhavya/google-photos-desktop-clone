@@ -14,6 +14,7 @@ import {
   OrganizeProgressCard,
   OrganizeVerificationReportCard,
   formatByteCount,
+  getJobCopiedCount,
 } from './OrganizeShared';
 
 export function DriveOrganizerPanel({
@@ -111,7 +112,7 @@ export function DriveOrganizerPanel({
       setPlan(null);
       setLastReport(job);
       setNotice(
-        `${job.mode === 'move' ? 'Arranged' : 'Copied'} ${(job.copiedCount ?? job.summary.actionableCount).toLocaleString()} items into ${job.targetRoot} (${job.failedCount ? `${job.failedCount} failed` : job.status}).`
+        `${job.mode === 'move' ? 'Arranged' : 'Copied'} ${getJobCopiedCount(job).toLocaleString()} items into ${job.targetRoot} (${job.failedCount ? `${job.failedCount} failed` : job.status}).`
       );
       onJobsChanged();
     } catch (err) {

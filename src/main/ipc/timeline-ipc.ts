@@ -238,7 +238,7 @@ export function getTimelineLevelSummaries(
   const datedRows = db
     .prepare(
       `WITH dated AS (
-         SELECT m.media_id, ${tsCol} AS sort_ts,
+         SELECT m.media_id, ${tsCol} AS sort_ts, m.media_type, m.is_favorite, m.presence_state,
                 strftime(
                   '%Y-%m',
                   (${tsCol} + ${tzExpr} * 1000) / 1000.0,
@@ -250,7 +250,10 @@ export function getTimelineLevelSummaries(
        ranked AS (
          SELECT ym, media_id,
                 COUNT(*) OVER (PARTITION BY ym) AS cnt,
-                ROW_NUMBER() OVER (PARTITION BY ym ORDER BY sort_ts DESC, media_id DESC) AS rn
+                ROW_NUMBER() OVER (
+                  PARTITION BY ym
+                  ORDER BY (presence_state = 'online') DESC, (media_type = 'photo') DESC, is_favorite DESC, sort_ts DESC, media_id DESC
+                ) AS rn
          FROM dated
        )
        SELECT ym, cnt, media_id AS cover_media_id

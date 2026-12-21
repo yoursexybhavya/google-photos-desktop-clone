@@ -508,12 +508,16 @@ export function DrivesView(): React.ReactElement {
                     <div className="dc-actions" style={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                       <button
                         type="button"
-                        className="btn btn-sm btn-primary"
-                        disabled={busyId !== null}
+                        className={`btn btn-sm ${v.isReadOnly ? '' : 'btn-primary'}`}
+                        disabled={busyId !== null || v.isReadOnly}
                         title={v.isReadOnly ? 'Drive is Read-Only — enable write in Mounty first' : 'Pick photos, videos, or folders to copy onto this drive'}
                         onClick={() => void handleCopyFilesClick(v)}
                       >
-                        {busyId === `__copy__${v.volumeId}` ? 'Copying…' : 'Copy Files Here…'}
+                        {v.isReadOnly
+                          ? 'Read-Only Drive'
+                          : busyId === `__copy__${v.volumeId}`
+                            ? 'Copying…'
+                            : 'Copy Files Here…'}
                       </button>
                       <button
                         type="button"

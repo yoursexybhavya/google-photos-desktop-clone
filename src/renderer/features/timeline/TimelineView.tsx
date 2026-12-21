@@ -958,7 +958,7 @@ export function TimelineView({
                     }}
                   >
                     {summary.coverThumbUrl ? (
-                      <img src={summary.coverThumbUrl} loading="lazy" alt={summary.label} />
+                      <img src={summary.coverThumbUrl} decoding="async" alt={summary.label} />
                     ) : (
                       <div className="tsc-placeholder" />
                     )}

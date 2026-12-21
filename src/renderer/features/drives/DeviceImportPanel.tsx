@@ -16,6 +16,7 @@ import {
   OrganizeVerificationReportCard,
   DriveStorageBar,
   formatByteCount,
+  getJobCopiedCount,
 } from './OrganizeShared';
 
 export function DeviceImportPanel({
@@ -178,7 +179,7 @@ export function DeviceImportPanel({
       });
       setPlan(null);
       setLastReport(job);
-      const copied = job.copiedCount ?? job.summary.actionableCount;
+      const copied = getJobCopiedCount(job);
       const failed = job.failedCount ?? 0;
       setNotice(
         `Finished copying ${copied.toLocaleString()} items from ${src.label} to ${job.targetRoot} (${failed > 0 ? `${failed} failed` : job.status}).`

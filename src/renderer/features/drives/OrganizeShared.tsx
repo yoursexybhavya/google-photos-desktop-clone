@@ -15,6 +15,19 @@ export function formatByteCount(bytes: number): string {
   return `${bytes} B`;
 }
 
+export function getJobCopiedCount(job: OrganizeJobRecord): number {
+  const legacySummary = job.summary as
+    | { actionableCount?: number; transferredCount?: number }
+    | undefined;
+  return Number(
+    job.copiedCount ??
+      legacySummary?.actionableCount ??
+      legacySummary?.transferredCount ??
+      job.copiedFiles?.length ??
+      0
+  );
+}
+
 export function DriveStorageBar({
   volume,
   requiredBytes,
@@ -240,9 +253,17 @@ export function OrganizeVerificationReportCard({
 }): React.ReactElement {
   const copied = job.copiedFiles ?? [];
   const failed = job.failedFiles ?? [];
-  const copiedCount = job.copiedCount ?? copied.length;
-  const skippedCount = job.skippedCount ?? job.summary.skippedDuplicateCount ?? 0;
-  const failedCount = job.failedCount ?? failed.length;
+  const copiedCount = getJobCopiedCount(job);
+  const legacySummary = job.summary as
+    | { skippedDuplicateCount?: number; skippedCount?: number }
+    | undefined;
+  const skippedCount = Number(
+    job.skippedCount ??
+      legacySummary?.skippedDuplicateCount ??
+      legacySummary?.skippedCount ??
+      0
+  );
+  const failedCount = Number(job.failedCount ?? failed.length);
   const [tab, setTab] = useState<'errors' | 'copied'>(failedCount > 0 ? 'errors' : 'copied');
   const [filterText, setFilterText] = useState('');
 
@@ -405,7 +426,7 @@ export function OrganizeJobsList({
               </div>
               <div className="dc-sub">
                 Target: <span className="code">{job.targetRoot}</span> ·{' '}
-                {(job.copiedCount ?? job.summary.actionableCount).toLocaleString()} copied
+                {getJobCopiedCount(job).toLocaleString()} copied
                 {(job.failedCount ?? 0) > 0 ? ` · ${job.failedCount} failed` : ''} ·{' '}
                 {new Date(job.createdAt).toLocaleString()}
               </div>
