@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
 import type { FaceSensitivityMode } from '../../shared/platform-bridge';
+import { getRustNative } from '../rust-native';
 
 export const FACE_COSINE_THRESHOLD = 0.58;
 export const CLUSTERING_MIN_QUALITY = 0.28;
@@ -438,6 +439,30 @@ function clusterLargeFacesCentroid(
   namedClusterIds: Set<string>,
   threshold: number
 ): string[][] {
+  const rust = getRustNative();
+  if (rust && faces.length > 0) {
+    const rustFaces = faces.map((f) => {
+      const box = parseBboxCenter(f.bbox_norm_json);
+      return {
+        faceId: f.face_id,
+        mediaId: f.media_id,
+        clusterId: f.cluster_id ?? undefined,
+        qualityScore: f.quality_score,
+        bboxCx: box?.cx ?? undefined,
+        bboxCy: box?.cy ?? undefined,
+        isManualOverride: f.is_manual_override === 1,
+        isPreserved: Boolean(f.cluster_id && preservedClusterIds.has(f.cluster_id)),
+        isNamed: Boolean(f.cluster_id && namedClusterIds.has(f.cluster_id)),
+        embedding: vectors.get(f.face_id)!,
+      };
+    });
+    const mnl = Array.from(mustNotLink).map((k) => {
+      const [a, b] = k.split('\0');
+      return { a, b };
+    });
+    const ml = mustLinkPairs.map(([a, b]) => ({ a, b }));
+    return rust.clusterLargeFacesFast(rustFaces, mnl, ml, threshold).map((g) => g.faceIds);
+  }
   const mustNotMap = new Map<string, Set<string>>();
   for (const key of mustNotLink) {
     const [a, b] = key.split('\0');

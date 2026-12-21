@@ -9,6 +9,7 @@ import {
   VolumeEvent,
 } from '../../shared/platform-bridge';
 import { rebuildFtsRow } from '../db/fts-sync';
+import { getRustNative } from '../rust-native';
 import { readTakeoutSidecar } from './takeout-sidecar';
 import { resolveCaptureTimestamp } from './timestamp-chain';
 import { WalkedFile, walkWatchRootAsync } from './walk';
@@ -229,10 +230,21 @@ export async function scanWatchRoot(
     const hashMap = new Map<string, string>();
     const toHash = unresolvedFiles.filter((f) => !byRelPath.has(f.relativePath));
     if (pendingVerificationIds.size > 0 && toHash.length > 0) {
-      for (const batch of chunkArray(toHash, HASH_BATCH_SIZE)) {
-        const hashResults = await bridge.hashFiles(batch.map((f) => f.fullPath));
-        for (const h of hashResults) {
-          hashMap.set(h.path, h.partialHashXxh3);
+      const rust = getRustNative();
+      if (rust) {
+        for (const batch of chunkArray(toHash, HASH_BATCH_SIZE)) {
+          const hashResults = rust.hashFilesPartialFast(batch.map((f) => f.fullPath));
+          for (const h of hashResults) {
+            hashMap.set(h.path, h.partialHashXxh3);
+          }
+          await new Promise<void>((r) => setImmediate(r));
+        }
+      } else {
+        for (const batch of chunkArray(toHash, HASH_BATCH_SIZE)) {
+          const hashResults = await bridge.hashFiles(batch.map((f) => f.fullPath));
+          for (const h of hashResults) {
+            hashMap.set(h.path, h.partialHashXxh3);
+          }
         }
       }
     }

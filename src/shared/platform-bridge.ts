@@ -468,6 +468,7 @@ export interface AppStatusSnapshot {
     mobileClipReady: boolean;
   };
   helperStatus: PingResult | { error: string };
+  rustCoreReady?: boolean;
 }
 
 export interface UpdateStatus {

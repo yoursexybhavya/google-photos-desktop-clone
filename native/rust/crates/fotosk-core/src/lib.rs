@@ -1,0 +1,13 @@
+pub mod cluster;
+pub mod copy;
+pub mod dedupe;
+pub mod hash;
+pub mod vectors;
+pub mod walk;
+
+pub use cluster::{cluster_large_faces_centroid, FaceClusterGroup, FaceInput};
+pub use copy::{copy_and_verify_sha256, CopyVerifyResult};
+pub use dedupe::{find_phash_pairs, PhashItem, PhashPair};
+pub use hash::{compute_partial_xxh3, compute_partial_xxh3_batch, xxh3_128_hex_str, PartialHashEntry};
+pub use vectors::{cosine_sim_slice, search_top_k_f32_bytes, VectorScore};
+pub use walk::{classify_media_type, sniff_mime, walk_watch_root, WalkedMediaEntry};

@@ -723,8 +723,8 @@ export const suite: TestSuite = {
         const env = createIsolatedEnv({ baseDir: ctx.workDir, prefix: 't3-p12-' });
         const mockUpdater = await startMockUpdateServer({
           mode: 'up_to_date',
-          currentVersion: '0.1.0',
-          nextVersion: '0.2.0',
+          currentVersion: '0.2.0',
+          nextVersion: '0.9.0',
         });
         let app: Awaited<ReturnType<typeof launchFotoskApp>> | null = null;
 
@@ -797,13 +797,13 @@ export const suite: TestSuite = {
           await app.cdp.waitForCondition(
             `(() => {
               const d = document.querySelector('[aria-label="Library Diagnostics"]');
-              return Boolean(d && (d.textContent || '').includes('ready_to_install') && (d.textContent || '').includes('Install & Relaunch v0.2.0'));
+              return Boolean(d && (d.textContent || '').includes('ready_to_install') && (d.textContent || '').includes('Install & Relaunch v0.9.0'));
             })()`,
             15_000,
-            'ready_to_install state and Install & Relaunch v0.2.0 button'
+            'ready_to_install state and Install & Relaunch v0.9.0 button'
           );
 
-          const stagedAppPath = path.join(env.updatesDir, 'v0.2.0', 'unpacked', 'FOTOSK.app');
+          const stagedAppPath = path.join(env.updatesDir, 'v0.9.0', 'unpacked', 'FOTOSK.app');
           assert(fs.existsSync(stagedAppPath), `Expected staged bundle at ${stagedAppPath}`);
           assertGreaterThan(mockUpdater.getStats().zipRequests, 0, 'Mock updater should serve update zip');
 
@@ -815,9 +815,9 @@ export const suite: TestSuite = {
             'Diagnostics modal close'
           );
           await app.cdp.waitForCondition(
-            `Array.from(document.querySelectorAll('.header-actions button')).some(b => (b.textContent || '').includes('Update to v0.2.0'))`,
+            `Array.from(document.querySelectorAll('.header-actions button')).some(b => (b.textContent || '').includes('Update to v0.9.0'))`,
             6_000,
-            'Header Update to v0.2.0 button visible'
+            'Header Update to v0.9.0 button visible'
           );
 
           app.assertNoUncaughtErrors();

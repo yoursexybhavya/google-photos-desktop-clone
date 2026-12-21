@@ -87,6 +87,11 @@ export const suite: TestSuite = {
           // 1. Diagnostics confirms WAL & isolated snapshot directory (never live App Support)
           await app.cdp.click('[data-testid="diagnostics-btn"]');
           await app.cdp.waitForSelector('[aria-label="Library Diagnostics"]', 10_000, { visible: true });
+          await app.cdp.waitForCondition(
+            `((document.querySelector('[aria-label="Library Diagnostics"]')?.textContent) || '').includes('WAL / WAL')`,
+            10_000,
+            'Diagnostics WAL status loaded'
+          );
           const diagText = await app.cdp.getText('[aria-label="Library Diagnostics"]');
           assertIncludes(diagText, 'WAL / WAL', 'Diagnostics must show WAL / WAL');
           assertIncludes(diagText, env.appSupportDir, 'Diagnostics must point to isolated snapshot dir');

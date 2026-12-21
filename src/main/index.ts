@@ -21,6 +21,7 @@ import {
   WinPlatformBridge,
 } from './platform/platform-factory';
 import { AppStatusSnapshot, PingResult, PlatformBridge } from '../shared/platform-bridge';
+import { getRustNative } from './rust-native';
 import { FALLBACK_SUPPORT_CONFIG, isAllowedExternalUrl } from '../shared/support-config';
 
 export { createPlatformBridge, resolveHelperBinary, StdioMacPlatformBridge, WinPlatformBridge };
@@ -160,7 +161,7 @@ function registerAppIpc(
       helperStatus = await Promise.race([
         currentBridge.ping(),
         new Promise<PingResult>((_, reject) =>
-          setTimeout(() => reject(new Error('Helper ping timed out (busy scanning)')), 2500)
+          setTimeout(() => reject(new Error('Helper ping timed out (busy scanning)')), 800)
         ),
       ]);
     } catch (err) {
@@ -181,6 +182,7 @@ function registerAppIpc(
         mobileClipReady: fs.existsSync(resolveModelPath(currentDbs.appSupportDir, 'mobileclip_s2_vision')),
       },
       helperStatus,
+      rustCoreReady: getRustNative() !== null,
     };
   });
 }

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { getRustNative } from '../rust-native';
 
 export interface WalkedFile {
   fullPath: string;
@@ -36,6 +37,20 @@ function normalizeRelative(volumeMountPath: string, targetPath: string): string 
  * Electron main event loop and batching stat calls so 40k+ file NTFS volumes never block UI IPC.
  */
 export async function walkWatchRootAsync(watchRootPath: string, volumeMountPath: string): Promise<WalkedFile[]> {
+  const rust = getRustNative();
+  if (rust) {
+    const absRoot = path.resolve(watchRootPath);
+    const absMount = path.resolve(volumeMountPath);
+    return rust.walkWatchRootFast(absRoot, absMount).map((e) => ({
+      fullPath: e.fullPath,
+      relativePath: e.relPath,
+      filename: e.filename,
+      extension: e.ext,
+      sizeBytes: e.sizeBytes,
+      fsMtimeNs: e.mtimeNs,
+      fsBirthtimeNs: e.birthtimeNs > 0 ? e.birthtimeNs : null,
+    }));
+  }
   const results: WalkedFile[] = [];
   const stack: string[] = [path.resolve(watchRootPath)];
   const normMount = path.resolve(volumeMountPath);
@@ -115,6 +130,20 @@ export async function walkWatchRootAsync(watchRootPath: string, volumeMountPath:
  * Synchronous variant preserved for existing standalone indexer unit tests.
  */
 export function walkWatchRoot(watchRootPath: string, volumeMountPath: string): WalkedFile[] {
+  const rust = getRustNative();
+  if (rust) {
+    const absRoot = path.resolve(watchRootPath);
+    const absMount = path.resolve(volumeMountPath);
+    return rust.walkWatchRootFast(absRoot, absMount).map((e) => ({
+      fullPath: e.fullPath,
+      relativePath: e.relPath,
+      filename: e.filename,
+      extension: e.ext,
+      sizeBytes: e.sizeBytes,
+      fsMtimeNs: e.mtimeNs,
+      fsBirthtimeNs: e.birthtimeNs > 0 ? e.birthtimeNs : null,
+    }));
+  }
   const results: WalkedFile[] = [];
   const stack: string[] = [path.resolve(watchRootPath)];
   const normMount = path.resolve(volumeMountPath);

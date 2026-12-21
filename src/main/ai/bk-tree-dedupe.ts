@@ -5,6 +5,7 @@ import type Database from 'better-sqlite3';
 import type { DuplicateGroupRecord, PlatformBridge } from '../../shared/platform-bridge';
 import { syncAffectedPersonClusterCounts } from '../ipc/timeline-ipc';
 import type { LocalMediaServer } from '../media-server';
+import { getRustNative } from '../rust-native';
 
 function popcount32(x: number): number {
   x = x - ((x >>> 1) & 0x55555555);
@@ -280,6 +281,34 @@ export async function runDedupePass(
   };
 
   for (const list of byKind.values()) {
+    const rust = getRustNative();
+    if (rust && list.length >= 2) {
+      const phashItems = list.map((it) => ({
+        id: it.media_id,
+        hashStr: BigInt.asUintN(64, BigInt(it.phash_64!)).toString(),
+      }));
+      const pairs = rust.findPhashPairsFast(phashItems, maxHamming);
+      for (const pair of pairs) {
+        const item = list[pair.aIdx];
+        const other = list[pair.bIdx];
+        if (!item || !other || find(item.media_id) === find(other.media_id)) continue;
+        if (
+          item.extension === '.png' &&
+          other.extension === '.png' &&
+          (!item.full_hash_sha256 || item.full_hash_sha256 !== other.full_hash_sha256)
+        ) {
+          const pA = resolvePath(item);
+          const pB = resolvePath(other);
+          if (pA && pB && (await bridge.pixelsDiffer(pA, pB))) {
+            pngRejectedPairs++;
+            continue;
+          }
+        }
+        union(item.media_id, other.media_id);
+      }
+      continue;
+    }
+
     const tree = new BkTree();
     for (const item of list) {
       const hits = tree.query(item.phash_64!, maxHamming);

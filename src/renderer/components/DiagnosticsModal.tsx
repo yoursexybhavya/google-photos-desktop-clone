@@ -56,6 +56,16 @@ export function DiagnosticsModal({ onClose }: { onClose: () => void }): React.Re
                   )}
                 </span>
               </div>
+              <div className="kv">
+                <span className="k">Rust Native Engine</span>
+                <span className="v">
+                  {status.rustCoreReady ? (
+                    <span className="dx-ok">Active (fotosk-core v0.2.0 · Multi-Core Rayon)</span>
+                  ) : (
+                    <span>Fallback (JS)</span>
+                  )}
+                </span>
+              </div>
               <div className="divider" />
               <div className="subhead">Offline Assets &amp; Models</div>
               <div className="kv"><span className="k">Gazetteer (172k cities)</span><span className="v">{status.resources.gazetteerReady ? 'Ready' : 'Missing'}</span></div>

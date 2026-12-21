@@ -6,8 +6,10 @@ DATA_DIR="${GPHOTOS_DATA_DIR:-$HOME/Library/Application Support/GooglePhotosClon
 OUT_DIR="$ROOT_DIR/release/mac-arm64"
 APP_DIR="$OUT_DIR/FOTOSK.app"
 
-echo "1/5 Building release Swift helper (gphotos-macos-helper)..."
+echo "1/5 Building release Swift helper + Rust native core..."
 swift build -c release --package-path "$ROOT_DIR/native/macos"
+PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH" cargo build --release --manifest-path "$ROOT_DIR/native/rust/Cargo.toml"
+cp "$ROOT_DIR/native/rust/target/release/libfotosk_napi.dylib" "$ROOT_DIR/native/rust/fotosk_native.node"
 
 echo "2/5 Building main + renderer bundles..."
 (cd "$ROOT_DIR" && npm run build)
@@ -55,9 +57,12 @@ node -e '
   }
 ' "$ROOT_DIR" "$APP_PAYLOAD"
 
-echo "4/5 Copying native helper, ffmpeg, models, and offline geo assets..."
+echo "4/5 Copying native helper, Rust core, ffmpeg, models, and offline geo assets..."
 cp "$ROOT_DIR/native/macos/.build/release/gphotos-macos-helper" "$RES_DIR/bin/gphotos-macos-helper"
 chmod +x "$RES_DIR/bin/gphotos-macos-helper"
+if [ -f "$ROOT_DIR/native/rust/fotosk_native.node" ]; then
+  cp "$ROOT_DIR/native/rust/fotosk_native.node" "$RES_DIR/bin/fotosk_native.node"
+fi
 
 for binName in ffmpeg ffprobe; do
   if command -v "$binName" >/dev/null 2>&1; then

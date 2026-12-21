@@ -11,6 +11,7 @@ import type {
   OrganizePlanSummary,
 } from '../../shared/platform-bridge';
 import { canWriteDirectorySync, sha256File } from './organize-planner';
+import { getRustNative } from '../rust-native';
 
 export interface OrganizeManifestItem {
   op: 'copy' | 'move';
@@ -37,9 +38,8 @@ export async function atomicTransferFile(
   const dstDir = path.dirname(dstPath);
   fs.mkdirSync(dstDir, { recursive: true });
   const stSrc = fs.statSync(srcPath);
-  const sha256 = await sha256File(srcPath);
-
   if (mode === 'move') {
+    const sha256 = await sha256File(srcPath);
     try {
       fs.renameSync(srcPath, dstPath);
       return { bytes: stSrc.size, sha256 };
@@ -48,6 +48,30 @@ export async function atomicTransferFile(
       if (code !== 'EXDEV') throw err;
     }
   }
+
+  const rust = getRustNative();
+  if (rust) {
+    const res = rust.copyAndVerifySha256Fast(srcPath, dstPath);
+    if (res.bytes !== stSrc.size) {
+      try {
+        if (fs.existsSync(dstPath)) fs.unlinkSync(dstPath);
+      } catch {
+        // Ignore cleanup error
+      }
+      throw new Error(`Byte size mismatch after copy (${res.bytes} vs ${stSrc.size}) for ${srcPath}`);
+    }
+    try {
+      fs.utimesSync(dstPath, stSrc.atime, stSrc.mtime);
+    } catch {
+      // Best-effort timestamp preservation
+    }
+    if (mode === 'move') {
+      fs.unlinkSync(srcPath);
+    }
+    return { bytes: stSrc.size, sha256: res.sha256 };
+  }
+
+  const sha256 = await sha256File(srcPath);
 
   const tmpPath = path.join(dstDir, `.${path.basename(dstPath)}.${process.pid}.${Date.now()}.fotosk.tmp`);
   try {

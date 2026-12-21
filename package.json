@@ -1,7 +1,7 @@
 {
   "name": "google-photos-desktop-clone",
   "productName": "FOTOSK",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "private": true,
   "description": "Local-first Google Photos desktop clone (Mac-first Phases 0-8, Windows parity Phase 9)",
   "main": "dist-electron/main/index.js",
@@ -11,6 +11,7 @@
     "build:renderer": "vite build",
     "build": "npm run build:main && npm run build:renderer",
     "build:helper": "swift build --package-path native/macos",
+    "build:rust": "PATH=\"/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH\" cargo build --release --manifest-path native/rust/Cargo.toml && cp native/rust/target/release/libfotosk_napi.dylib native/rust/fotosk_native.node",
     "rebuild": "npx @electron/rebuild -f -w better-sqlite3",
     "test:db": "npm run build:main && npx esbuild tests/db-schema.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --outfile=dist-electron/db-schema.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/db-schema.test.cjs",
     "test:phase1": "npm run build:main && npx esbuild tests/indexer-phase1.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --external:electron --outfile=dist-electron/indexer-phase1.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/indexer-phase1.test.cjs",
