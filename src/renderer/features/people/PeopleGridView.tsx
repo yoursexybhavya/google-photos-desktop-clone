@@ -177,7 +177,7 @@ export function PeopleGridView(): React.ReactElement {
             <div className="psc-title">
               <strong>
                 {scanning
-                  ? 'Scanning faces locally with Apple Vision + 5-point ArcFace…'
+                  ? `Scanning faces locally with ${window.gphotos?.platform === 'win32' ? 'SCRFD' : 'Apple Vision'} + 5-point ArcFace…`
                   : remainingOnline === 0
                     ? 'Face index up to date for connected drives'
                     : `${remainingOnline.toLocaleString()} online photos waiting for face detection`}
@@ -191,7 +191,7 @@ export function PeopleGridView(): React.ReactElement {
             </div>
             {(scanStatus.unscannedOffline ?? 0) > 0 && (
               <div className="psc-sub">
-                {scanStatus.unscannedOffline.toLocaleString()} photos live on disconnected hard drives — existing face clusters stay cached on your Mac SSD and won’t re-scan already indexed photos when you reconnect.
+                {scanStatus.unscannedOffline.toLocaleString()} photos live on disconnected hard drives — existing face clusters stay cached on your {window.gphotos?.platform === 'win32' ? 'PC SSD' : 'Mac SSD'} and won’t re-scan already indexed photos when you reconnect.
               </div>
             )}
             {scanStatus.lastError && <div className="note error">{scanStatus.lastError}</div>}
@@ -207,7 +207,7 @@ export function PeopleGridView(): React.ReactElement {
             <>Finding faces in your photos — groups will appear live right here as batches finish.</>
           ) : (
             <>
-              No face groups detected yet. Click <strong>“Scan Faces”</strong> to cluster people locally on your Mac with zero cloud API cost.
+              No face groups detected yet. Click <strong>“Scan Faces”</strong> to cluster people locally on your {window.gphotos?.platform === 'win32' ? 'PC' : 'Mac'} with zero cloud API cost.
             </>
           )}
         </div>

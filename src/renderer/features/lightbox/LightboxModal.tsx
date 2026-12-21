@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { MediaDetail } from '../../../shared/platform-bridge';
+import { PhotoEditor } from '../editor/PhotoEditor';
 import { InfoPanel } from './InfoPanel';
 import { Icon } from '../../icons';
+import { WindowTrafficLights } from '../../components/WindowTrafficLights';
 
 interface LightboxModalProps {
   mediaId: string;
@@ -29,16 +31,19 @@ export function LightboxModal({
   const [copyingImage, setCopyingImage] = useState(false);
   const [savingOriginal, setSavingOriginal] = useState(false);
   const [showInfo, setShowInfo] = useState(initialShowInfo);
+  const [isEditing, setIsEditing] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [hoverLive, setHoverLive] = useState(false);
   const [pinnedLive, setPinnedLive] = useState(false);
   const playLive = pinnedLive || hoverLive;
   const [videoLoading, setVideoLoading] = useState(false);
+  const [previewLoaded, setPreviewLoaded] = useState(false);
   const [activeMemberId, setActiveMemberId] = useState<string>(mediaId);
 
   useEffect(() => {
     let cancelled = false;
     setActiveMemberId(mediaId);
+    setIsEditing(false);
     setHoverLive(false);
     setPinnedLive(false);
     setDetail(null);
@@ -169,6 +174,9 @@ export function LightboxModal({
 
   const actionsRef = useRef({
     showHelp,
+    isEditing,
+    displayMimeType: 'photo' as string,
+    hasDetail: false,
     onClose,
     onNavigate,
     handleToggleFavorite,
@@ -179,6 +187,9 @@ export function LightboxModal({
   });
   actionsRef.current = {
     showHelp,
+    isEditing,
+    displayMimeType: activeMember?.mediaType ?? detail?.mediaType ?? 'photo',
+    hasDetail: Boolean(detail),
     onClose,
     onNavigate,
     handleToggleFavorite,
@@ -191,6 +202,14 @@ export function LightboxModal({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (document.querySelector('.loc-modal-backdrop, .modal-backdrop')) {
+        return;
+      }
+      const cur = actionsRef.current;
+      if (cur.isEditing) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setIsEditing(false);
+        }
         return;
       }
       const t = e.target as HTMLElement | null;
@@ -207,7 +226,6 @@ export function LightboxModal({
         }
         return;
       }
-      const cur = actionsRef.current;
       if (e.key === 'Escape') {
         e.preventDefault();
         if (cur.showHelp) setShowHelp(false);
@@ -256,6 +274,9 @@ export function LightboxModal({
         cur.onNavigate(1);
       } else if (e.key.toLowerCase() === 'i') {
         setShowInfo((v) => !v);
+      } else if (e.key.toLowerCase() === 'e' && cur.hasDetail && cur.displayMimeType !== 'video') {
+        e.preventDefault();
+        setIsEditing(true);
       } else if (e.key.toLowerCase() === 'f') {
         void cur.handleToggleFavorite();
       } else if (e.shiftKey && e.key.toUpperCase() === 'A') {
@@ -273,6 +294,7 @@ export function LightboxModal({
 
   const displayMimeType = activeMember?.mediaType ?? detail?.mediaType ?? 'photo';
   const displayPreviewUrl = activeMember?.previewUrl ?? detail?.previewUrl ?? '';
+  const displayThumbUrl = displayPreviewUrl ? displayPreviewUrl.replace('tier=preview', 'tier=grid') : '';
   const displayOriginalUrl = activeMember?.originalUrl ?? detail?.originalUrl ?? '';
   const isOffline = Boolean(detail && detail.presenceState !== 'online');
   const activeUrl = !detail
@@ -287,6 +309,7 @@ export function LightboxModal({
 
   useEffect(() => {
     setMediaError(null);
+    setPreviewLoaded(false);
     setVideoLoading(displayMimeType === 'video' && !isOffline);
   }, [mediaId, activeMemberId, playLive, activeUrl, displayMimeType, isOffline]);
 
@@ -298,6 +321,7 @@ export function LightboxModal({
       className="lightbox"
     >
       <header className="lightbox-header">
+        <WindowTrafficLights className="ap-traffic-lightbox" />
         <div className="lb-group">
           <button
             type="button"
@@ -389,8 +413,8 @@ export function LightboxModal({
             disabled={!detail || savingOriginal}
             title={
               isOffline
-                ? 'Save cached copy to this Mac (original drive offline) — Cmd+S'
-                : 'Save original full-quality file from drive to this Mac — Cmd+S'
+                ? `Save cached copy to this ${window.gphotos?.platform === 'win32' ? 'PC' : 'Mac'} (original drive offline) — Cmd+S`
+                : `Save original full-quality file from drive to this ${window.gphotos?.platform === 'win32' ? 'PC' : 'Mac'} — Cmd+S`
             }
             className="lb-btn"
             onClick={() => void handleSaveToDevice()}
@@ -407,6 +431,17 @@ export function LightboxModal({
           >
             <Icon name="star" size={14} />
             {detail?.isFavorite ? 'Favorited' : 'Favorite'}
+          </button>
+          <button
+            type="button"
+            data-testid="lightbox-edit-btn"
+            disabled={!detail || displayMimeType === 'video'}
+            className={`lb-btn${detail?.hasEdits ? ' is-on' : ''}`}
+            onClick={() => setIsEditing(true)}
+            title={displayMimeType === 'video' ? 'Photo adjustments unavailable for video' : 'Edit photo (E)'}
+          >
+            <Icon name="edit" size={14} />
+            {detail?.hasEdits ? 'Edited' : 'Edit'}
           </button>
           <button
             type="button"
@@ -548,14 +583,26 @@ export function LightboxModal({
               }}
             />
           ) : (
-            <img
-              data-testid="lightbox-image"
-              src={displayPreviewUrl}
-              alt={activeMember?.filename ?? detail.filename}
-              className="lb-media"
-              key={displayPreviewUrl}
-              onError={() => setMediaError('Failed to load preview image.')}
-            />
+            <>
+              {!previewLoaded && displayThumbUrl && (
+                <img
+                  src={displayThumbUrl}
+                  alt=""
+                  aria-hidden
+                  className="lb-media"
+                  style={{ position: 'absolute', inset: 0, margin: 'auto', opacity: 0.72, filter: 'blur(3px)', pointerEvents: 'none' }}
+                />
+              )}
+              <img
+                data-testid="lightbox-image"
+                src={displayPreviewUrl}
+                alt={activeMember?.filename ?? detail.filename}
+                className="lb-media"
+                key={displayPreviewUrl}
+                onLoad={() => setPreviewLoaded(true)}
+                onError={() => setMediaError('Failed to load preview image.')}
+              />
+            </>
           )}
 
           <button
@@ -591,6 +638,7 @@ export function LightboxModal({
               <h4>Keyboard Shortcuts</h4>
               <div><code>← / →</code> Previous / Next photo</div>
               <div><code>I / Cmd + I</code> Toggle Inspector</div>
+              <div><code>E</code> Edit Photo</div>
               <div><code>Cmd + C</code> Copy Original Image</div>
               <div><code>Cmd + Shift + E / Cmd + S</code> Save Original File</div>
               <div><code>F</code> Favorite / Unfavorite</div>
@@ -602,6 +650,18 @@ export function LightboxModal({
           </div>
         )}
       </div>
+      {isEditing && detail && displayMimeType !== 'video' && (
+        <PhotoEditor
+          mediaId={detail.mediaId}
+          initialDetail={detail}
+          onClose={() => setIsEditing(false)}
+          onSaved={(updated) => {
+            if (updated) setDetail(updated);
+            setIsEditing(false);
+            onMutated();
+          }}
+        />
+      )}
     </div>
   );
 }

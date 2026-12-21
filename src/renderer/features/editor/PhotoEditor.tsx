@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { MediaDetail } from '../../../shared/platform-bridge';
 import { Icon, type IconName } from '../../icons';
+import { WindowTrafficLights } from '../../components/WindowTrafficLights';
 import {
   ASPECT_RATIOS,
   FILTER_PRESETS,
@@ -14,6 +16,7 @@ import {
   formatSliderValue,
   isSectionActive,
   isSectionEdited,
+  parseSavedEditorState,
   presetCss,
   sliderGeometry,
   sourceCropRect,
@@ -26,9 +29,10 @@ import {
 
 interface PhotoEditorProps {
   mediaId: string;
+  initialDetail?: MediaDetail | null;
   onClose: () => void;
-  /** Called after a successful Done export (parent refreshes the lightbox). */
-  onSaved: () => void;
+  /** Called after a successful Done or Revert export (parent refreshes the lightbox). */
+  onSaved: (updated?: MediaDetail) => void;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -528,21 +532,35 @@ function InspectorSection({
 /* PhotoEditor                                                                 */
 /* -------------------------------------------------------------------------- */
 
-export function PhotoEditor({ mediaId, onClose, onSaved }: PhotoEditorProps): React.ReactElement {
-  const [st, setSt] = useState<EditorState>(createEditorState);
-  const [detail, setDetail] = useState<{ filename: string; width: number; height: number; isFavorite: boolean } | null>(null);
-  const [srcUrl, setSrcUrl] = useState('');
+export function PhotoEditor({ mediaId, initialDetail, onClose, onSaved }: PhotoEditorProps): React.ReactElement {
+  const [st, setSt] = useState<EditorState>(() => parseSavedEditorState(initialDetail?.editStateJson));
+  const [detail, setDetail] = useState<{ filename: string; width: number; height: number; isFavorite: boolean; hasEdits?: boolean } | null>(
+    initialDetail
+      ? {
+          filename: initialDetail.filename,
+          width: initialDetail.width,
+          height: initialDetail.height,
+          isFavorite: initialDetail.isFavorite,
+          hasEdits: initialDetail.hasEdits,
+        }
+      : null
+  );
+  const [srcUrl, setSrcUrl] = useState(
+    initialDetail ? initialDetail.uneditedPreviewUrl || initialDetail.originalUrl || initialDetail.previewUrl : ''
+  );
   const [imgLoaded, setImgLoaded] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const [pickingWb, setPickingWb] = useState(false);
   const [pickingSwatch, setPickingSwatch] = useState(false);
+  const [pickingRedEye, setPickingRedEye] = useState(false);
+  const [pickingRetouch, setPickingRetouch] = useState(false);
   const [cropDragging, setCropDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<{ msg: string; err?: boolean } | null>(null);
   const [stageSize, setStageSize] = useState({ w: 0, h: 0 });
-  const [fav, setFav] = useState(false);
+  const [fav, setFav] = useState(Boolean(initialDetail?.isFavorite));
 
   const imgRef = useRef<HTMLImageElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -554,14 +572,29 @@ export function PhotoEditor({ mediaId, onClose, onSaved }: PhotoEditorProps): Re
     let cancelled = false;
     void (async () => {
       try {
-        const d = await window.gphotos?.getMediaDetail(mediaId);
-        const url = (await window.gphotos?.getMediaUrl(mediaId, 'original')) || d?.originalUrl || '';
+        const d = (await window.gphotos?.getMediaDetail(mediaId)) ?? initialDetail ?? null;
+        const fallbackPreview = await window.gphotos?.getMediaUrl(mediaId, 'preview');
+        const url =
+          d?.uneditedPreviewUrl ||
+          (fallbackPreview ? `${fallbackPreview}&unedited=1` : '') ||
+          d?.originalUrl ||
+          d?.previewUrl ||
+          '';
         if (cancelled) return;
         if (d) {
-          setDetail({ filename: d.filename, width: d.width, height: d.height, isFavorite: d.isFavorite });
+          setDetail({
+            filename: d.filename,
+            width: d.width,
+            height: d.height,
+            isFavorite: d.isFavorite,
+            hasEdits: d.hasEdits,
+          });
           setFav(d.isFavorite);
+          if (d.editStateJson) {
+            setSt(parseSavedEditorState(d.editStateJson));
+          }
         }
-        setSrcUrl(url);
+        if (url) setSrcUrl(url);
       } catch {
         if (!cancelled) setToast({ msg: 'Unable to load photo for editing.', err: true });
       }
@@ -569,7 +602,7 @@ export function PhotoEditor({ mediaId, onClose, onSaved }: PhotoEditorProps): Re
     return () => {
       cancelled = true;
     };
-  }, [mediaId]);
+  }, [mediaId, initialDetail]);
 
   /* --------------------------- stage measure ----------------------------- */
   useEffect(() => {
@@ -819,7 +852,17 @@ export function PhotoEditor({ mediaId, onClose, onSaved }: PhotoEditorProps): Re
     setBusy(true);
     try {
       if (!window.gphotos) throw new Error('Desktop bridge unavailable');
-      const url = (await window.gphotos.getMediaUrl(mediaId, 'original')) || srcUrl;
+      if (!anyEdited(st)) {
+        if (detail?.hasEdits) {
+          const reverted = await window.gphotos.revertMediaEdit(mediaId);
+          onSaved(reverted ?? undefined);
+          return;
+        }
+        onClose();
+        return;
+      }
+      const fallbackUrl = await window.gphotos.getMediaUrl(mediaId, 'preview');
+      const url = srcUrl || (fallbackUrl ? `${fallbackUrl}&unedited=1` : '');
       const img = await new Promise<HTMLImageElement>((resolve, reject) => {
         const el = new Image();
         el.crossOrigin = 'anonymous';
@@ -832,15 +875,20 @@ export function PhotoEditor({ mediaId, onClose, onSaved }: PhotoEditorProps): Re
       const { sx, sy, sw, sh } = sourceCropRect(crop, img.naturalWidth, img.naturalHeight);
       const totalDeg = crop.rotation + crop.straighten;
       const out = outputSizeFor(crop, sw, sh, totalDeg);
+      const maxEdge = 2400;
+      const exportScale = Math.min(1, maxEdge / Math.max(1, out.w, out.h));
+      const exportW = Math.max(1, Math.round(out.w * exportScale));
+      const exportH = Math.max(1, Math.round(out.h * exportScale));
 
       const cv = document.createElement('canvas');
-      cv.width = out.w;
-      cv.height = out.h;
+      cv.width = exportW;
+      cv.height = exportH;
       const ctx = cv.getContext('2d');
       if (!ctx) throw new Error('canvas unavailable');
 
       ctx.save();
-      ctx.translate(out.w / 2, out.h / 2);
+      ctx.translate(exportW / 2, exportH / 2);
+      ctx.scale(exportScale, exportScale);
       ctx.rotate((totalDeg * Math.PI) / 180);
       if (crop.vertical !== 0) {
         ctx.transform(1, 0, Math.tan((crop.vertical / 12) * (Math.PI / 180)), 1, 0, 0);
@@ -856,47 +904,153 @@ export function PhotoEditor({ mediaId, onClose, onSaved }: PhotoEditorProps): Re
       ctx.restore();
       ctx.filter = 'none';
 
-      // per-channel curves LUT (master ∘ channel)
-      if (isSectionEdited(st, 'curves') && st.sections.curves.enabled) {
-        const master = curveLut(st.curves.rgb);
-        const chans = {
-          r: curveLut(st.curves.red),
-          g: curveLut(st.curves.green),
-          b: curveLut(st.curves.blue),
-        };
-        const data = ctx.getImageData(0, 0, out.w, out.h);
+      // Combine Curves + Levels + Red-Eye + Spot Retouch LUT in one clean pass
+      const curvesActive = isSectionEdited(st, 'curves') && st.sections.curves.enabled;
+      const levelsActive = isSectionEdited(st, 'levels') && st.sections.levels.enabled;
+      const redEyes = st.sections.redEye.enabled ? st.redEyeSpots ?? [] : [];
+      const retouches = st.retouchSpots ?? [];
+      if (curvesActive || levelsActive || redEyes.length > 0 || retouches.length > 0) {
+        const master = curvesActive ? curveLut(st.curves.rgb) : null;
+        const chans = curvesActive
+          ? {
+              r: curveLut(st.curves.red),
+              g: curveLut(st.curves.green),
+              b: curveLut(st.curves.blue),
+            }
+          : null;
+        const bPt = (st.values.levelsBlack ?? 0) / 100;
+        const wPt = Math.max(bPt + 0.05, (st.values.levelsWhite ?? 100) / 100);
+        const gamma = Math.max(0.25, Math.min(3.5, 50 / Math.max(10, st.values.levelsGamma ?? 50)));
+        const data = ctx.getImageData(0, 0, exportW, exportH);
         const px = data.data;
-        for (let i = 0; i < px.length; i += 4) {
-          px[i] = master[chans.r[px[i]]];
-          px[i + 1] = master[chans.g[px[i + 1]]];
-          px[i + 2] = master[chans.b[px[i + 2]]];
+        if (curvesActive || levelsActive) {
+          for (let i = 0; i < px.length; i += 4) {
+            for (let c = 0; c < 3; c++) {
+              let v = px[i + c];
+              if (levelsActive) {
+                const n = Math.max(0, Math.min(1, (v / 255 - bPt) / (wPt - bPt)));
+                v = Math.round(Math.pow(n, gamma) * 255);
+              }
+              if (chans && master) {
+                const ch = c === 0 ? chans.r : c === 1 ? chans.g : chans.b;
+                v = master[ch[v]];
+              }
+              px[i + c] = v;
+            }
+          }
+        }
+        // Apply Red-Eye spot desaturation on exported canvas
+        for (const spot of redEyes) {
+          const cx = Math.round(((spot.x - crop.rect.x) / Math.max(0.01, crop.rect.w)) * exportW);
+          const cy = Math.round(((spot.y - crop.rect.y) / Math.max(0.01, crop.rect.h)) * exportH);
+          const radPx = Math.max(4, Math.round(spot.r * Math.min(exportW, exportH)));
+          for (let dy = -radPx; dy <= radPx; dy++) {
+            for (let dx = -radPx; dx <= radPx; dx++) {
+              const dist = Math.hypot(dx, dy);
+              if (dist > radPx) continue;
+              const tx = cx + dx;
+              const ty = cy + dy;
+              if (tx < 0 || tx >= exportW || ty < 0 || ty >= exportH) continue;
+              const pIdx = (ty * exportW + tx) * 4;
+              const r = px[pIdx];
+              const g = px[pIdx + 1];
+              const b = px[pIdx + 2];
+              if (r > g * 1.15 && r > b * 1.15) {
+                const falloff = 1 - dist / radPx;
+                const dark = Math.round(((g + b) * 0.45));
+                px[pIdx] = Math.round(r * (1 - falloff) + dark * falloff);
+              }
+            }
+          }
+        }
+        // Apply Spot Retouch healing on exported canvas
+        if (retouches.length > 0) {
+          const copy = new Uint8ClampedArray(px);
+          for (const spot of retouches) {
+            const cx = Math.round(((spot.x - crop.rect.x) / Math.max(0.01, crop.rect.w)) * exportW);
+            const cy = Math.round(((spot.y - crop.rect.y) / Math.max(0.01, crop.rect.h)) * exportH);
+            const radPx = Math.max(4, Math.round(spot.r * Math.min(exportW, exportH)));
+            const sampleOffset = Math.max(6, Math.round(radPx * 1.35));
+            for (let dy = -radPx; dy <= radPx; dy++) {
+              for (let dx = -radPx; dx <= radPx; dx++) {
+                const dist = Math.hypot(dx, dy);
+                if (dist > radPx) continue;
+                const tx = cx + dx;
+                const ty = cy + dy;
+                if (tx < 0 || tx >= exportW || ty < 0 || ty >= exportH) continue;
+                const sxPx = Math.min(exportW - 1, Math.max(0, tx + sampleOffset));
+                const tIdx = (ty * exportW + tx) * 4;
+                const sIdx = (ty * exportW + sxPx) * 4;
+                const w = 1 - dist / radPx;
+                const alpha = w * w * 0.88;
+                for (let c = 0; c < 3; c++) {
+                  px[tIdx + c] = Math.round(copy[tIdx + c] * (1 - alpha) + copy[sIdx + c] * alpha);
+                }
+              }
+            }
+          }
         }
         ctx.putImageData(data, 0, 0);
       }
 
-      const blob = await new Promise<Blob>((resolve, reject) => {
-        cv.toBlob((b) => (b ? resolve(b) : reject(new Error('encode failed'))), 'image/jpeg', 0.92);
-      });
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const fr = new FileReader();
-        fr.onload = () => resolve(String(fr.result).split(',')[1] ?? '');
-        fr.onerror = () => reject(new Error('read failed'));
-        fr.readAsDataURL(blob);
-      });
+      // Apply Vignette on exported canvas
+      if (st.sections.vignette.enabled && st.values.vignetteAmount > 0) {
+        const vigAmt = Math.min(0.88, (st.values.vignetteAmount / 100) * 0.82);
+        const rOuter = Math.hypot(exportW, exportH) * 0.55;
+        const grad = ctx.createRadialGradient(
+          exportW / 2,
+          exportH / 2,
+          rOuter * 0.34,
+          exportW / 2,
+          exportH / 2,
+          rOuter
+        );
+        grad.addColorStop(0, 'rgba(0,0,0,0)');
+        grad.addColorStop(1, `rgba(0,0,0,${vigAmt.toFixed(3)})`);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, exportW, exportH);
+      }
 
-      const res = await window.gphotos.saveEditedImage(mediaId, base64);
-      if (res.error || !res.path) throw new Error(res.error || 'save failed');
-      setToast({ msg: 'Saved next to original' });
+      const renderedDataUrl = cv.toDataURL('image/jpeg', 0.92);
+      const updated = await window.gphotos.saveMediaEdit(mediaId, JSON.stringify(st), renderedDataUrl);
+      if (!updated) throw new Error('Failed to persist edit.');
+      setDetail((prev) => (prev ? { ...prev, hasEdits: true } : prev));
+      setToast({ msg: 'Saved edit non-destructively' });
       window.setTimeout(() => {
-        onSaved();
-        onClose();
-      }, 650);
+        onSaved(updated);
+      }, 280);
     } catch (err) {
       setToast({ msg: err instanceof Error ? err.message : 'Export failed.', err: true });
     } finally {
       setBusy(false);
     }
   };
+
+  const handleRevertToOriginal = useCallback(async () => {
+    const base = createEditorState();
+    base.mode = st.mode;
+    setSt(base);
+    setPickingWb(false);
+    setPickingSwatch(false);
+    setPickingRedEye(false);
+    setPickingRetouch(false);
+    if (window.gphotos && detail?.hasEdits) {
+      setBusy(true);
+      try {
+        const reverted = await window.gphotos.revertMediaEdit(mediaId);
+        if (reverted) {
+          setDetail((prev) => (prev ? { ...prev, hasEdits: false } : prev));
+          onSaved(reverted);
+        }
+      } catch (err) {
+        setToast({ msg: err instanceof Error ? err.message : 'Revert failed.', err: true });
+      } finally {
+        setBusy(false);
+      }
+    } else {
+      setToast({ msg: 'Reverted adjustments' });
+    }
+  }, [detail?.hasEdits, mediaId, onSaved, st.mode]);
 
   const outputSizeFor = (
     crop: EditorState['crop'],
@@ -915,13 +1069,28 @@ export function PhotoEditor({ mediaId, onClose, onSaved }: PhotoEditorProps): Re
 
   /* ------------------------------ derive --------------------------------- */
   const cssFilter = buildCssFilter(st);
-  const curvesOn = isSectionEdited(st, 'curves') && st.sections.curves.enabled;
+  const curvesActive = isSectionEdited(st, 'curves') && st.sections.curves.enabled;
+  const levelsActive = isSectionEdited(st, 'levels') && st.sections.levels.enabled;
+  const lutOn = curvesActive || levelsActive;
   const lutTables = useMemo(() => {
     const master = curveLut(st.curves.rgb);
+    const bPt = (st.values.levelsBlack ?? 0) / 100;
+    const wPt = Math.max(bPt + 0.05, (st.values.levelsWhite ?? 100) / 100);
+    const gamma = Math.max(0.25, Math.min(3.5, 50 / Math.max(10, st.values.levelsGamma ?? 50)));
     const combine = (pts: Array<{ x: number; y: number }>) => {
       const c = curveLut(pts);
       const out: string[] = [];
-      for (let i = 0; i < 256; i++) out.push((master[c[i]] / 255).toFixed(4));
+      for (let i = 0; i < 256; i++) {
+        let v = i;
+        if (levelsActive) {
+          const n = Math.max(0, Math.min(1, (v / 255 - bPt) / (wPt - bPt)));
+          v = Math.round(Math.pow(n, gamma) * 255);
+        }
+        if (curvesActive) {
+          v = master[c[v]];
+        }
+        out.push((v / 255).toFixed(4));
+      }
       return out.join(' ');
     };
     return {
@@ -929,10 +1098,10 @@ export function PhotoEditor({ mediaId, onClose, onSaved }: PhotoEditorProps): Re
       g: combine(st.curves.green),
       b: combine(st.curves.blue),
     };
-  }, [st.curves]);
+  }, [st.curves, st.values.levelsBlack, st.values.levelsWhite, st.values.levelsGamma, curvesActive, levelsActive]);
 
   const frameTransform = buildFrameTransform(st, natW, natH, stageSize.w, stageSize.h);
-  const edited = anyEdited(st);
+  const edited = anyEdited(st) || Boolean(detail?.hasEdits);
   const mode = st.mode;
   const setMode = (m: EditorState['mode']) => setSt((s) => ({ ...s, mode: m }));
 
@@ -1120,7 +1289,17 @@ export function PhotoEditor({ mediaId, onClose, onSaved }: PhotoEditorProps): Re
             hasAuto={false}
           >
             <div className="ed-redeye-row">
-              <button type="button" className="ed-tool-chip" title="Red-eye tool">
+              <button
+                type="button"
+                className={`ed-tool-chip${pickingRedEye ? ' is-on' : ''}`}
+                title="Click eyes on photo to remove red-eye"
+                onClick={() => {
+                  setPickingWb(false);
+                  setPickingSwatch(false);
+                  setPickingRetouch(false);
+                  setPickingRedEye((v) => !v);
+                }}
+              >
                 <Icon name="eye" size={13} />
               </button>
               {sliderRow(SLIDERS.redEye[0], { variant: 'ticks' })}
@@ -1300,10 +1479,11 @@ export function PhotoEditor({ mediaId, onClose, onSaved }: PhotoEditorProps): Re
               <button
                 key={name}
                 type="button"
+                data-testid={`editor-filter-${name.toLowerCase().replace(/\s+/g, '-')}`}
                 className={`ed-filter-row${st.filter === name ? ' is-on' : ''}`}
                 onClick={() => setSt((s) => ({ ...s, filter: name }))}
               >
-                <img src={srcUrl} alt="" style={{ filter: presetCss(name, st.filterStrength / 100) || undefined }} />
+                <img src={srcUrl} alt="" style={{ filter: presetCss(name, 1) || undefined }} />
                 <span>{name}</span>
               </button>
             ))}
@@ -1487,6 +1667,22 @@ export function PhotoEditor({ mediaId, onClose, onSaved }: PhotoEditorProps): Re
               </span>
               Reset Transform
             </button>
+            <button
+              type="button"
+              className={`ed-tool-row${pickingRetouch ? ' is-on' : ''}`}
+              onClick={() => {
+                setPickingWb(false);
+                setPickingSwatch(false);
+                setPickingRedEye(false);
+                setPickingRetouch((v) => !v);
+              }}
+            >
+              <span className="ed-row-ic">
+                <Icon name="wand" size={14} />
+              </span>
+              Spot Retouch (Click Photo)
+              <span className="ed-tool-hint">{pickingRetouch ? 'Active' : `${st.retouchSpots?.length ?? 0}`}</span>
+            </button>
           </div>
         </>
       )}
@@ -1515,34 +1711,25 @@ export function PhotoEditor({ mediaId, onClose, onSaved }: PhotoEditorProps): Re
       </svg>
 
       <div className="ed-topbar">
-        <div className="ap-traffic" aria-hidden="true">
-          <span />
-          <span />
-          <span />
-        </div>
+        <WindowTrafficLights />
 
         <div className="ed-topbar-left">
           <button
             type="button"
             className={`ed-compare-btn${comparing ? ' is-on' : ''}`}
             aria-label="Compare with original"
+            title="Compare with Original"
             data-testid="editor-compare-btn"
-            onPointerDown={() => setComparing(true)}
-            onPointerUp={() => setComparing(false)}
-            onPointerLeave={() => setComparing(false)}
+            onClick={() => setComparing((v) => !v)}
           >
             <Icon name="compare" size={15} />
           </button>
           <button
             type="button"
             className="ed-revert-btn"
-            disabled={!edited}
+            disabled={!edited || busy}
             data-testid="editor-revert-btn"
-            onClick={() => {
-              const base = createEditorState();
-              base.mode = st.mode;
-              setSt(base);
-            }}
+            onClick={() => void handleRevertToOriginal()}
           >
             Revert to Original
           </button>
@@ -1660,12 +1847,10 @@ export function PhotoEditor({ mediaId, onClose, onSaved }: PhotoEditorProps): Re
             <button
               type="button"
               role="menuitem"
-              disabled={!edited}
+              disabled={!edited || busy}
               onClick={() => {
                 setMenuOpen(false);
-                const base = createEditorState();
-                base.mode = st.mode;
-                setSt(base);
+                void handleRevertToOriginal();
               }}
             >
               <Icon name="refresh" size={13} />
@@ -1699,8 +1884,46 @@ export function PhotoEditor({ mediaId, onClose, onSaved }: PhotoEditorProps): Re
               alt=""
               crossOrigin="anonymous"
               draggable={false}
+              style={{
+                filter: !comparing
+                  ? lutOn
+                    ? `${cssFilter ? `${cssFilter} ` : ''}url(#ed-lut-filter)`
+                    : cssFilter || undefined
+                  : undefined,
+                clipPath:
+                  !comparing && !inCropMode
+                    ? `inset(${(st.crop.rect.y * 100).toFixed(2)}% ${((1 - st.crop.rect.x - st.crop.rect.w) * 100).toFixed(2)}% ${((1 - st.crop.rect.y - st.crop.rect.h) * 100).toFixed(2)}% ${(st.crop.rect.x * 100).toFixed(2)}%)`
+                    : undefined,
+                cursor: pickingWb || pickingSwatch || pickingRedEye || pickingRetouch ? 'crosshair' : undefined,
+              }}
               onLoad={() => setImgLoaded(true)}
               onClick={(e) => {
+                if (pickingRedEye && imgRef.current) {
+                  e.stopPropagation();
+                  const r = imgRef.current.getBoundingClientRect();
+                  const nx = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
+                  const ny = Math.max(0, Math.min(1, (e.clientY - r.top) / Math.max(1, r.height)));
+                  const rad = Math.max(0.01, Math.min(0.06, ((st.values.redEyeSize ?? 40) / 40) * 0.024));
+                  setSt((s) => ({
+                    ...s,
+                    sections: { ...s.sections, redEye: { ...s.sections.redEye, enabled: true } },
+                    redEyeSpots: [...(s.redEyeSpots ?? []), { x: nx, y: ny, r: rad }],
+                  }));
+                  setToast({ msg: 'Red-eye spot fixed' });
+                  return;
+                }
+                if (pickingRetouch && imgRef.current) {
+                  e.stopPropagation();
+                  const r = imgRef.current.getBoundingClientRect();
+                  const nx = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
+                  const ny = Math.max(0, Math.min(1, (e.clientY - r.top) / Math.max(1, r.height)));
+                  setSt((s) => ({
+                    ...s,
+                    retouchSpots: [...(s.retouchSpots ?? []), { x: nx, y: ny, r: 0.024 }],
+                  }));
+                  setToast({ msg: 'Spot retouched' });
+                  return;
+                }
                 if (pickingWb) {
                   const c = sampleAt(e);
                   if (c) {
@@ -1742,6 +1965,18 @@ export function PhotoEditor({ mediaId, onClose, onSaved }: PhotoEditorProps): Re
                 }
               }}
             />
+
+            {!comparing && st.sections.vignette.enabled && st.values.vignetteAmount > 0 && (
+              <div
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  pointerEvents: 'none',
+                  background: `radial-gradient(ellipse at center, rgba(0,0,0,0) 42%, rgba(0,0,0,${Math.min(0.88, (st.values.vignetteAmount / 100) * 0.82).toFixed(3)}) 100%)`,
+                }}
+              />
+            )}
 
             {inCropMode && (
               <div

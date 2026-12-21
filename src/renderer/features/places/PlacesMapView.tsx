@@ -288,6 +288,7 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
   const [placeDirectory, setPlaceDirectory] = useState<PlaceDirectoryEntry[]>([]);
   const [selectedPlace, setSelectedPlace] = useState<PlaceDirectoryEntry | null>(null);
   const [selectedPlaceItems, setSelectedPlaceItems] = useState<PlacesTimelineItem[]>([]);
+  const [placeRenderCap, setPlaceRenderCap] = useState(120);
   const [loadingPlaceItems, setLoadingPlaceItems] = useState(false);
   const byPlaceOpenRef = useRef(byPlaceOpen);
   byPlaceOpenRef.current = byPlaceOpen;
@@ -339,6 +340,7 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
 
   const handleOpenPlaceEntry = async (entry: PlaceDirectoryEntry) => {
     setSelectedPlace(entry);
+    setPlaceRenderCap(120);
     setLoadingPlaceItems(true);
     if (viewModeRef.current !== 'grid' && Number.isFinite(entry.lat) && Number.isFinite(entry.lon)) {
       mapRef.current?.flyTo({ center: [entry.lon, entry.lat], zoom: 12.2, duration: 900 });
@@ -660,17 +662,30 @@ export function PlacesMapView({ onBack, focusTarget, onJumpToMap }: PlacesMapVie
           ) : selectedPlaceItems.length === 0 ? (
             <div className={isGrid ? 'empty-state' : 'abp-empty'}>No photos found for this place.</div>
           ) : (
-            selectedPlaceItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={isGrid ? 'places-grid-tile' : 'abp-photo-tile'}
-                onClick={() => setLightboxState({ items: selectedPlaceItems, activeId: item.id })}
-              >
-                <img src={item.thumbUrl} loading="lazy" alt="" />
-                {item.mediaType === 'video' && <span className="abp-video-badge">▶</span>}
-              </button>
-            ))
+            <>
+              {selectedPlaceItems.slice(0, placeRenderCap).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={isGrid ? 'places-grid-tile' : 'abp-photo-tile'}
+                  onClick={() => setLightboxState({ items: selectedPlaceItems, activeId: item.id })}
+                >
+                  <img src={item.thumbUrl} loading="lazy" alt="" />
+                  {item.mediaType === 'video' && <span className="abp-video-badge">▶</span>}
+                </button>
+              ))}
+              {selectedPlaceItems.length > placeRenderCap && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ gridColumn: '1 / -1', justifySelf: 'center', margin: '8px 0 4px' }}
+                  onClick={() => setPlaceRenderCap((c) => c + 120)}
+                >
+                  Show {Math.min(120, selectedPlaceItems.length - placeRenderCap)} more (
+                  {(selectedPlaceItems.length - placeRenderCap).toLocaleString()} remaining)
+                </button>
+              )}
+            </>
           )}
         </div>
       </>

@@ -7,9 +7,14 @@ import { Icon, type IconName } from '../../icons';
 const CARD_ICON: Record<string, IconName> = {
   favorites: 'heart',
   videos: 'video',
-  screenshots: 'stack',
-  documents: 'utilities',
-  recently_added: 'sparkles',
+  portrait: 'portrait',
+  raw: 'raw',
+  screenshots: 'squareGrid',
+  documents: 'doc',
+  captured_by_me: 'camera',
+  recently_added: 'download',
+  recently_viewed: 'eye',
+  recently_edited: 'edit',
   archive: 'archive',
   trash: 'trash',
 };
@@ -17,18 +22,34 @@ const CARD_ICON: Record<string, IconName> = {
 const COLLECTION_CARDS: Array<{ id: TimelineFilter; title: string; countKey: keyof SmartCollectionCounts; desc: string }> = [
   { id: 'favorites', title: 'Favorites', countKey: 'favorites', desc: 'Starred photos & videos' },
   { id: 'videos', title: 'Videos', countKey: 'videos', desc: 'All video clips & movies' },
+  { id: 'portrait', title: 'Portrait', countKey: 'portrait', desc: 'Portraits & people shots' },
+  { id: 'raw', title: 'RAW', countKey: 'raw', desc: 'DNG, CR2, NEF & camera RAW captures' },
   { id: 'screenshots', title: 'Screenshots', countKey: 'screenshots', desc: 'Screen captures & clipped images' },
   { id: 'documents', title: 'Documents & Receipts', countKey: 'documents', desc: 'Scans, receipts, notes & documents' },
-  { id: 'recently_added', title: 'Recently Added', countKey: 'recentlyAdded', desc: 'Newest indexed captures' },
+  { id: 'captured_by_me', title: 'Captured by Me', countKey: 'capturedByMe', desc: 'Photos with camera EXIF metadata' },
+  { id: 'recently_added', title: 'Recently Saved', countKey: 'recentlyAdded', desc: 'Newest indexed captures' },
+  { id: 'recently_viewed', title: 'Recently Viewed', countKey: 'recentlyViewed', desc: 'Photos you opened recently' },
+  { id: 'recently_edited', title: 'Recently Edited', countKey: 'recentlyEdited', desc: 'Non-destructive edits & crops' },
   { id: 'archive', title: 'Archive', countKey: 'archive', desc: 'Hidden from main photo timeline' },
-  { id: 'trash', title: 'Trash', countKey: 'trash', desc: 'Soft-deleted in local catalog (originals untouched)' },
+  { id: 'trash', title: 'Recently Deleted', countKey: 'trash', desc: 'Soft-deleted in local catalog (originals untouched)' },
 ];
 
-export function UtilitiesView(): React.ReactElement {
+export function UtilitiesView({
+  initialFilter = null,
+  initialShowDuplicates = false,
+}: {
+  initialFilter?: TimelineFilter | null;
+  initialShowDuplicates?: boolean;
+} = {}): React.ReactElement {
   const [counts, setCounts] = useState<SmartCollectionCounts | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [activeFilter, setActiveFilter] = useState<TimelineFilter | null>(null);
-  const [showDuplicates, setShowDuplicates] = useState(false);
+  const [activeFilter, setActiveFilter] = useState<TimelineFilter | null>(initialFilter);
+  const [showDuplicates, setShowDuplicates] = useState(initialShowDuplicates);
+
+  useEffect(() => {
+    setActiveFilter(initialFilter);
+    setShowDuplicates(initialShowDuplicates);
+  }, [initialFilter, initialShowDuplicates]);
 
   const loadCounts = useCallback(async () => {
     if (!window.gphotos) return;

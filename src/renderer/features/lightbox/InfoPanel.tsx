@@ -634,7 +634,7 @@ export function InfoPanel({ detail, onDetailUpdated, onOpenOnMap, onClose }: Inf
             className="info-mini-btn is-accent"
           >
             <Icon name="download" size={12} />
-            {storageBusy === 'save' ? 'Saving…' : 'Save to Mac'}
+            {storageBusy === 'save' ? 'Saving…' : window.gphotos?.platform === 'win32' ? 'Save to PC' : 'Save to Mac'}
           </button>
           {detail.presenceState === 'online' && (
             <button
@@ -644,14 +644,23 @@ export function InfoPanel({ detail, onDetailUpdated, onOpenOnMap, onClose }: Inf
                 if (!window.gphotos) return;
                 const res = await window.gphotos.revealInFinder(detail.mediaId);
                 if (!res.ok) {
-                  setStorageFeedback(res.message ?? 'Unable to reveal file in Finder.');
+                  setStorageFeedback(
+                    res.message ??
+                      (window.gphotos?.platform === 'win32'
+                        ? 'Unable to reveal file in File Explorer.'
+                        : 'Unable to reveal file in Finder.')
+                  );
                 }
               }}
               className="info-mini-btn"
-              title="Show original file in Finder"
+              title={
+                window.gphotos?.platform === 'win32'
+                  ? 'Show original file in File Explorer'
+                  : 'Show original file in Finder'
+              }
             >
               <Icon name="folder" size={12} />
-              Reveal in Finder
+              {window.gphotos?.platform === 'win32' ? 'Reveal in File Explorer' : 'Reveal in Finder'}
             </button>
           )}
         </div>

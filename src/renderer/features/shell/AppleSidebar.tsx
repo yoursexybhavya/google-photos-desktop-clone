@@ -1,6 +1,7 @@
 import React from 'react';
 import type { NavSection, TimelineFilter } from '../../../shared/platform-bridge';
 import { Icon, type IconName } from '../../icons';
+import { WindowTrafficLights } from '../../components/WindowTrafficLights';
 import fotoskIconUrl from '../../../../resources/icon.png';
 
 /**
@@ -26,9 +27,10 @@ import fotoskIconUrl from '../../../../resources/icon.png';
 export interface AppleSidebarProps {
   section: NavSection;
   photosFilter: TimelineFilter;
+  utilitiesDupMode?: boolean;
   collapsed: boolean;
   theme: 'dark' | 'light';
-  onSelect: (section: NavSection, opts?: { filter?: TimelineFilter; query?: string }) => void;
+  onSelect: (section: NavSection, opts?: { filter?: TimelineFilter; query?: string; duplicates?: boolean }) => void;
   onToggleCollapsed: () => void;
   onToggleTheme: () => void;
   onDiagnostics: () => void;
@@ -96,6 +98,7 @@ function SectionHead({
 export function AppleSidebar({
   section,
   photosFilter,
+  utilitiesDupMode = false,
   collapsed,
   theme,
   onSelect,
@@ -112,11 +115,7 @@ export function AppleSidebar({
       data-collapsed={collapsed ? 'true' : 'false'}
     >
       <div className="ap-side-chrome" aria-hidden={false}>
-        <div className="ap-traffic" aria-hidden="true">
-          <span />
-          <span />
-          <span />
-        </div>
+        <WindowTrafficLights />
         <button
           type="button"
           className="ap-side-toggle"
@@ -145,6 +144,13 @@ export function AppleSidebar({
         />
 
         <SectionHead label="Pinned" />
+        <NavRow
+          testId="nav-people"
+          icon="people"
+          label="People & Pets"
+          active={section === 'people'}
+          onClick={() => onSelect('people')}
+        />
 
         <SectionHead
           label="Albums"
@@ -172,11 +178,11 @@ export function AppleSidebar({
           onClick={() => goPhotos('videos')}
         />
         <NavRow
-          testId="nav-people"
+          testId="nav-media-portrait"
           icon="portrait"
           label="Portrait"
-          active={section === 'people'}
-          onClick={() => onSelect('people')}
+          active={section === 'photos' && photosFilter === 'portrait'}
+          onClick={() => goPhotos('portrait')}
         />
         <NavRow
           testId="nav-media-screenshots"
@@ -196,8 +202,8 @@ export function AppleSidebar({
         <SectionHead
           label="Utilities"
           testId="nav-utilities"
-          active={section === 'utilities'}
-          onClick={() => onSelect('utilities')}
+          active={section === 'utilities' && !utilitiesDupMode}
+          onClick={() => onSelect('utilities', { duplicates: false })}
         />
         <NavRow
           testId="nav-utility-trash"
@@ -211,15 +217,15 @@ export function AppleSidebar({
           testId="nav-utility-duplicates"
           icon="copy"
           label="Duplicates"
-          active={section === 'utilities'}
-          onClick={() => onSelect('utilities')}
+          active={section === 'utilities' && utilitiesDupMode}
+          onClick={() => onSelect('utilities', { duplicates: true })}
         />
         <NavRow
           testId="nav-utility-captured"
           icon="cameraViewfinder"
           label="Captured by Me"
-          active={section === 'photos' && photosFilter === 'photos'}
-          onClick={() => goPhotos('photos')}
+          active={section === 'photos' && photosFilter === 'captured_by_me'}
+          onClick={() => goPhotos('captured_by_me')}
         />
         <NavRow
           testId="nav-utility-handwriting"
@@ -246,15 +252,15 @@ export function AppleSidebar({
           testId="nav-utility-viewed"
           icon="eye"
           label="Recently Viewed"
-          active={false}
-          onClick={() => goPhotos('library')}
+          active={section === 'photos' && photosFilter === 'recently_viewed'}
+          onClick={() => goPhotos('recently_viewed')}
         />
         <NavRow
           testId="nav-utility-edited"
           icon="sliders"
           label="Recently Edited"
-          active={false}
-          onClick={() => goPhotos('library')}
+          active={section === 'photos' && photosFilter === 'recently_edited'}
+          onClick={() => goPhotos('recently_edited')}
         />
         <NavRow
           testId="nav-utility-documents"

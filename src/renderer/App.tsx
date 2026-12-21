@@ -1,6 +1,12 @@
-import React, { Suspense, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { AppStatusSnapshot, DesktopApi, NavSection, UpdateStatus } from '../shared/platform-bridge';
+import type {
+  AppStatusSnapshot,
+  DesktopApi,
+  NavSection,
+  TimelineFilter,
+  UpdateStatus,
+} from '../shared/platform-bridge';
 import './styles.css';
 import { AlbumsView } from './features/albums/AlbumsView';
 import { UtilitiesView } from './features/albums/UtilitiesView';
@@ -11,9 +17,11 @@ import { ExploreView } from './features/explore/ExploreView';
 import { BugReportsView } from './features/bugs/BugReportsView';
 import { SupportView } from './features/support/SupportView';
 import { TimelineView } from './features/timeline/TimelineView';
+import { AppleSidebar } from './features/shell/AppleSidebar';
 import { DiagnosticsModal } from './components/DiagnosticsModal';
 import type { MapJumpTarget } from './features/places/PlacesMapView';
 import { Icon, type IconName } from './icons';
+import { WindowTrafficLights } from './components/WindowTrafficLights';
 import fotoskIconUrl from '../../resources/icon.png';
 
 const PlacesMapView = React.lazy(() =>
@@ -124,10 +132,58 @@ export function App(): React.ReactElement {
   const [mapJumpTarget, setMapJumpTarget] = useState<MapJumpTarget | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
+  // Apple Photos shell state ------------------------------------------------
+  /** Library media filter driven by the sidebar's Media Types / Utilities rows. */
+  const [photosFilter, setPhotosFilter] = useState<TimelineFilter>('library');
+  const [utilitiesDupMode, setUtilitiesDupMode] = useState(false);
+  /** Floating sidebar capsule collapse (◫ toggle). */
+  const [sideCollapsed, setSideCollapsed] = useState(false);
+  /** DOM slots inside .app-header that TimelineView portals its glass chrome into. */
+  const [headerSlots, setHeaderSlots] = useState<{ meta: HTMLElement | null; tools: HTMLElement | null }>({
+    meta: null,
+    tools: null,
+  });
+
   const jumpToMap = (target: { lat: number; lon: number; zoom?: number; mediaId?: string }) => {
     setMapJumpTarget({ ...target, nonce: Date.now() });
     setSection('places');
   };
+
+  // Stable header-slot ref callbacks (inline arrows would detach/reattach on
+  // every render and thrash setHeaderSlots between null and the element).
+  const setMetaSlot = useCallback((el: HTMLElement | null) => {
+    setHeaderSlots((s) => (s.meta === el ? s : { ...s, meta: el }));
+  }, []);
+  const setToolsSlot = useCallback((el: HTMLElement | null) => {
+    setHeaderSlots((s) => (s.tools === el ? s : { ...s, tools: el }));
+  }, []);
+
+  const handleSidebarSelect = useCallback(
+    (target: NavSection, opts?: { filter?: TimelineFilter; query?: string; duplicates?: boolean }) => {
+      if (target === 'photos') {
+        setUtilitiesDupMode(false);
+        setPhotosFilter(opts?.filter ?? 'library');
+        setSection('photos');
+        return;
+      }
+      if (target === 'utilities') {
+        setUtilitiesDupMode(Boolean(opts?.duplicates));
+        setPhotosFilter('library');
+        setSection('utilities');
+        return;
+      }
+      if (target === 'search') {
+        setUtilitiesDupMode(false);
+        setSearchQuery(opts?.query ?? '');
+        setSection('search');
+        return;
+      }
+      setUtilitiesDupMode(false);
+      setPhotosFilter('library');
+      setSection(target);
+    },
+    []
+  );
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -166,6 +222,8 @@ export function App(): React.ReactElement {
   // "/" or Cmd/Ctrl+K focuses search (respecting input focus & open modals), Esc blurs search / closes diagnostics
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // The Dark Studio editor owns the keyboard while it is open.
+      if (document.querySelector('.ed-root')) return;
       const t = e.target as HTMLElement | null;
       const typing = Boolean(
         t &&
@@ -188,7 +246,7 @@ export function App(): React.ReactElement {
       if (typing) return;
       const hasOverlay = Boolean(
         document.querySelector(
-          '[data-testid="lightbox-modal"], .loc-modal-backdrop, .modal-backdrop, [role="dialog"][aria-modal="true"]'
+          '[data-testid="lightbox-modal"], .loc-modal-backdrop, .modal-backdrop, [role="dialog"][aria-modal="true"], .ed-root'
         )
       );
       if (hasOverlay) return;
@@ -203,65 +261,87 @@ export function App(): React.ReactElement {
     return () => window.removeEventListener('keydown', onKey);
   }, [showDiagnostics]);
 
+  const FILTER_LABELS: Record<TimelineFilter, string> = {
+    library: 'Library',
+    favorites: 'Favorites',
+    photos: 'Photos',
+    archive: 'Archive',
+    trash: 'Recently Deleted',
+    videos: 'Videos',
+    portrait: 'Portrait',
+    raw: 'RAW',
+    screenshots: 'Screenshots',
+    documents: 'Documents',
+    captured_by_me: 'Captured by Me',
+    recently_added: 'Recently Saved',
+    recently_viewed: 'Recently Viewed',
+    recently_edited: 'Recently Edited',
+  };
   const current = NAV_ITEMS.find((n) => n.id === section);
-  const pageTitle = current?.label ?? (section === 'search' ? 'Search' : 'FOTOSK');
+  const pageTitle =
+    section === 'utilities' && utilitiesDupMode
+      ? 'Duplicates'
+      : current?.label ?? (section === 'search' ? 'Search' : 'FOTOSK');
   const pageHint =
     current?.hint ??
     (section === 'search' ? 'Hybrid OCR + Places + People + MobileCLIP-S2 semantic search' : '');
-
-  const onlineVolumes = status ? status.onlineVolumesCount : 0;
-  const totalVolumes = status ? status.volumesCount : 0;
+  /** Apple Photos shows the big "Library" title + date range over Library, and the active collection title when filtered. */
+  const headerTitle = section === 'photos' ? (FILTER_LABELS[photosFilter] ?? 'Library') : pageTitle;
 
   return (
-    <div className={`app${section === 'places' ? ' is-places-fullbleed' : ''}`}>
-      <nav className="app-sidebar" aria-label="Primary navigation">
-        <div className="sidebar-drag-spacer" aria-hidden />
-        <div className="app-brand">
-          <img
-            src={fotoskIconUrl}
-            alt="FOTOSK"
-            data-testid="app-brand-icon"
-            className="brand-icon-img"
-          />
-          <span>
-            <b>FOTOSK</b>
-            <small>Local Library</small>
-          </span>
-        </div>
+    <div
+      className={`app${section === 'places' ? ' is-places-fullbleed' : ''}${sideCollapsed ? ' side-collapsed' : ''}`}
+    >
+      <AppleSidebar
+        section={section}
+        photosFilter={photosFilter}
+        utilitiesDupMode={utilitiesDupMode}
+        collapsed={sideCollapsed}
+        theme={theme}
+        onSelect={handleSidebarSelect}
+        onToggleCollapsed={() => setSideCollapsed((c) => !c)}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        onDiagnostics={() => setShowDiagnostics(true)}
+      />
 
-        <div className="sidebar-section">Library</div>
-        {NAV_ITEMS.map((item) => {
-          const active = item.id === section;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              data-testid={`nav-${item.id}`}
-              className={`nav-item${active ? ' is-active' : ''}`}
-              onClick={() => setSection(item.id)}
-              title={item.hint}
-            >
-              <span className="nav-ic">
-                <Icon name={item.icon} size={18} />
-              </span>
-              {item.label}
-            </button>
-          );
-        })}
-
-        <div className="sidebar-foot">
-          <div className="drive-summary">
-            <span className={`ds-dot ${onlineVolumes > 0 ? 'online' : 'offline'}${totalVolumes === 0 ? ' offline' : ''}`} />
-            <span className="ds-text tnum">
-              <b>{onlineVolumes} online</b>
-              {totalVolumes > 0 ? ` · ${totalVolumes} total drives` : ' · no drives'}
-            </span>
-          </div>
-        </div>
-      </nav>
+      {sideCollapsed && (
+        <>
+          <WindowTrafficLights className="ap-traffic-float" />
+          <button
+            type="button"
+            className="ap-side-restore"
+            aria-label="Show sidebar"
+            onClick={() => setSideCollapsed(false)}
+          >
+            <Icon name="sidebarToggle" size={16} />
+          </button>
+        </>
+      )}
 
       <div className="app-main-col">
         <header className="app-header">
+          {section === 'photos' && (
+            <div className="ap-title-block">
+              <div className="ap-title">{headerTitle}</div>
+              <div className="ap-meta-slot" ref={setMetaSlot} />
+            </div>
+          )}
+
+          <div className="ap-tools-slot" ref={setToolsSlot} />
+
+          <div className="header-actions">
+            {updateStatus?.state === 'ready_to_install' && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => void window.gphotos?.installUpdate()}
+                title={`Install FOTOSK v${updateStatus.latestVersion} and relaunch`}
+              >
+                Update to v{updateStatus.latestVersion}
+              </button>
+            )}
+          </div>
+
           <div className="search-wrap">
             <form
               className="search-pill"
@@ -280,7 +360,7 @@ export function App(): React.ReactElement {
                 onFocus={() => setSearchFocused(true)}
                 onBlur={() => window.setTimeout(() => setSearchFocused(false), 120)}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search photos, places, people, OCR, person:, place:, type:, year:…"
+                placeholder="Search"
               />
               <span className="kbd" title="Press / or Cmd+K to search">/</span>
 
@@ -307,44 +387,17 @@ export function App(): React.ReactElement {
               </div>
             </form>
           </div>
-
-          <div className="header-actions">
-            {updateStatus?.state === 'ready_to_install' && (
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                onClick={() => void window.gphotos?.installUpdate()}
-                title={`Install FOTOSK v${updateStatus.latestVersion} and relaunch`}
-              >
-                Update to v{updateStatus.latestVersion}
-              </button>
-            )}
-            <button
-              type="button"
-              data-testid="theme-toggle-btn"
-              className="icon-btn"
-              title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-              aria-label="Toggle theme"
-            >
-              <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={16} />
-            </button>
-            <button
-              type="button"
-              data-testid="diagnostics-btn"
-              className="btn btn-sm"
-              onClick={() => setShowDiagnostics(true)}
-            >
-              <Icon name="pulse" size={14} />
-              Diagnostics
-            </button>
-          </div>
         </header>
 
         <main className="app-main">
           <ErrorBoundary resetKey={section} title="This view could not render">
             {section === 'photos' ? (
-              <TimelineView filter="library" onGoToDrives={() => setSection('drives')} />
+              <TimelineView
+                filter={photosFilter}
+                onGoToDrives={() => setSection('drives')}
+                metaSlot={headerSlots.meta}
+                toolsSlot={headerSlots.tools}
+              />
             ) : section === 'places' ? (
               <ErrorBoundary resetKey={`${section}-places`} title="Map view failed to load">
                 <Suspense fallback={<div className="muted" style={{ padding: 24, fontSize: 13 }}>Loading HD Satellite Globe…</div>}>
@@ -385,7 +438,7 @@ export function App(): React.ReactElement {
               ) : section === 'albums' ? (
                 <AlbumsView />
               ) : section === 'utilities' ? (
-                <UtilitiesView />
+                <UtilitiesView initialShowDuplicates={utilitiesDupMode} />
               ) : section === 'drives' ? (
                 <DrivesView />
               ) : section === 'bugs' ? (

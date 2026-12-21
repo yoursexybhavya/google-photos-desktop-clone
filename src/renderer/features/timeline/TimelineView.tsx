@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type {
   MediaDetail,
   TimelineBrowseLevel,
@@ -24,15 +25,24 @@ import { Icon } from '../../icons';
 interface TimelineViewProps {
   filter?: TimelineFilter;
   onGoToDrives?: () => void;
+  /** Header DOM slots the floating glass chrome portals into (owned by App). */
+  metaSlot?: HTMLElement | null;
+  toolsSlot?: HTMLElement | null;
+  /** App-level header title block content (Library + date range + counts). */
+  onChromeReady?: (chrome: {
+    totalItems: number;
+    dateRange: string;
+  }) => void;
 }
 
 const ZOOM_HEIGHTS = [140, 200, 270];
 const OVERSCAN_PX = 900;
+/** Horizontal gutter between justified grid photos (Apple Photos: 16px). */
+const GRID_GAP = 16;
 
 const LEVEL_OPTIONS: Array<{ value: TimelineBrowseLevel; label: string }> = [
   { value: 'years', label: 'Years' },
   { value: 'months', label: 'Months' },
-  { value: 'days', label: 'Days' },
   { value: 'all', label: 'All Photos' },
 ];
 
@@ -41,8 +51,15 @@ const FILTER_OPTIONS: Array<{ value: TimelineFilter; label: string }> = [
   { value: 'favorites', label: 'Favorites' },
   { value: 'photos', label: 'Photos' },
   { value: 'videos', label: 'Videos' },
+  { value: 'portrait', label: 'Portrait' },
   { value: 'screenshots', label: 'Screenshots' },
   { value: 'documents', label: 'Documents' },
+  { value: 'raw', label: 'RAW' },
+  { value: 'captured_by_me', label: 'Captured by Me' },
+  { value: 'recently_added', label: 'Recently Saved' },
+  { value: 'recently_viewed', label: 'Recently Viewed' },
+  { value: 'recently_edited', label: 'Recently Edited' },
+  { value: 'trash', label: 'Recently Deleted' },
 ];
 
 function formatDuration(ms: number | null): string {
@@ -53,7 +70,13 @@ function formatDuration(ms: number | null): string {
   return `${m}:${s}`;
 }
 
-export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewProps): React.ReactElement {
+export function TimelineView({
+  filter = 'library',
+  onGoToDrives,
+  metaSlot = null,
+  toolsSlot = null,
+  onChromeReady,
+}: TimelineViewProps): React.ReactElement {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [viewportWidth, setViewportWidth] = useState(960);
   const [viewportHeight, setViewportHeight] = useState(720);
@@ -83,6 +106,52 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
 
   const [showHudInspector, setShowHudInspector] = useState(false);
   const [inspectorDetail, setInspectorDetail] = useState<MediaDetail | null>(null);
+
+  /** Visible subtitle range for the floating header, e.g. "Jan 28, 2008 – Sep 1, 2026". */
+  const [dateRange, setDateRange] = useState('');
+  const totalItems = useMemo(() => buckets.reduce((s, b) => s + b.count, 0), [buckets]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const fmt = (ts: number) =>
+      new Date(ts).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    if (!window.gphotos || totalItems <= 0) {
+      setDateRange('');
+      return;
+    }
+    void (async () => {
+      try {
+        const [first, last] = await Promise.all([
+          window.gphotos!.getTimelineRange(0, 1, activeFilter),
+          window.gphotos!.getTimelineRange(totalItems - 1, 1, activeFilter),
+        ]);
+        if (cancelled) return;
+        const a = first[0]?.ts;
+        const b = last[0]?.ts;
+        if (a != null && b != null) {
+          const sa = fmt(a);
+          const sb = fmt(b);
+          setDateRange(sa === sb ? sa : `${sb} – ${sa}`);
+        } else if (a != null) {
+          setDateRange(fmt(a));
+        } else if (b != null) {
+          setDateRange(fmt(b));
+        } else {
+          setDateRange('');
+        }
+      } catch {
+        if (!cancelled) setDateRange('');
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [totalItems, activeFilter]);
+
+  // Report header chrome state (counts + range) up to the App shell.
+  useEffect(() => {
+    onChromeReady?.({ totalItems, dateRange });
+  }, [onChromeReady, totalItems, dateRange]);
 
   useEffect(() => {
     setActiveFilter(filter);
@@ -170,6 +239,8 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
   }, [level, activeFilter, reloadSummaries]);
 
   const isGridLevel = level === 'days' || level === 'all';
+  /** Apple Photos "All Photos": continuous rows, no day date headings. */
+  const headerless = level === 'all';
   const hasBuckets = buckets.length > 0;
 
   useLayoutEffect(() => {
@@ -177,7 +248,9 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
     const el = scrollRef.current;
     if (!el) return;
     const measure = () => {
-      setViewportWidth(Math.max(240, el.clientWidth - 32));
+      const cs = getComputedStyle(el);
+      const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+      setViewportWidth(Math.max(240, el.clientWidth - padX));
       setViewportHeight(Math.max(300, el.clientHeight));
     };
     measure();
@@ -193,17 +266,25 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
       let groups: DayGroup[] | null = null;
       let height: number;
       if (items) {
-        const packed = packDayGroups(items, viewportWidth, effectiveRowHeight, 4, gridMode);
+        const packed = packDayGroups(items, viewportWidth, effectiveRowHeight, GRID_GAP, gridMode, headerless);
         groups = packed.groups;
         height = Math.max(48, packed.totalHeight);
       } else {
-        height = estimateBucketHeight(bucket.count, viewportWidth, effectiveRowHeight, 1.25, 4, gridMode);
+        height = estimateBucketHeight(
+          bucket.count,
+          viewportWidth,
+          effectiveRowHeight,
+          1.25,
+          GRID_GAP,
+          gridMode,
+          headerless
+        );
       }
       const layout = { bucket, top: cursorTop, height, groups, items };
       cursorTop += height;
       return layout;
     });
-  }, [buckets, loadedBuckets, viewportWidth, effectiveRowHeight, gridMode]);
+  }, [buckets, loadedBuckets, viewportWidth, effectiveRowHeight, gridMode, headerless]);
 
   useEffect(() => {
     if (!isGridLevel || pendingJumpBucketKeyRef.current) return;
@@ -260,7 +341,7 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
             allItems.push(...chunk);
           }
           if (reloadSeqRef.current !== seq) return;
-          const packed = packDayGroups(allItems, viewportWidth, effectiveRowHeight, 4, gridMode);
+          const packed = packDayGroups(allItems, viewportWidth, effectiveRowHeight, GRID_GAP, gridMode, headerless);
           const measuredHeight = Math.max(48, packed.totalHeight);
 
           setLoadedBuckets((prev) => ({ ...prev, [key]: allItems }));
@@ -291,6 +372,7 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
     }
   }, [
     isGridLevel,
+    headerless,
     bucketLayouts,
     scrollTop,
     viewportHeight,
@@ -624,23 +706,35 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
     return summaries;
   }, [level, summaries, selectedYearKey]);
 
-  const totalItems = buckets.reduce((s, b) => s + b.count, 0);
   const showToolbar = filter === 'library' || buckets.length > 0;
 
-  const toolbarEl = showToolbar ? (
-    <div className="timeline-toolbar">
-      {selectedIds.size === 0 ? (
-        <div className="timeline-meta">
-          <b className="tnum">{totalItems.toLocaleString()}</b> items ·{' '}
-          <b className="tnum">{buckets.length}</b> months
-        </div>
-      ) : (
-        <div className="timeline-meta">
-          <b className="tnum">{selectedIds.size}</b> selected
-        </div>
-      )}
+  // ---------------------------------------------------------------------------
+  // Floating glass header chrome (ported into App's .app-header slots)
+  //   left : item count (sr-only) + captured date range
+  //   right: [Years|Months|All Photos] [AR ≡ •••] [− zoom +]
+  // ---------------------------------------------------------------------------
+  const metaContent = showToolbar ? (
+    selectedIds.size === 0 ? (
+      <div className="timeline-meta" data-testid="timeline-meta">
+        <span className="sr-only">{totalItems} items</span>
+        <span className="ap-date-range">{dateRange || `${totalItems.toLocaleString()} items`}</span>
+      </div>
+    ) : (
+      <div className="timeline-meta" data-testid="timeline-meta">
+        <span className="sr-only">{selectedIds.size} items</span>
+        <b className="tnum">{selectedIds.size}</b> selected
+      </div>
+    )
+  ) : null;
 
-      <div className="timeline-segmented" data-testid="timeline-level-switcher" role="tablist" aria-label="Timeline view level">
+  const toolsContent = showToolbar ? (
+    <>
+      <div
+        className="timeline-segmented ap-pill"
+        data-testid="timeline-level-switcher"
+        role="tablist"
+        aria-label="Timeline view level"
+      >
         {LEVEL_OPTIONS.map((opt) => (
           <button
             key={opt.value}
@@ -659,68 +753,81 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
         ))}
       </div>
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        {filter === 'library' && (
-          <select
-            data-testid="timeline-filter-select"
-            className="timeline-filter-select"
-            aria-label="Filter library items"
-            value={activeFilter}
-            onChange={(e) => {
-              setSelectedYearKey(null);
-              setActiveFilter(e.target.value as TimelineFilter);
-            }}
-          >
-            {FILTER_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-        )}
-
+      <div className="ap-pill ap-actions-pill">
         <button
           type="button"
           data-testid="timeline-grid-toggle"
-          className={`timeline-grid-toggle${gridMode === 'square' ? ' is-square' : ''}`}
+          className={`ap-icon-btn timeline-grid-toggle${gridMode === 'square' ? ' is-square' : ''}`}
           title={gridMode === 'ar' ? 'Switch to 1:1 Square Grid' : 'Switch to Aspect Ratio Grid'}
           onClick={() => setGridMode((g) => (g === 'ar' ? 'square' : 'ar'))}
         >
-          <Icon name={gridMode === 'square' ? 'squareGrid' : 'aspectGrid'} size={14} />
           <span>{gridMode === 'square' ? '1:1' : 'AR'}</span>
         </button>
 
-        <div className="zoom-controls" role="group" aria-label="Zoom">
-          <button
-            type="button"
-            data-testid="timeline-zoom-out"
-            title="Zoom out (-)"
-            onClick={() => setZoomIdx((z) => Math.max(0, z - 1))}
-          >
-            −
-          </button>
-          <button
-            type="button"
-            data-testid="timeline-zoom-label"
-            title="Cycle zoom (Z)"
-            onClick={() => setZoomIdx((z) => (z + 1) % ZOOM_HEIGHTS.length)}
-            className="zoom-label"
-          >
-            <Icon name="layers" size={14} />
-            {targetRowHeight}px
-          </button>
-          <button
-            type="button"
-            data-testid="timeline-zoom-in"
-            title="Zoom in (+)"
-            onClick={() => setZoomIdx((z) => Math.min(ZOOM_HEIGHTS.length - 1, z + 1))}
-          >
-            +
-          </button>
-        </div>
+        <select
+          data-testid="timeline-filter-select"
+          className="timeline-filter-select ap-filter-select"
+          aria-label="Filter library items"
+          value={activeFilter}
+          onChange={(e) => {
+            setSelectedYearKey(null);
+            setActiveFilter(e.target.value as TimelineFilter);
+          }}
+        >
+          {FILTER_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+
+        <span className="ap-sep" aria-hidden="true" />
+        <button type="button" className="ap-icon-btn" title="More options" aria-label="More options">
+          <Icon name="ellipsis" size={18} />
+        </button>
       </div>
-    </div>
+
+      <div className="ap-pill ap-zoom-pill" role="group" aria-label="Zoom">
+        <button
+          type="button"
+          data-testid="timeline-zoom-out"
+          className="ap-zoom-btn"
+          title="Zoom out (-)"
+          onClick={() => setZoomIdx((z) => Math.max(0, z - 1))}
+        >
+          −
+        </button>
+        <span data-testid="timeline-zoom-label" className="zoom-label" title="Zoom size">
+          <span className="sr-only">{targetRowHeight}px</span>
+          <input
+            type="range"
+            min={0}
+            max={ZOOM_HEIGHTS.length - 1}
+            step={1}
+            value={zoomIdx}
+            aria-label="Zoom size"
+            onChange={(e) => setZoomIdx(Math.min(ZOOM_HEIGHTS.length - 1, Math.max(0, Number(e.target.value))))}
+          />
+        </span>
+        <button
+          type="button"
+          data-testid="timeline-zoom-in"
+          className="ap-zoom-btn"
+          title="Zoom in (+)"
+          onClick={() => setZoomIdx((z) => Math.min(ZOOM_HEIGHTS.length - 1, z + 1))}
+        >
+          +
+        </button>
+      </div>
+    </>
   ) : null;
+
+  const chromePortals = (
+    <>
+      {metaSlot && metaContent ? createPortal(metaContent, metaSlot) : null}
+      {toolsSlot && toolsContent ? createPortal(<div className="ap-tools-cluster">{toolsContent}</div>, toolsSlot) : null}
+    </>
+  );
 
   if (loading && buckets.length === 0) {
     return (
@@ -736,7 +843,7 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
   if (error && buckets.length === 0) {
     return (
       <div className="timeline-root">
-        {toolbarEl}
+        {chromePortals}
         <div className="empty-state" role="alert">
           <div className="es-title">Unable to load timeline</div>
           <div className="note error" style={{ marginBottom: 12 }}>{error}</div>
@@ -751,7 +858,7 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
   if (buckets.length === 0) {
     return (
       <div className="timeline-root">
-        {toolbarEl}
+        {chromePortals}
         {filter === 'library' && activeFilter !== 'library' ? (
           <div className="empty-state timeline-empty-filtered">
             <div className="es-title">No items match this filter</div>
@@ -790,7 +897,7 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
 
   return (
     <div className="timeline-root">
-      {toolbarEl}
+      {chromePortals}
 
       {error && (
         <div className="note error" role="alert" style={{ marginBottom: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
@@ -846,7 +953,7 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
                       } else {
                         pendingJumpBucketKeyRef.current = summary.firstMonthKey;
                         setSelectedYearKey(null);
-                        setLevel('days');
+                        setLevel('all');
                       }
                     }}
                   >
@@ -894,13 +1001,15 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
                         const dayCount = day.rows.reduce((n, r) => n + r.boxes.length, 0);
                         return (
                           <div key={day.dayKey} style={{ position: 'absolute', top: dayTop, left: 0, right: 0 }}>
-                            <div className={`day-header${level === 'days' ? ' is-featured' : ''}`}>
-                              <span>{day.label}</span>
-                              <span className="dh-count tnum">{dayCount} items</span>
-                            </div>
+                            {!headerless && (
+                              <div className={`day-header${level === 'days' ? ' is-featured' : ''}`}>
+                                <span>{day.label}</span>
+                                <span className="dh-count tnum">{dayCount} items</span>
+                              </div>
+                            )}
                             <div style={{ position: 'relative' }}>
                               {day.rows.map((row, rIdx) => {
-                                const rowAbsTop = absTop + 38 + row.y;
+                                const rowAbsTop = absTop + (headerless ? 0 : 38) + row.y;
                                 if (rowAbsTop + row.height < minY || rowAbsTop > maxY) return null;
                                 return (
                                   <React.Fragment key={rIdx}>
@@ -929,7 +1038,7 @@ export function TimelineView({ filter = 'library', onGoToDrives }: TimelineViewP
                                         >
                                           <img
                                             src={box.item.thumbUrl}
-                                            loading="lazy"
+                                            decoding="async"
                                             alt=""
                                           />
 

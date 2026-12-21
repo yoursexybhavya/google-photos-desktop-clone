@@ -86,7 +86,9 @@ export function packJustifiedRows(
     const boxes: PackedBox[] = rowItems.map(({ item, ar }, idx) => {
       const rawW = ar * rowHeight;
       let width: number;
-      if (!isLastRow && idx === rowItems.length - 1) {
+      if (gridMode === 'square') {
+        width = rowHeight;
+      } else if (!isLastRow && idx === rowItems.length - 1) {
         width = Math.max(1, Math.floor(viewportWidth - cursorX));
       } else {
         width = Math.max(1, Math.round(rawW));

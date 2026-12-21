@@ -104,6 +104,8 @@ export interface EditorState {
   curves: CurvesState;
   crop: CropState;
   zoom: number;
+  redEyeSpots?: Array<{ x: number; y: number; r: number }>;
+  retouchSpots?: Array<{ x: number; y: number; r: number }>;
 }
 
 export const SLIDERS: Record<string, SliderDef[]> = {
@@ -157,7 +159,7 @@ export const SECTION_VALUE_KEYS: Record<string, BipolarKey[]> = {
   noise: ['noiseAmount'],
   sharpen: ['sharpenIntensity', 'sharpenEdges', 'sharpenFalloff'],
   blackAndWhite: ['bwGrain'],
-  redEye: ['redEyeSize'],
+  redEye: [],
   curves: [],
   levels: [], // defaults (0/50/100) are handled in isSectionEdited
   definition: ['definitionAmount'],
@@ -284,7 +286,7 @@ export function createEditorState(): EditorState {
     wbMode: 'neutral-gray',
     selSwatch: 0,
     filter: 'Original',
-    filterStrength: 1,
+    filterStrength: 100,
     curves: {
       rgb: [{ x: 0, y: 0 }, { x: 1, y: 1 }],
       red: [{ x: 0, y: 0 }, { x: 1, y: 1 }],
@@ -304,7 +306,38 @@ export function createEditorState(): EditorState {
       active: false,
     },
     zoom: 1,
+    redEyeSpots: [],
+    retouchSpots: [],
   };
+}
+
+/** Parses saved non-destructive JSON back into EditorState when compatible, otherwise returns clean defaults. */
+export function parseSavedEditorState(raw?: string | null): EditorState {
+  const base = createEditorState();
+  if (!raw) return base;
+  try {
+    const parsed = JSON.parse(raw) as Partial<EditorState>;
+    if (!parsed || typeof parsed !== 'object' || !('values' in parsed) || !('sections' in parsed)) {
+      return base;
+    }
+    return {
+      ...base,
+      ...parsed,
+      sections: { ...base.sections, ...(parsed.sections ?? {}) },
+      values: { ...base.values, ...(parsed.values ?? {}) },
+      thumbs: { ...base.thumbs, ...(parsed.thumbs ?? {}) },
+      curves: { ...base.curves, ...(parsed.curves ?? {}) },
+      crop: {
+        ...base.crop,
+        ...(parsed.crop ?? {}),
+        rect: { ...base.crop.rect, ...(parsed.crop?.rect ?? {}) },
+      },
+      redEyeSpots: Array.isArray(parsed.redEyeSpots) ? parsed.redEyeSpots : [],
+      retouchSpots: Array.isArray(parsed.retouchSpots) ? parsed.retouchSpots : [],
+    };
+  } catch {
+    return base;
+  }
 }
 
 /* --------------------------- slider math ---------------------------------- */
@@ -392,6 +425,8 @@ export function isSectionEdited(state: EditorState, sectionId: SectionId): boole
       return state.sections.definition.auto;
     case 'vignette':
       return state.sections.vignette.auto;
+    case 'redEye':
+      return (state.redEyeSpots?.length ?? 0) > 0;
     default:
       return false;
   }
@@ -410,10 +445,19 @@ export function isSectionActive(state: EditorState, sectionId: SectionId): boole
 }
 
 export function anyEdited(state: EditorState): boolean {
-  if (state.filter !== 'Original' || state.filterStrength !== 1) return true;
-  if (state.crop.straighten !== 0 || state.crop.vertical !== 0 || state.crop.horizontal !== 0) return true;
+  if (state.filter !== 'Original') return true;
+  if (state.crop.rotation !== 0 || state.crop.straighten !== 0 || state.crop.vertical !== 0 || state.crop.horizontal !== 0) return true;
   if (state.crop.flipH || state.crop.flipV) return true;
   if (state.crop.aspect !== 'Freeform') return true;
+  if (
+    Math.abs(state.crop.rect.x) > 0.002 ||
+    Math.abs(state.crop.rect.y) > 0.002 ||
+    Math.abs(state.crop.rect.w - 1) > 0.002 ||
+    Math.abs(state.crop.rect.h - 1) > 0.002
+  ) {
+    return true;
+  }
+  if ((state.redEyeSpots?.length ?? 0) > 0 || (state.retouchSpots?.length ?? 0) > 0) return true;
   if (
     (['rgb', 'red', 'green', 'blue'] as const).some(
       (k) => state.curves[k].length > 2 || !isIdentityCurve(state.curves[k])
@@ -525,6 +569,9 @@ export function buildCssFilter(state: EditorState): string {
   }
   if (sec('sharpen') && v.sharpenIntensity > 0) {
     parts.push(`contrast(${(1 + v.sharpenIntensity / 900).toFixed(3)})`);
+  }
+  if (sec('definition') && v.definitionAmount > 0) {
+    parts.push(`contrast(${(1 + v.definitionAmount / 240).toFixed(3)}) saturate(${(1 + v.definitionAmount / 600).toFixed(3)})`);
   }
   return parts.join(' ');
 }
