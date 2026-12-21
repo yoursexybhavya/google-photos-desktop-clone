@@ -17,6 +17,29 @@ import { createIsolatedEnv, seedSyntheticLibrary } from '../lib/fixture-db';
 import { captureDirSnapshot, verifySourceFoldersUnchanged } from '../lib/readonly-guard';
 import type { TestSuite } from '../types';
 
+async function scrollTimelineUntilSelector(cdp: CdpClient, selector: string, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  await cdp.evaluate(() => {
+    const scroller = document.querySelector('[data-testid="timeline-scroll"]') as HTMLElement | null;
+    if (scroller) scroller.scrollTop = 0;
+  });
+  while (Date.now() <= deadline) {
+    const visible = await cdp.evaluate((sel: string) => {
+      const el = document.querySelector(sel);
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    }, selector);
+    if (visible) return;
+    await cdp.evaluate(() => {
+      const scroller = document.querySelector('[data-testid="timeline-scroll"]') as HTMLElement | null;
+      if (scroller) scroller.scrollTop += 500;
+    });
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  throw new Error(`Timed out scrolling timeline for selector: ${selector}`);
+}
+
 async function resolveVisibleSelector(
   cdp: CdpClient,
   candidates: string[],
@@ -150,9 +173,7 @@ export const suite: TestSuite = {
           await assertNoHorizontalOverflow(app.cdp);
 
           // 3. Open EXIF photo in Lightbox -> alignment -> Copy -> Download byte-match
-          await app.cdp.waitForSelector(`[data-testid="timeline-tile-${seeded.exifPhotoId}"]`, 8_000, {
-            visible: true,
-          });
+          await scrollTimelineUntilSelector(app.cdp, `[data-testid="timeline-tile-${seeded.exifPhotoId}"]`, 8_000);
           await app.cdp.click(`[data-testid="timeline-tile-${seeded.exifPhotoId}"]`);
           await app.cdp.waitForSelector('[data-testid="lightbox-modal"]', 6_000, { visible: true });
           await assertImageLoaded(app.cdp, '[data-testid="lightbox-image"]');
@@ -458,7 +479,7 @@ export const suite: TestSuite = {
           assertIncludes(drivesPageText, 'Disconnected', 'DetachedUSB known volume should be Disconnected');
           assertIncludes(drivesPageText, 'SynthLocal', 'SynthLocal volume should be shown');
           assertIncludes(drivesPageText, 'Connected', 'SynthLocal known volume should be Connected');
-          assertIncludes(drivesPageText, 'Local Offline SSD Cache', 'Offline cache card should be visible');
+          assertIncludes(drivesPageText, 'Offline Photo Viewing', 'Offline cache card should be visible');
 
           // 2. Photos timeline: offline tiles show badge & load grid thumbnails
           await app.cdp.click('[data-testid="nav-photos"]');

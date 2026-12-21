@@ -655,31 +655,36 @@ export const suite: TestSuite = {
             appPath: ctx.appPath,
           });
 
-          // 1. Navigate to Drives: confirm SampleMedia Online and 0 / 2 cached initially
+          // 1. Navigate to Drives: confirm SampleMedia Connected (Online) and 0 / 2 cached initially
           await app.cdp.click('[data-testid="nav-drives"]');
-          await app.cdp.waitForSelector('.drive-card', 8_000, { visible: true });
-          const driveText = await app.cdp.getText('.drive-card');
+          await app.cdp.waitForSelector('[data-testid^="watch-root-"]', 8_000, { visible: true });
+          const driveText = await app.cdp.getText('[data-testid^="watch-root-"]');
           assertIncludes(driveText, 'SampleMedia', 'Watch root SampleMedia should be listed');
           assertIncludes(driveText, 'Online', 'SampleMedia should be Online');
 
-          const vaultTextBefore = await app.cdp.getText('.offline-vault-card');
-          assertMatch(vaultTextBefore, /[0-2]\s*\/\s*2/, 'Initially 0..2 grid thumbs reported before NEW_WATCH_999 scan');
+          const vaultTextBefore = await app.cdp.getText('[data-testid="offline-vault-card"]');
+          assertMatch(vaultTextBefore, /[0-2]\s+of\s+2/, 'Initially 0..2 grid thumbs reported before NEW_WATCH_999 scan');
 
-          // 2. Click Re-scan on SampleMedia drive card
-          await clickButtonByText(app.cdp, '.drive-card', 'Re-scan');
+          // 2. Click Update on SampleMedia watch-root card
+          await clickButtonByText(app.cdp, '[data-testid^="watch-root-"]', 'Update');
           await app.cdp.waitForSelector('.note.good', 10_000, { visible: true });
           const scanNote = await app.cdp.getText('.note.good');
-          assertIncludes(scanNote, '2 fast-path hits', 'Re-scan should stat-match the 2 seeded files');
-          assertIncludes(scanNote, '1 newly indexed', 'Re-scan should index NEW_WATCH_999.jpg');
+          assertIncludes(scanNote, '3 items checked', 'Update should inspect all 3 items');
+          assertIncludes(scanNote, '1 new added', 'Update should index NEW_WATCH_999.jpg');
 
           // 3. Warm offline cache -> 100% Offline Ready
           if ((await app.cdp.count('[data-testid="drives-warm-cache-btn"]')) > 0) {
+            await app.cdp.waitForCondition(
+              `(() => { const b = document.querySelector('[data-testid="drives-warm-cache-btn"]'); return Boolean(b && !b.hasAttribute('disabled')); })()`,
+              8_000,
+              'warm cache button enabled'
+            );
             await app.cdp.click('[data-testid="drives-warm-cache-btn"]');
           } else {
-            await clickButtonByText(app.cdp, '.offline-vault-card', 'Cache Thumbs for Offline');
+            await clickButtonByText(app.cdp, '[data-testid="offline-vault-card"]', 'Save All Offline');
           }
           await app.cdp.waitForCondition(
-            `((document.querySelector('.offline-vault-card')?.textContent) || '').includes('100% Offline Ready')`,
+            `((document.querySelector('[data-testid="offline-vault-card"]')?.textContent) || '').includes('100% Offline Ready')`,
             15_000,
             'Offline cache warmed to 100% Offline Ready'
           );

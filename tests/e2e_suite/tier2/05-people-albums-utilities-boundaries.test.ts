@@ -1060,6 +1060,7 @@ export const suite: TestSuite = {
 
           const offlineCardInfo = await app.cdp.evaluate(() => {
             const card =
+              document.querySelector('[data-testid="watch-root-root-synth-offline"]') ??
               document.querySelector('[data-testid="drive-card-root-synth-offline"]') ??
               Array.from(document.querySelectorAll('.drive-card')).find((el) =>
                 (el.textContent ?? '').includes('OfflineUSB')
@@ -1067,7 +1068,7 @@ export const suite: TestSuite = {
               null;
             if (!card) return { found: false, text: '', rescanDisabled: false };
             const rescanBtn = Array.from(card.querySelectorAll('button')).find((b) =>
-              (b.textContent ?? '').includes('Re-scan')
+              (b.textContent ?? '').includes('Update') || (b.textContent ?? '').includes('Re-scan')
             ) as HTMLButtonElement | undefined;
             return {
               found: true,
@@ -1077,9 +1078,9 @@ export const suite: TestSuite = {
           });
           assert(offlineCardInfo.found, 'Expected OfflineUSB drive card');
           assertIncludes(offlineCardInfo.text, 'Drive Offline');
-          assertIncludes(offlineCardInfo.text, 'External (NTFS, Read-Only)');
-          assertIncludes(offlineCardInfo.text, '2 offline cached');
-          assertEqual(offlineCardInfo.rescanDisabled, true, 'Offline drive Re-scan button must be disabled');
+          assertIncludes(offlineCardInfo.text, 'Source: DetachedUSB (NTFS)');
+          assertIncludes(offlineCardInfo.text, '2 photos & videos');
+          assertEqual(offlineCardInfo.rescanDisabled, true, 'Offline drive Update button must be disabled');
 
           const drivesText = await app.cdp.getText('.app-main');
           assertIncludes(drivesText, 'DetachedUSB');
@@ -1107,28 +1108,28 @@ export const suite: TestSuite = {
           assertEqual(addSummary.totalScanned, 2);
 
           await app.cdp.waitForCondition(
-            `Array.from(document.querySelectorAll('.drive-card, [data-testid^="drive-card-"]')).some((el) => (el.textContent ?? '').includes('mounted-drive-root') && (el.textContent ?? '').includes('2 indexed items'))`,
+            `Array.from(document.querySelectorAll('.drive-card, [data-testid^="watch-root-"]')).some((el) => (el.textContent ?? '').includes('mounted-drive-root') && (el.textContent ?? '').includes('2 photos & videos'))`,
             8_000,
             'newly added mounted-drive-root card appears'
           );
 
           const clickedNewRescan = await app.cdp.evaluate(() => {
-            const card = Array.from(document.querySelectorAll('.drive-card, [data-testid^="drive-card-"]')).find((el) =>
+            const card = Array.from(document.querySelectorAll('[data-testid^="watch-root-"], .drive-card')).find((el) =>
               (el.textContent ?? '').includes('mounted-drive-root')
             );
             const rescanBtn = Array.from(card?.querySelectorAll('button') ?? []).find((b) =>
-              (b.textContent ?? '').includes('Re-scan')
+              (b.textContent ?? '').includes('Update') || (b.textContent ?? '').includes('Re-scan')
             ) as HTMLButtonElement | undefined;
             if (!rescanBtn || rescanBtn.disabled) return false;
             rescanBtn.click();
             return true;
           });
-          assert(clickedNewRescan, 'Expected enabled Re-scan button on mounted-drive-root card');
+          assert(clickedNewRescan, 'Expected enabled Update button on mounted-drive-root card');
 
           await app.cdp.waitForSelector('.app-main .note.good', 8_000, { visible: true });
           const scanNote = await app.cdp.getText('.app-main .note.good');
-          assertIncludes(scanNote, '2 fast-path hits', 'Re-scan of unchanged mount must hit stat-only fast path');
-          assertIncludes(scanNote, '0 newly indexed');
+          assertIncludes(scanNote, '2 items checked', 'Update of unchanged mount must inspect all 2 items');
+          assertIncludes(scanNote, '0 new added');
 
           app.assertNoUncaughtErrors();
         } finally {

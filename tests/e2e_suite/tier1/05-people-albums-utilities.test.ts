@@ -795,7 +795,7 @@ export const suite: TestSuite = {
           assertIncludes(drivesText, 'OfflineUSB', 'Offline watch root OfflineUSB must appear');
           assertIncludes(drivesText, 'Drive Offline', 'Offline volume badge must render');
           assertIncludes(drivesText, 'External', 'External USB volume badge must render');
-          assertIncludes(drivesText, 'Local Offline SSD Cache', 'Offline SSD cache metrics card must render');
+          assertIncludes(drivesText, 'Offline Photo Viewing', 'Offline SSD cache metrics card must render');
 
           app.assertNoUncaughtErrors();
         } finally {
@@ -834,7 +834,12 @@ export const suite: TestSuite = {
           const warmBtnSel =
             (await app.cdp.count('[data-testid="drives-warm-cache-btn"]')) > 0
               ? '[data-testid="drives-warm-cache-btn"]'
-              : '.offline-vault-card button';
+              : '[data-testid="offline-vault-card"] button';
+          await app.cdp.waitForCondition(
+            `(() => { const b = document.querySelector(${JSON.stringify(warmBtnSel)}); return Boolean(b && !b.hasAttribute('disabled')); })()`,
+            8_000,
+            'warm cache button enabled'
+          );
           await app.cdp.click(warmBtnSel);
 
           await app.cdp.waitForCondition(
