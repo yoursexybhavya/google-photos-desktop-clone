@@ -29,6 +29,8 @@ export class ThumbCacheManager {
   private readonly maxConcurrency: number;
   private activeCount = 0;
   private waitQueue: Array<() => void> = [];
+  private activePreviewCount = 0;
+  private previewWaitQueue: Array<() => void> = [];
   private inFlight = new Map<string, Promise<string>>();
 
   constructor(
@@ -52,7 +54,22 @@ export class ThumbCacheManager {
     return path.join(this.cacheDir, 'transcode', shard, `${mediaId}.mp4`);
   }
 
-  private async withSlot<T>(fn: () => Promise<T>): Promise<T> {
+  private async withSlot<T>(fn: () => Promise<T>, priority: CacheTier = 'grid'): Promise<T> {
+    if (priority === 'preview') {
+      const previewCap = 2;
+      if (this.activePreviewCount >= previewCap) {
+        await new Promise<void>((resolve) => this.previewWaitQueue.push(resolve));
+      }
+      this.activePreviewCount++;
+      try {
+        return await fn();
+      } finally {
+        this.activePreviewCount--;
+        const next = this.previewWaitQueue.shift();
+        if (next) next();
+      }
+    }
+
     if (this.activeCount >= this.maxConcurrency) {
       await new Promise<void>((resolve) => this.waitQueue.push(resolve));
     }
@@ -126,16 +143,18 @@ export class ThumbCacheManager {
     const maxEdgePx = tier === 'grid' ? 256 : 1600;
     const quality = tier === 'grid' ? 0.78 : 0.85;
 
-    const res: ThumbResult = await this.withSlot(() =>
-      this.bridge.thumb({
-        sourcePath,
-        outputPath: outPath,
-        maxEdgePx,
-        quality,
-        mediaType: row.media_type,
-        orientation: row.exif_orientation,
-        sniffedMime: row.sniffed_mime,
-      })
+    const res: ThumbResult = await this.withSlot(
+      () =>
+        this.bridge.thumb({
+          sourcePath,
+          outputPath: outPath,
+          maxEdgePx,
+          quality,
+          mediaType: row.media_type,
+          orientation: row.exif_orientation,
+          sniffedMime: row.sniffed_mime,
+        }),
+      tier
     );
 
     if (row.phash_64 === null && res.phash64) {
@@ -211,9 +230,26 @@ export class ThumbCacheManager {
       )
       .all(...args) as Array<{ media_id: string }>;
 
+    const gridRoot = path.join(this.cacheDir, 'grid');
+    const existingGridFiles = new Set<string>();
+    try {
+      for (const shard of fs.readdirSync(gridRoot)) {
+        const shardDir = path.join(gridRoot, shard);
+        try {
+          for (const fname of fs.readdirSync(shardDir)) {
+            if (fname.endsWith('.jpg')) existingGridFiles.add(fname.slice(0, -4));
+          }
+        } catch {
+          // Ignore non-directory entries
+        }
+      }
+    } catch {
+      // Cache directory not yet created
+    }
+
     let cachedGrid = 0;
     for (const r of rows) {
-      if (fs.existsSync(this.getCachedPath(r.media_id, 'grid'))) cachedGrid++;
+      if (existingGridFiles.has(r.media_id)) cachedGrid++;
     }
     const facesCached = (
       this.db

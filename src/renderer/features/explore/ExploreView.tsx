@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import type { ExploreCategoryKey, ExploreSummary, TimelineItemDescriptor } from '../../../shared/platform-bridge';
+import type { ExploreCategoryKey, ExploreSummary, TierAProgress, TimelineItemDescriptor } from '../../../shared/platform-bridge';
 import { LightboxModal } from '../lightbox/LightboxModal';
 import { AskPhotosView } from './AskPhotosView';
 import { AiSettingsView } from './AiSettingsView';
@@ -19,6 +19,7 @@ export function ExploreView({ onSearchQuery }: ExploreViewProps): React.ReactEle
   const [tab, setTab] = useState<'categories' | 'ask' | 'settings'>('categories');
   const [summary, setSummary] = useState<ExploreSummary | null>(null);
   const [indexing, setIndexing] = useState(false);
+  const [tierAProgress, setTierAProgress] = useState<TierAProgress | null>(null);
   const [activeCat, setActiveCat] = useState<{
     key: ExploreCategoryKey;
     label: string;
@@ -37,13 +38,20 @@ export function ExploreView({ onSearchQuery }: ExploreViewProps): React.ReactEle
 
   useEffect(() => {
     void loadSummary();
+    return window.gphotos?.onTierAProgress((p) => {
+      setTierAProgress(p);
+      setIndexing(p.running);
+      if (p.done) {
+        void loadSummary();
+      }
+    });
   }, []);
 
   const openCategory = async (key: ExploreCategoryKey, label: string) => {
     if (!window.gphotos) return;
     setCatLoading(true);
     try {
-      const res = await window.gphotos.getExploreCategoryItems(key, 1000, 0);
+      const res = await window.gphotos.getExploreCategoryItems(key, 50000, 0);
       setActiveCat({ key: res.key, label: res.label || label, totalCount: res.totalCount, items: res.items });
     } finally {
       setCatLoading(false);
@@ -95,16 +103,32 @@ export function ExploreView({ onSearchQuery }: ExploreViewProps): React.ReactEle
           </button>
         ))}
 
-        <button
-          type="button"
-          disabled={indexing}
-          onClick={() => void handleRunTierA()}
-          className="btn btn-accent-ghost"
-          style={{ marginLeft: 'auto' }}
-        >
-          <Icon name="sparkles" size={15} />
-          {indexing ? 'Indexing On-Device AI…' : 'Index Offline OCR & CLIP'}
-        </button>
+        {indexing ? (
+          <div style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <span className="muted tnum" style={{ fontSize: 12 }}>
+              {tierAProgress && tierAProgress.total > 0
+                ? `Indexing ${tierAProgress.processed.toLocaleString()} / ${tierAProgress.total.toLocaleString()} (${tierAProgress.embedded.toLocaleString()} CLIP · ${tierAProgress.ocrFound.toLocaleString()} OCR)`
+                : 'Starting on-device AI…'}
+            </span>
+            <button
+              type="button"
+              onClick={() => void window.gphotos?.stopTierAIndexing()}
+              className="btn btn-sm btn-danger"
+            >
+              Pause
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void handleRunTierA()}
+            className="btn btn-accent-ghost"
+            style={{ marginLeft: 'auto' }}
+          >
+            <Icon name="sparkles" size={15} />
+            Index Offline OCR &amp; CLIP
+          </button>
+        )}
       </div>
 
       {albumToast && (

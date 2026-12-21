@@ -50,37 +50,55 @@ function localOffsetSec(): number {
 function buildFilterWhere(filter: TimelineFilter): string {
   switch (filter) {
     case 'favorites':
-      return 'm.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.is_favorite = 1';
+      return "m.presence_state != 'missing' AND m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.is_favorite = 1";
     case 'photos':
-      return "m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.media_type IN ('photo', 'raw', 'gif')";
+      return "m.presence_state != 'missing' AND m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.media_type IN ('photo', 'raw', 'gif')";
     case 'archive':
-      return 'm.is_trashed = 0 AND m.is_archived = 1 AND m.is_hidden_companion = 0';
+      return "m.presence_state != 'missing' AND m.is_trashed = 0 AND m.is_archived = 1 AND m.is_hidden_companion = 0";
     case 'trash':
-      return 'm.is_trashed = 1 AND m.is_hidden_companion = 0';
+      return "m.presence_state != 'missing' AND m.is_trashed = 1 AND m.is_hidden_companion = 0";
     case 'videos':
-      return "m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.media_type = 'video'";
+      return "m.presence_state != 'missing' AND m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.media_type = 'video'";
+    case 'portrait':
+      return "m.presence_state != 'missing' AND m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.media_type = 'photo' AND (LOWER(COALESCE(m.exif_json,'')) LIKE '%portrait%' OR EXISTS (SELECT 1 FROM faces f WHERE f.media_id = m.media_id))";
+    case 'raw':
+      return "m.presence_state != 'missing' AND m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.media_type = 'raw'";
     case 'screenshots':
-      return "m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND (m.is_screenshot = 1 OR EXISTS (SELECT 1 FROM ai_annotations a WHERE a.media_id = m.media_id AND a.doc_type = 'screenshot'))";
+      return "m.presence_state != 'missing' AND m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND (m.is_screenshot = 1 OR EXISTS (SELECT 1 FROM ai_annotations a WHERE a.media_id = m.media_id AND a.doc_type = 'screenshot'))";
     case 'documents':
-      return "m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.is_document = 1 AND m.media_type != 'video'";
+      return "m.presence_state != 'missing' AND m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.is_document = 1 AND m.media_type != 'video'";
+    case 'captured_by_me':
+      return "m.presence_state != 'missing' AND m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.camera_make IS NOT NULL AND m.camera_make != ''";
     case 'recently_added':
-      return 'm.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0';
+      return "m.presence_state != 'missing' AND m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0";
+    case 'recently_viewed':
+      return "m.presence_state != 'missing' AND m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.last_viewed_at IS NOT NULL";
+    case 'recently_edited':
+      return "m.presence_state != 'missing' AND m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.last_edited_at IS NOT NULL";
     default:
-      return 'm.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0';
+      return "m.presence_state != 'missing' AND m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0";
   }
+}
+
+function getRecencyTsCol(filter: TimelineFilter): string | null {
+  if (filter === 'recently_added') return 'm.indexed_at';
+  if (filter === 'recently_viewed') return 'm.last_viewed_at';
+  if (filter === 'recently_edited') return 'm.last_edited_at';
+  return null;
 }
 
 export function getTimelineBuckets(db: Database.Database, filter: TimelineFilter = 'library'): TimelineBucket[] {
   const where = buildFilterWhere(filter);
+  const recencyCol = getRecencyTsCol(filter);
 
-  if (filter === 'recently_added') {
+  if (recencyCol) {
     const tzSec = localOffsetSec();
     const rows = db
       .prepare(
-        `SELECT strftime('%Y-%m', (m.indexed_at + ? * 1000) / 1000.0, 'unixepoch') AS ym,
+        `SELECT strftime('%Y-%m', (${recencyCol} + ? * 1000) / 1000.0, 'unixepoch') AS ym,
                 COUNT(*) AS cnt
          FROM media_items m
-         WHERE ${where} AND m.indexed_at IS NOT NULL AND m.indexed_at BETWEEN ? AND ?
+         WHERE ${where} AND ${recencyCol} IS NOT NULL AND ${recencyCol} BETWEEN ? AND ?
          GROUP BY ym
          ORDER BY ym DESC`
       )
@@ -89,13 +107,13 @@ export function getTimelineBuckets(db: Database.Database, filter: TimelineFilter
     const outOfRangeRow = db
       .prepare(
         `SELECT
-           (SELECT COUNT(*) FROM media_items m WHERE ${where} AND m.indexed_at < ?) +
-           (SELECT COUNT(*) FROM media_items m WHERE ${where} AND m.indexed_at > ?) AS cnt`
+           (SELECT COUNT(*) FROM media_items m WHERE ${where} AND ${recencyCol} < ?) +
+           (SELECT COUNT(*) FROM media_items m WHERE ${where} AND ${recencyCol} > ?) AS cnt`
       )
       .get(MIN_VALID_TS_MS, MAX_VALID_TS_MS) as { cnt: number };
 
     const undatedRow = db
-      .prepare(`SELECT COUNT(*) AS cnt FROM media_items m WHERE ${where} AND m.indexed_at IS NULL`)
+      .prepare(`SELECT COUNT(*) AS cnt FROM media_items m WHERE ${where} AND ${recencyCol} IS NULL`)
       .get() as { cnt: number };
 
     const buckets: TimelineBucket[] = [];
@@ -208,12 +226,12 @@ export function getTimelineLevelSummaries(
   const monthEntries: MonthSummaryEntry[] = [];
   let offset = 0;
 
-  const isRecentlyAdded = filter === 'recently_added';
-  const tsCol = isRecentlyAdded ? 'm.indexed_at' : 'm.capture_ts_utc';
-  const tzExpr = isRecentlyAdded
+  const recencyCol = getRecencyTsCol(filter);
+  const tsCol = recencyCol ?? 'm.capture_ts_utc';
+  const tzExpr = recencyCol
     ? '?'
     : '(CASE WHEN m.tz_offset_sec BETWEEN -50400 AND 50400 THEN m.tz_offset_sec ELSE 0 END)';
-  const datedParams = isRecentlyAdded
+  const datedParams = recencyCol
     ? [localOffsetSec(), MIN_VALID_TS_MS, MAX_VALID_TS_MS]
     : [MIN_VALID_TS_MS, MAX_VALID_TS_MS];
 
@@ -347,7 +365,7 @@ export function getTimelineRange(
 
   const selectCols = `
     m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.indexed_at, m.aspect_ratio, m.media_type,
-    m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms,
+    m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms, m.last_edited_at,
     CASE WHEN m.stack_id IS NOT NULL
       THEN (SELECT COUNT(*) FROM media_items s WHERE s.stack_id = m.stack_id AND s.is_trashed = 0)
       ELSE 1
@@ -366,20 +384,22 @@ export function getTimelineRange(
     is_favorite: number;
     presence_state: string;
     duration_ms: number | null;
+    last_edited_at: number | null;
     stack_count: number;
   };
 
-  if (filter === 'recently_added') {
+  const recencyCol = getRecencyTsCol(filter);
+  if (recencyCol) {
     const tzSec = localOffsetSec();
     let rows = db
       .prepare(
-        `SELECT ${selectCols}
+        `SELECT ${selectCols}, ${recencyCol} AS sort_recency_ts
          FROM media_items m
-         WHERE ${where} AND m.indexed_at BETWEEN ? AND ?
-         ORDER BY m.indexed_at DESC, m.media_id DESC
+         WHERE ${where} AND ${recencyCol} BETWEEN ? AND ?
+         ORDER BY ${recencyCol} DESC, m.media_id DESC
          LIMIT ? OFFSET ?`
       )
-      .all(MIN_VALID_TS_MS, MAX_VALID_TS_MS, safeLimit, safeOffset) as RawTimelineRow[];
+      .all(MIN_VALID_TS_MS, MAX_VALID_TS_MS, safeLimit, safeOffset) as Array<RawTimelineRow & { sort_recency_ts: number | null }>;
 
     const remainingAfterValid = safeLimit - rows.length;
     if (remainingAfterValid > 0) {
@@ -388,20 +408,20 @@ export function getTimelineRange(
       if (rows.length === 0) {
         validCount = (
           db
-            .prepare(`SELECT COUNT(*) AS cnt FROM media_items m WHERE ${where} AND m.indexed_at BETWEEN ? AND ?`)
+            .prepare(`SELECT COUNT(*) AS cnt FROM media_items m WHERE ${where} AND ${recencyCol} BETWEEN ? AND ?`)
             .get(MIN_VALID_TS_MS, MAX_VALID_TS_MS) as { cnt: number }
         ).cnt;
         outOfRangeOffset = Math.max(0, safeOffset - validCount);
       }
       const outOfRangeRows = db
         .prepare(
-          `SELECT ${selectCols}
+          `SELECT ${selectCols}, ${recencyCol} AS sort_recency_ts
            FROM media_items m
-           WHERE ${where} AND m.indexed_at IS NOT NULL AND (m.indexed_at < ? OR m.indexed_at > ?)
-           ORDER BY m.indexed_at DESC, m.media_id DESC
+           WHERE ${where} AND ${recencyCol} IS NOT NULL AND (${recencyCol} < ? OR ${recencyCol} > ?)
+           ORDER BY ${recencyCol} DESC, m.media_id DESC
            LIMIT ? OFFSET ?`
         )
-        .all(MIN_VALID_TS_MS, MAX_VALID_TS_MS, remainingAfterValid, outOfRangeOffset) as RawTimelineRow[];
+        .all(MIN_VALID_TS_MS, MAX_VALID_TS_MS, remainingAfterValid, outOfRangeOffset) as Array<RawTimelineRow & { sort_recency_ts: number | null }>;
       rows = rows.concat(outOfRangeRows);
 
       const remainingAfterOutOfRange = safeLimit - rows.length;
@@ -412,8 +432,8 @@ export function getTimelineRange(
             db
               .prepare(
                 `SELECT
-                   (SELECT COUNT(*) FROM media_items m WHERE ${where} AND m.indexed_at < ?) +
-                   (SELECT COUNT(*) FROM media_items m WHERE ${where} AND m.indexed_at > ?) AS cnt`
+                   (SELECT COUNT(*) FROM media_items m WHERE ${where} AND ${recencyCol} < ?) +
+                   (SELECT COUNT(*) FROM media_items m WHERE ${where} AND ${recencyCol} > ?) AS cnt`
               )
               .get(MIN_VALID_TS_MS, MAX_VALID_TS_MS) as { cnt: number }
           ).cnt;
@@ -421,20 +441,20 @@ export function getTimelineRange(
         }
         const undatedRows = db
           .prepare(
-            `SELECT ${selectCols}
+            `SELECT ${selectCols}, NULL AS sort_recency_ts
              FROM media_items m
-             WHERE ${where} AND m.indexed_at IS NULL
+             WHERE ${where} AND ${recencyCol} IS NULL
              ORDER BY m.media_id DESC
              LIMIT ? OFFSET ?`
           )
-          .all(remainingAfterOutOfRange, undatedOffset) as RawTimelineRow[];
+          .all(remainingAfterOutOfRange, undatedOffset) as Array<RawTimelineRow & { sort_recency_ts: number | null }>;
         rows = rows.concat(undatedRows);
       }
     }
 
     return rows.map((r) => ({
       id: r.media_id,
-      ts: r.indexed_at,
+      ts: r.sort_recency_ts ?? r.indexed_at,
       tzOffsetSec: tzSec,
       ar: r.aspect_ratio > 0 ? r.aspect_ratio : 1,
       mediaType: r.media_type,
@@ -444,7 +464,7 @@ export function getTimelineRange(
       isFav: Boolean(r.is_favorite),
       isOffline: r.presence_state !== 'online',
       durationMs: r.duration_ms,
-      thumbUrl: mediaServer.getMediaUrl(r.media_id, 'grid'),
+      thumbUrl: mediaServer.getMediaUrl(r.media_id, 'grid', { version: r.last_edited_at }),
     }));
   }
 
@@ -522,7 +542,7 @@ export function getTimelineRange(
     isFav: Boolean(r.is_favorite),
     isOffline: r.presence_state !== 'online',
     durationMs: r.duration_ms,
-    thumbUrl: mediaServer.getMediaUrl(r.media_id, 'grid'),
+    thumbUrl: mediaServer.getMediaUrl(r.media_id, 'grid', { version: r.last_edited_at }),
   }));
 }
 
@@ -554,6 +574,12 @@ export function getMediaDetail(
 
   if (!row) return null;
 
+  try {
+    db.prepare('UPDATE media_items SET last_viewed_at = ? WHERE media_id = ?').run(Date.now(), mediaId);
+  } catch {
+    // Non-fatal if DB read-only
+  }
+
   let exif: ExifDetails | null = null;
   if (typeof row.exif_json === 'string' && row.exif_json.length > 0) {
     try {
@@ -567,7 +593,7 @@ export function getMediaDetail(
   if (typeof row.stack_id === 'string' && row.stack_id.length > 0) {
     const memberRows = db
       .prepare(
-        `SELECT m.media_id, m.filename, m.extension, m.media_type,
+        `SELECT m.media_id, m.filename, m.extension, m.media_type, m.last_edited_at,
                 CASE WHEN s.top_pick_media_id = m.media_id THEN 1 ELSE 0 END AS is_top_pick
          FROM media_items m
          JOIN media_stacks s ON s.stack_id = m.stack_id
@@ -579,6 +605,7 @@ export function getMediaDetail(
       filename: string;
       extension: string;
       media_type: MediaType;
+      last_edited_at: number | null;
       is_top_pick: number;
     }>;
 
@@ -588,12 +615,17 @@ export function getMediaDetail(
       extension: m.extension,
       mediaType: m.media_type,
       isTopPick: Boolean(m.is_top_pick),
-      previewUrl: mediaServer.getMediaUrl(m.media_id, 'preview'),
+      previewUrl: mediaServer.getMediaUrl(m.media_id, 'preview', { version: m.last_edited_at }),
       originalUrl: mediaServer.getMediaUrl(m.media_id, 'original'),
     }));
   }
 
   const liveId = typeof row.live_companion_id === 'string' ? row.live_companion_id : null;
+  const lastEditedAt = typeof row.last_edited_at === 'number' && Number.isFinite(row.last_edited_at) ? row.last_edited_at : null;
+  const hasEdits =
+    typeof row.edited_preview_path === 'string' &&
+    row.edited_preview_path.length > 0 &&
+    fs.existsSync(row.edited_preview_path);
 
   return {
     mediaId: String(row.media_id),
@@ -625,7 +657,7 @@ export function getMediaDetail(
     presenceState: row.presence_state as 'online' | 'drive_offline' | 'missing',
     volumeName: String(row.volume_name),
     relativePath: String(row.relative_path),
-    previewUrl: mediaServer.getMediaUrl(mediaId, 'preview'),
+    previewUrl: mediaServer.getMediaUrl(mediaId, 'preview', { version: lastEditedAt }),
     originalUrl: mediaServer.getMediaUrl(mediaId, 'original'),
     liveVideoUrl: liveId ? mediaServer.getMediaUrl(liveId, 'original') : null,
     stackMembers,
@@ -634,7 +666,65 @@ export function getMediaDetail(
     aiCaption: typeof row.ai_caption === 'string' && row.ai_caption.length > 0 ? row.ai_caption : null,
     keywords: parseKeywordsJson(row.custom_keywords_json),
     dateOffsetSec: typeof row.date_offset_sec === 'number' && Number.isFinite(row.date_offset_sec) ? row.date_offset_sec : 0,
+    hasEdits,
+    editStateJson: typeof row.edit_adjustments_json === 'string' ? row.edit_adjustments_json : null,
+    uneditedPreviewUrl: mediaServer.getMediaUrl(mediaId, 'preview', { unedited: true }),
+    lastEditedAt,
   };
+}
+
+export function saveMediaEdit(
+  db: Database.Database,
+  appSupportDir: string,
+  mediaServer: Pick<LocalMediaServer, 'getMediaUrl'>,
+  mediaId: string,
+  editStateJson: string,
+  renderedDataUrl: string
+): MediaDetail | null {
+  const safeId = mediaId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId) throw new Error('Invalid mediaId');
+
+  const match = renderedDataUrl.match(/^data:image\/(?:jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) {
+    throw new Error('Invalid rendered image data URL');
+  }
+  const editsDir = path.join(appSupportDir, 'edits');
+  fs.mkdirSync(editsDir, { recursive: true });
+  const outPath = path.join(editsDir, `${safeId}.jpg`);
+  const tmpPath = `${outPath}.tmp.${Date.now()}`;
+  fs.writeFileSync(tmpPath, Buffer.from(match[1], 'base64'));
+  fs.renameSync(tmpPath, outPath);
+
+  const now = Date.now();
+  db.prepare(
+    'UPDATE media_items SET edit_adjustments_json = ?, edited_preview_path = ?, last_edited_at = ? WHERE media_id = ?'
+  ).run(editStateJson, outPath, now, mediaId);
+
+  notifyLocationMutated();
+  return getMediaDetail(db, mediaServer, mediaId);
+}
+
+export function revertMediaEdit(
+  db: Database.Database,
+  mediaServer: Pick<LocalMediaServer, 'getMediaUrl'>,
+  mediaId: string
+): MediaDetail | null {
+  const row = db
+    .prepare('SELECT edited_preview_path FROM media_items WHERE media_id = ?')
+    .get(mediaId) as { edited_preview_path: string | null } | undefined;
+  if (row?.edited_preview_path && fs.existsSync(row.edited_preview_path)) {
+    try {
+      fs.unlinkSync(row.edited_preview_path);
+    } catch {
+      // Ignore transient unlink errors
+    }
+  }
+  db.prepare(
+    'UPDATE media_items SET edit_adjustments_json = NULL, edited_preview_path = NULL, last_edited_at = NULL WHERE media_id = ?'
+  ).run(mediaId);
+
+  notifyLocationMutated();
+  return getMediaDetail(db, mediaServer, mediaId);
 }
 
 export function updateMediaMetadata(
@@ -739,7 +829,7 @@ export async function prepareCopyImageFile(
     const row = db
       .prepare(
         `SELECT m.media_id, m.media_type, m.sniffed_mime, m.exif_orientation, m.relative_path,
-                v.last_mount_path, v.is_online
+                m.edited_preview_path, v.last_mount_path, v.is_online
          FROM media_items m
          JOIN volumes v ON v.volume_id = m.volume_id
          WHERE m.media_id = ?`
@@ -751,6 +841,7 @@ export async function prepareCopyImageFile(
           sniffed_mime: string;
           exif_orientation: number;
           relative_path: string;
+          edited_preview_path: string | null;
           last_mount_path: string | null;
           is_online: number;
         }
@@ -758,6 +849,10 @@ export async function prepareCopyImageFile(
 
     if (!row) {
       return { ok: false, source: 'error', message: 'Media item not found.' };
+    }
+
+    if (row.edited_preview_path && fs.existsSync(row.edited_preview_path)) {
+      return { ok: true, filePath: row.edited_preview_path, source: 'cached_preview' };
     }
 
     const srcPath = row.is_online ? resolveVolumeSourcePath(row.last_mount_path, row.relative_path) : null;
@@ -839,7 +934,7 @@ export function resolveDownloadSource(
 } {
   const row = db
     .prepare(
-      `SELECT m.media_id, m.filename, m.extension, m.media_type, m.relative_path,
+      `SELECT m.media_id, m.filename, m.extension, m.media_type, m.relative_path, m.edited_preview_path,
               v.last_mount_path, v.is_online, v.fs_type
        FROM media_items m
        JOIN volumes v ON v.volume_id = m.volume_id
@@ -852,6 +947,7 @@ export function resolveDownloadSource(
         extension: string;
         media_type: MediaType;
         relative_path: string;
+        edited_preview_path: string | null;
         last_mount_path: string | null;
         is_online: number;
         fs_type: string;
@@ -860,6 +956,17 @@ export function resolveDownloadSource(
 
   if (!row) {
     return { ok: false, message: 'Media item not found.' };
+  }
+
+  const stem = path.basename(row.filename, path.extname(row.filename));
+  if (row.edited_preview_path && fs.existsSync(row.edited_preview_path)) {
+    return {
+      ok: true,
+      srcPath: row.edited_preview_path,
+      defaultFilename: `${stem}_edited.jpg`,
+      fsType: 'apfs',
+      source: 'cached_preview',
+    };
   }
 
   const srcPath = row.is_online ? resolveVolumeSourcePath(row.last_mount_path, row.relative_path) : null;
@@ -873,7 +980,6 @@ export function resolveDownloadSource(
     };
   }
 
-  const stem = path.basename(row.filename, path.extname(row.filename));
   if (row.media_type === 'video') {
     const transcodePath = thumbCache
       ? thumbCache.getTranscodePath(mediaId)
@@ -1084,6 +1190,14 @@ export function registerTimelineIpc(
     getTimelineRange(db, mediaServer, offset, limit, filter)
   );
   ipcMain.handle('timeline:get-detail', (_ev, mediaId: string) => getMediaDetail(db, mediaServer, mediaId));
+  ipcMain.handle(
+    'media:save-edit',
+    (_ev, mediaId: string, editStateJson: string, renderedDataUrl: string) =>
+      saveMediaEdit(db, resolvedAppSupportDir, mediaServer, mediaId, editStateJson, renderedDataUrl)
+  );
+  ipcMain.handle('media:revert-edit', (_ev, mediaId: string) =>
+    revertMediaEdit(db, mediaServer, mediaId)
+  );
   ipcMain.handle('media:update-metadata', (_ev, mediaId: string, input: UpdateMediaMetadataInput) =>
     updateMediaMetadata(db, mediaServer, mediaId, input)
   );

@@ -5,11 +5,14 @@ import { promisify } from 'node:util';
 import { ipcMain } from 'electron';
 import type Database from 'better-sqlite3';
 import type {
+  AiModelSettings,
   AiProvidersSnapshot,
+  AskPhotosProviderChoice,
   AskPhotosResult,
   ExploreCategoryItemsResult,
   ExploreCategoryKey,
   ExploreSummary,
+  FaceSensitivityMode,
   MediaType,
   PlatformBridge,
   SearchHit,
@@ -17,10 +20,10 @@ import type {
   TierCProviderId,
 } from '../../shared/platform-bridge';
 import type { ThumbCacheManager } from '../cache/thumb-cache';
-import { resolveAppResource } from '../db/database';
+import { resolveModelPath } from '../db/database';
 import type { LocalMediaServer } from '../media-server';
 import { buildContactSheets } from '../ai/contact-sheets';
-import { probeCliProviders, runTierBEnrichment } from '../ai/cli-adapters';
+import { pickPreferredOllamaModel, probeCliProviders, runTierBEnrichment } from '../ai/cli-adapters';
 import {
   deleteKeychainApiKey,
   estimateEnrichmentCost,
@@ -28,12 +31,84 @@ import {
   listPaidApiStatuses,
   runTierCEnrichment,
   setKeychainApiKey,
+  TIER_C_MODEL_OPTIONS,
 } from '../ai/paid-api-adapter';
 import { runHybridSearch, runTierAIndexing } from './search-ipc';
 
+const DEFAULT_AI_SETTINGS: AiModelSettings = {
+  faceSensitivity: 'balanced',
+  selectedOllamaModel: null,
+  selectedGeminiModel: 'gemini-2.5-flash',
+  selectedOpenaiModel: 'gpt-4o-mini',
+  selectedAnthropicModel: 'claude-3-5-haiku-latest',
+  defaultAskProvider: 'auto',
+};
+
+export function loadAiModelSettings(db: Database.Database): AiModelSettings {
+  const getVal = (key: string): string | null => {
+    try {
+      const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key) as { value: string } | undefined;
+      return row?.value ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const faceRaw = getVal('ai_face_sensitivity');
+  const faceSensitivity: FaceSensitivityMode =
+    faceRaw === 'strict' || faceRaw === 'inclusive' || faceRaw === 'balanced' ? faceRaw : 'balanced';
+  let tierC: { gemini?: string; openai?: string; anthropic?: string } = {};
+  try {
+    const rawC = getVal('ai_tier_c_models');
+    if (rawC) tierC = JSON.parse(rawC) as typeof tierC;
+  } catch {
+    tierC = {};
+  }
+  const askRaw = getVal('ai_ask_default_provider') as AskPhotosProviderChoice | null;
+  const validAsk = new Set<AskPhotosProviderChoice>([
+    'auto',
+    'offline',
+    'ollama',
+    'codex',
+    'claude',
+    'gemini',
+    'openai',
+    'anthropic',
+  ]);
+  return {
+    faceSensitivity,
+    selectedOllamaModel: getVal('ai_ollama_model') || null,
+    selectedGeminiModel: tierC.gemini || DEFAULT_AI_SETTINGS.selectedGeminiModel,
+    selectedOpenaiModel: tierC.openai || DEFAULT_AI_SETTINGS.selectedOpenaiModel,
+    selectedAnthropicModel: tierC.anthropic || DEFAULT_AI_SETTINGS.selectedAnthropicModel,
+    defaultAskProvider: askRaw && validAsk.has(askRaw) ? askRaw : 'auto',
+  };
+}
+
+export function saveAiModelSettings(db: Database.Database, patch: Partial<AiModelSettings>): AiModelSettings {
+  const cur = loadAiModelSettings(db);
+  const next: AiModelSettings = { ...cur, ...patch };
+  const upsert = db.prepare(
+    'INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+  );
+  db.transaction(() => {
+    upsert.run('ai_face_sensitivity', next.faceSensitivity);
+    upsert.run('ai_ollama_model', next.selectedOllamaModel ?? '');
+    upsert.run(
+      'ai_tier_c_models',
+      JSON.stringify({
+        gemini: next.selectedGeminiModel,
+        openai: next.selectedOpenaiModel,
+        anthropic: next.selectedAnthropicModel,
+      })
+    );
+    upsert.run('ai_ask_default_provider', next.defaultAskProvider);
+  })();
+  return next;
+}
+
 const execFileAsync = promisify(execFile);
 
-const BASE_EXPLORE_WHERE = 'm.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0';
+const BASE_EXPLORE_WHERE = "m.presence_state != 'missing' AND m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0";
 
 export const EXPLORE_CATEGORY_DEFS: ReadonlyArray<{
   key: ExploreCategoryKey;
@@ -313,18 +388,23 @@ export function getExploreCategoryItems(
 interface CitationMetaRow {
   media_id: string;
   filename: string;
+  media_type: string;
   capture_ts_utc: number | null;
   place_city: string | null;
   caption: string | null;
   ocr_text: string | null;
   labels_json: string | null;
+  people_names: string | null;
 }
 
 function loadCitationMeta(libraryDb: Database.Database, ids: string[]): CitationMetaRow[] {
   if (ids.length === 0) return [];
   const rows = libraryDb
     .prepare(
-      `SELECT m.media_id, m.filename, m.capture_ts_utc, m.place_city, a.caption, a.ocr_text, a.labels_json
+      `SELECT m.media_id, m.filename, m.media_type, m.capture_ts_utc, m.place_city, a.caption, a.ocr_text, a.labels_json,
+              (SELECT GROUP_CONCAT(DISTINCT c.name)
+               FROM faces f JOIN person_clusters c ON c.cluster_id = f.cluster_id
+               WHERE f.media_id = m.media_id AND c.name IS NOT NULL AND c.hide_mode != 'blocked') AS people_names
        FROM media_items m LEFT JOIN ai_annotations a ON a.media_id = m.media_id
        WHERE m.media_id IN (${ids.map(() => '?').join(',')})`
     )
@@ -333,11 +413,19 @@ function loadCitationMeta(libraryDb: Database.Database, ids: string[]): Citation
   return ids.map((id) => byId.get(id)).filter((r): r is CitationMetaRow => Boolean(r));
 }
 
-function buildOfflineRagAnswer(question: string, metas: CitationMetaRow[]): string {
-  if (metas.length === 0) {
+function buildOfflineRagAnswer(question: string, metas: CitationMetaRow[], totalMatches: number): string {
+  if (totalMatches === 0 || metas.length === 0) {
     return `No local photos matched "${question}" in FTS5 metadata, OCR text, places, people, or MobileCLIP-S2 embeddings.`;
   }
   const places = [...new Set(metas.map((h) => h.place_city).filter(Boolean))].slice(0, 4);
+  const people = [
+    ...new Set(
+      metas
+        .flatMap((h) => (h.people_names ? h.people_names.split(',') : []))
+        .map((s) => s.trim())
+        .filter(Boolean)
+    ),
+  ].slice(0, 4);
   const dates = metas
     .map((h) => formatCaptureDateIso(h.capture_ts_utc))
     .filter((d): d is string => Boolean(d))
@@ -345,11 +433,25 @@ function buildOfflineRagAnswer(question: string, metas: CitationMetaRow[]): stri
   const minDate = dates[0] ?? null;
   const maxDate = dates[dates.length - 1] ?? null;
   const topFiles = metas.slice(0, 5).map((h) => h.filename).join(', ');
-  const parts = [`Found ${metas.length} matching photo(s) locally for "${question}".`];
+  const parts = [`Found ${totalMatches} matching photo(s) locally for "${question}".`];
+  if (people.length > 0) parts.push(`People: ${people.join(', ')}.`);
   if (places.length > 0) parts.push(`Locations include ${places.join(', ')}.`);
   if (minDate && maxDate) parts.push(minDate === maxDate ? `Date: ${minDate}.` : `Date span: ${minDate} to ${maxDate}.`);
   parts.push(`Top matches: ${topFiles}.`);
   return parts.join(' ');
+}
+
+function parseClaudeTextOutput(rawStdout: string): string {
+  const trimmed = rawStdout.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = JSON.parse(trimmed) as { result?: string; content?: string };
+    if (typeof parsed.result === 'string' && parsed.result.trim()) return parsed.result.trim();
+    if (typeof parsed.content === 'string' && parsed.content.trim()) return parsed.content.trim();
+  } catch {
+    // Plain text stdout fallback
+  }
+  return trimmed;
 }
 
 export async function answerAskPhotos(
@@ -359,84 +461,192 @@ export async function answerAskPhotos(
   mediaServer: Pick<LocalMediaServer, 'getMediaUrl'>,
   appSupportDir: string,
   question: string,
-  preferredProvider: 'auto' | 'offline' | TierBProviderId | TierCProviderId = 'auto'
+  preferredProvider: AskPhotosProviderChoice = 'auto'
 ): Promise<AskPhotosResult> {
-  const hits = await runHybridSearch(libraryDb, vectorsDb, bridge, mediaServer, appSupportDir, question);
-  const citations = hits.slice(0, 12);
-  const metas = loadCitationMeta(
+  const citations = await runHybridSearch(libraryDb, vectorsDb, bridge, mediaServer, appSupportDir, question, 300);
+  const summaryMetas = loadCitationMeta(
     libraryDb,
-    citations.map((h) => h.id)
+    citations.slice(0, 60).map((h) => h.id)
   );
+  const settings = loadAiModelSettings(libraryDb);
+  const effectiveProvider: AskPhotosProviderChoice =
+    preferredProvider === 'auto' && settings.defaultAskProvider !== 'auto'
+      ? settings.defaultAskProvider
+      : preferredProvider;
 
-  if (preferredProvider === 'offline' || citations.length === 0) {
-    return { question, answer: buildOfflineRagAnswer(question, metas), mode: 'offline_rag', citations };
+  if (effectiveProvider === 'offline' || citations.length === 0) {
+    return {
+      question,
+      answer: buildOfflineRagAnswer(question, summaryMetas, citations.length),
+      mode: 'offline_rag',
+      modelUsed: 'FTS5 + MobileCLIP-S2',
+      citations,
+    };
   }
 
-  const contextLines = metas.map((m, i) => {
+  const allPlaces = [...new Set(summaryMetas.map((m) => m.place_city).filter(Boolean))].slice(0, 6);
+  const allPeople = [
+    ...new Set(summaryMetas.flatMap((m) => (m.people_names ? m.people_names.split(',') : [])).map((s) => s.trim()).filter(Boolean)),
+  ].slice(0, 8);
+  const dates = summaryMetas
+    .map((m) => formatCaptureDateIso(m.capture_ts_utc))
+    .filter((d): d is string => Boolean(d))
+    .sort();
+  const spanSummary = dates.length > 0 ? `${dates[0]} to ${dates[dates.length - 1]}` : 'undated';
+
+  const contextLines = summaryMetas.slice(0, 18).map((m, i) => {
     const d = formatCaptureDateIso(m.capture_ts_utc) ?? 'undated';
-    return `[${i + 1}] ${m.filename} (${d}${m.place_city ? `, ${m.place_city}` : ''}): caption="${m.caption ?? ''}" tags=${m.labels_json ?? '[]'} ocr="${(m.ocr_text ?? '').slice(0, 80)}"`;
+    const tags = m.labels_json ? m.labels_json.replace(/_/g, ' ') : '[]';
+    return `[${i + 1}] ${m.filename} [${m.media_type}] (${d}${m.place_city ? `, ${m.place_city}` : ''})${m.people_names ? ` people=[${m.people_names}]` : ''}: caption="${m.caption ?? ''}" tags=${tags} ocr="${(m.ocr_text ?? '').slice(0, 90)}"`;
   });
 
-  const ragPrompt = `Answer concisely citing [#] only from these retrieved photo records:\nQuestion: ${question}\n${contextLines.join('\n')}`;
+  const ragPrompt = [
+    `Answer the user's question concisely using ONLY these local library search matches (cite [#] where helpful).`,
+    `Library summary for query: ${citations.length} total matches · date span ${spanSummary} · locations=[${allPlaces.join(', ')}] · people=[${allPeople.join(', ')}]`,
+    `Question: ${question}`,
+    ...contextLines,
+  ].join('\n');
 
-  if (preferredProvider === 'ollama' || preferredProvider === 'codex' || preferredProvider === 'auto') {
+  let fallbackNote: string | null = null;
+
+  if (effectiveProvider === 'ollama' || effectiveProvider === 'auto' || effectiveProvider === 'codex' || effectiveProvider === 'claude') {
     const probes = await probeCliProviders();
-    const ollama = probes.find((p) => p.id === 'ollama');
-    if (preferredProvider === 'ollama' && ollama?.authenticated && ollama.models && ollama.models.length > 0) {
-      try {
-        const resp = await fetch('http://127.0.0.1:11434/api/generate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ model: ollama.models[0], prompt: ragPrompt, stream: false }),
-          signal: AbortSignal.timeout(15_000),
-        });
-        if (resp.ok) {
-          const data = (await resp.json()) as { response?: string };
-          if (data.response?.trim()) {
-            return { question, answer: data.response.trim(), mode: 'ollama', citations };
+    if (effectiveProvider === 'ollama' || effectiveProvider === 'auto') {
+      const ollama = probes.find((p) => p.id === 'ollama');
+      const ollamaModel = pickPreferredOllamaModel(ollama?.models, settings.selectedOllamaModel);
+      if (ollama?.authenticated && ollamaModel) {
+        try {
+          const resp = await fetch('http://127.0.0.1:11434/api/generate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model: ollamaModel, prompt: ragPrompt, stream: false }),
+            signal: AbortSignal.timeout(15_000),
+          });
+          if (resp.ok) {
+            const data = (await resp.json()) as { response?: string };
+            if (data.response?.trim()) {
+              return { question, answer: data.response.trim(), mode: 'ollama', modelUsed: ollamaModel, citations };
+            }
+          }
+          if (effectiveProvider === 'ollama') fallbackNote = `Ollama (${ollamaModel}) returned an empty response; showing Offline RAG.`;
+        } catch (err) {
+          if (effectiveProvider === 'ollama') {
+            fallbackNote = `Ollama unreachable (${err instanceof Error ? err.message : 'timeout'}); showing Offline RAG.`;
           }
         }
-      } catch {
-        // Fall through cleanly to offline RAG
+      } else if (effectiveProvider === 'ollama') {
+        fallbackNote = ollama?.detail || 'Ollama has no model running; showing Offline RAG.';
       }
     }
-    if (preferredProvider === 'codex') {
+
+    if (effectiveProvider === 'codex') {
       const codex = probes.find((p) => p.id === 'codex');
       if (codex?.authenticated) {
         try {
           const { stdout } = await execFileAsync('codex', ['exec', ragPrompt], { timeout: 25_000 });
-          if (stdout.trim()) return { question, answer: stdout.trim(), mode: 'codex', citations };
-        } catch {
-          // Fall through cleanly to offline RAG
+          if (stdout.trim()) return { question, answer: stdout.trim(), mode: 'codex', modelUsed: 'codex-cli', citations };
+        } catch (err) {
+          fallbackNote = `Codex CLI failed (${err instanceof Error ? err.message : 'timeout'}); showing Offline RAG.`;
         }
+      } else {
+        fallbackNote = codex?.detail || 'Codex CLI not logged in; showing Offline RAG.';
+      }
+    }
+
+    if (effectiveProvider === 'claude') {
+      const claude = probes.find((p) => p.id === 'claude');
+      if (claude?.authenticated) {
+        try {
+          const { stdout } = await execFileAsync('claude', ['-p', '--output-format', 'json', ragPrompt], {
+            timeout: 25_000,
+          });
+          const text = parseClaudeTextOutput(stdout);
+          if (text) return { question, answer: text, mode: 'claude', modelUsed: 'claude-cli', citations };
+        } catch (err) {
+          fallbackNote = `Claude CLI failed (${err instanceof Error ? err.message : 'timeout'}); showing Offline RAG.`;
+        }
+      } else {
+        fallbackNote = claude?.detail || 'Claude CLI not logged in; showing Offline RAG.';
       }
     }
   }
 
-  if (preferredProvider === 'gemini' || preferredProvider === 'openai' || preferredProvider === 'anthropic') {
-    const key = getKeychainApiKey(preferredProvider);
-    if (key && preferredProvider === 'gemini') {
+  if (effectiveProvider === 'gemini' || effectiveProvider === 'openai' || effectiveProvider === 'anthropic') {
+    const key = getKeychainApiKey(effectiveProvider);
+    if (!key) {
+      fallbackNote = `No ${effectiveProvider} API key saved in Keychain; showing Offline RAG.`;
+    } else if (effectiveProvider === 'gemini') {
+      const model = settings.selectedGeminiModel || 'gemini-2.5-flash';
       try {
         const resp = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(key)}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ contents: [{ parts: [{ text: ragPrompt }] }] }),
+            signal: AbortSignal.timeout(20_000),
           }
         );
         if (resp.ok) {
           const j = (await resp.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
           const text = j.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-          if (text) return { question, answer: text, mode: 'gemini', citations };
+          if (text) return { question, answer: text, mode: 'gemini', modelUsed: model, citations };
         }
-      } catch {
-        // Fall through cleanly to offline RAG
+        fallbackNote = `Gemini API HTTP ${resp.status}; showing Offline RAG.`;
+      } catch (err) {
+        fallbackNote = `Gemini request failed (${err instanceof Error ? err.message : 'network error'}); showing Offline RAG.`;
+      }
+    } else if (effectiveProvider === 'openai') {
+      const model = settings.selectedOpenaiModel || 'gpt-4o-mini';
+      try {
+        const resp = await fetch('https://api.openai.com/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+          body: JSON.stringify({ model, messages: [{ role: 'user', content: ragPrompt }] }),
+          signal: AbortSignal.timeout(20_000),
+        });
+        if (resp.ok) {
+          const j = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
+          const text = j.choices?.[0]?.message?.content?.trim();
+          if (text) return { question, answer: text, mode: 'openai', modelUsed: model, citations };
+        }
+        fallbackNote = `OpenAI API HTTP ${resp.status}; showing Offline RAG.`;
+      } catch (err) {
+        fallbackNote = `OpenAI request failed (${err instanceof Error ? err.message : 'network error'}); showing Offline RAG.`;
+      }
+    } else if (effectiveProvider === 'anthropic') {
+      const model = settings.selectedAnthropicModel || 'claude-3-5-haiku-latest';
+      try {
+        const resp = await fetch('https://api.anthropic.com/v1/messages', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': key,
+            'anthropic-version': '2023-06-01',
+          },
+          body: JSON.stringify({ model, max_tokens: 1024, messages: [{ role: 'user', content: ragPrompt }] }),
+          signal: AbortSignal.timeout(20_000),
+        });
+        if (resp.ok) {
+          const j = (await resp.json()) as { content?: Array<{ text?: string }> };
+          const text = j.content?.map((c) => c.text ?? '').join('\n').trim();
+          if (text) return { question, answer: text, mode: 'anthropic', modelUsed: model, citations };
+        }
+        fallbackNote = `Anthropic API HTTP ${resp.status}; showing Offline RAG.`;
+      } catch (err) {
+        fallbackNote = `Anthropic request failed (${err instanceof Error ? err.message : 'network error'}); showing Offline RAG.`;
       }
     }
   }
 
-  return { question, answer: buildOfflineRagAnswer(question, metas), mode: 'offline_rag', citations };
+  return {
+    question,
+    answer: buildOfflineRagAnswer(question, summaryMetas, citations.length),
+    mode: 'offline_rag',
+    modelUsed: 'FTS5 + MobileCLIP-S2',
+    fallbackNote,
+    citations,
+  };
 }
 
 export function registerAiOrgIpc(
@@ -452,33 +662,48 @@ export function registerAiOrgIpc(
     const [tierB, tierC] = await Promise.all([probeCliProviders(), Promise.resolve(listPaidApiStatuses())]);
     return {
       tierA: {
-        visionAvailable: process.platform === 'darwin',
-        mobileClipVisionReady: fs.existsSync(
-          resolveAppResource(appSupportDir, path.join('models', 'mobileclip_s2_vision.mlmodelc'))
-        ),
-        mobileClipTextReady: fs.existsSync(
-          resolveAppResource(appSupportDir, path.join('models', 'mobileclip_s2_text.mlmodelc'))
-        ),
+        visionAvailable: process.platform === 'darwin' || process.platform === 'win32',
+        mobileClipVisionReady: fs.existsSync(resolveModelPath(appSupportDir, 'mobileclip_s2_vision')),
+        mobileClipTextReady: fs.existsSync(resolveModelPath(appSupportDir, 'mobileclip_s2_text')),
         annotatedCount,
       },
       tierB,
       tierC,
+      settings: loadAiModelSettings(libraryDb),
+      modelOptions: TIER_C_MODEL_OPTIONS,
     };
   });
 
+  ipcMain.handle('ai:update-settings', (_ev, patch: Partial<AiModelSettings>) =>
+    saveAiModelSettings(libraryDb, patch ?? {})
+  );
   ipcMain.handle('ai:set-api-key', (_ev, provider: TierCProviderId, apiKey: string) =>
     setKeychainApiKey(provider, apiKey)
   );
   ipcMain.handle('ai:delete-api-key', (_ev, provider: TierCProviderId) => deleteKeychainApiKey(provider));
-  ipcMain.handle('ai:estimate-cost', (_ev, provider: TierBProviderId | TierCProviderId, limit = 60) =>
-    estimateEnrichmentCost(provider, limit)
-  );
+  ipcMain.handle('ai:estimate-cost', (_ev, provider: TierBProviderId | TierCProviderId, limit = 60, model?: string) => {
+    const s = loadAiModelSettings(libraryDb);
+    const chosen =
+      model ??
+      (provider === 'ollama'
+        ? s.selectedOllamaModel ?? undefined
+        : provider === 'gemini'
+          ? s.selectedGeminiModel
+          : provider === 'openai'
+            ? s.selectedOpenaiModel
+            : provider === 'anthropic'
+              ? s.selectedAnthropicModel
+              : undefined);
+    return estimateEnrichmentCost(provider, limit, chosen);
+  });
 
   ipcMain.handle('ai:run-tier-b', async (_ev, provider: TierBProviderId, limit = 30, model?: string) => {
-    await runTierAIndexing(libraryDb, vectorsDb, bridge, thumbCache, appSupportDir);
+    await runTierAIndexing(libraryDb, vectorsDb, bridge, thumbCache, appSupportDir, undefined, { batchLimit: limit });
     const sheets = await buildContactSheets(libraryDb, bridge, thumbCache, appSupportDir, { limit });
     if (sheets.length === 0) return { ok: true, provider, processed: 0, updated: 0, suggestedAlbums: [] };
-    return runTierBEnrichment(libraryDb, provider, sheets, { model });
+    const s = loadAiModelSettings(libraryDb);
+    const chosenModel = model ?? (provider === 'ollama' ? s.selectedOllamaModel ?? undefined : undefined);
+    return runTierBEnrichment(libraryDb, provider, sheets, { model: chosenModel });
   });
 
   ipcMain.handle(
@@ -486,7 +711,15 @@ export function registerAiOrgIpc(
     async (_ev, provider: TierCProviderId, confirmed: boolean, limit = 30, model?: string) => {
       const sheets = await buildContactSheets(libraryDb, bridge, thumbCache, appSupportDir, { limit });
       if (sheets.length === 0) return { ok: true, provider, processed: 0, updated: 0, suggestedAlbums: [] };
-      return runTierCEnrichment(libraryDb, provider, sheets, { confirmed, model });
+      const s = loadAiModelSettings(libraryDb);
+      const chosenModel =
+        model ??
+        (provider === 'gemini'
+          ? s.selectedGeminiModel
+          : provider === 'openai'
+            ? s.selectedOpenaiModel
+            : s.selectedAnthropicModel);
+      return runTierCEnrichment(libraryDb, provider, sheets, { confirmed, model: chosenModel });
     }
   );
 
@@ -498,7 +731,7 @@ export function registerAiOrgIpc(
   );
   ipcMain.handle(
     'ai:ask-photos',
-    (_ev, question: string, preferredProvider: 'auto' | 'offline' | TierBProviderId | TierCProviderId = 'auto') =>
+    (_ev, question: string, preferredProvider: AskPhotosProviderChoice = 'auto') =>
       answerAskPhotos(libraryDb, vectorsDb, bridge, mediaServer, appSupportDir, question, preferredProvider)
   );
 }

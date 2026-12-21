@@ -1,6 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  AiModelSettings,
   AlbumSortMode,
+  AskPhotosProviderChoice,
   BugSubmitRequest,
   DesktopApi,
   ExploreCategoryKey,
@@ -10,7 +12,9 @@ import type {
   OrganizeJobProgress,
   OrganizeMode,
   OrganizeTemplate,
+  RealtimeScanStatus,
   SetMediaLocationInput,
+  TierAProgress,
   TierBProviderId,
   TierCProviderId,
   TimelineFilter,
@@ -20,6 +24,9 @@ import type {
 
 const api: DesktopApi = {
   platform: process.platform,
+  minimizeWindow: () => ipcRenderer.invoke('app:window-minimize'),
+  toggleMaximizeWindow: () => ipcRenderer.invoke('app:window-toggle-maximize'),
+  closeWindow: () => ipcRenderer.invoke('app:window-close'),
   isWindowFullscreen: () => ipcRenderer.invoke('app:is-fullscreen'),
   onWindowFullscreenChange: (cb: (isFullscreen: boolean) => void) => {
     const listener = (_ev: Electron.IpcRendererEvent, isFullscreen: boolean) => cb(isFullscreen);
@@ -38,6 +45,9 @@ const api: DesktopApi = {
   getTimelineRange: (offset: number, limit: number, viewFilter: TimelineFilter = 'library') =>
     ipcRenderer.invoke('timeline:get-range', offset, limit, viewFilter),
   getMediaDetail: (mediaId: string) => ipcRenderer.invoke('timeline:get-detail', mediaId),
+  saveMediaEdit: (mediaId: string, editStateJson: string, renderedDataUrl: string) =>
+    ipcRenderer.invoke('media:save-edit', mediaId, editStateJson, renderedDataUrl),
+  revertMediaEdit: (mediaId: string) => ipcRenderer.invoke('media:revert-edit', mediaId),
   updateMediaMetadata: (mediaId: string, input: UpdateMediaMetadataInput) =>
     ipcRenderer.invoke('media:update-metadata', mediaId, input),
   extractMediaLocation: (mediaId: string) => ipcRenderer.invoke('media:extract-location', mediaId),
@@ -116,12 +126,21 @@ const api: DesktopApi = {
     };
   },
   runTierAIndexing: () => ipcRenderer.invoke('ai:index-tier-a'),
+  stopTierAIndexing: () => ipcRenderer.invoke('ai:stop-tier-a'),
+  onTierAProgress: (cb: (progress: TierAProgress) => void) => {
+    const listener = (_ev: Electron.IpcRendererEvent, progress: TierAProgress) => cb(progress);
+    ipcRenderer.on('ai:tier-a-progress', listener);
+    return () => {
+      ipcRenderer.removeListener('ai:tier-a-progress', listener);
+    };
+  },
   searchMedia: (query: string) => ipcRenderer.invoke('ai:search', query),
   probeAiProviders: () => ipcRenderer.invoke('ai:probe-providers'),
+  updateAiSettings: (patch: Partial<AiModelSettings>) => ipcRenderer.invoke('ai:update-settings', patch),
   setPaidApiKey: (provider: TierCProviderId, apiKey: string) => ipcRenderer.invoke('ai:set-api-key', provider, apiKey),
   deletePaidApiKey: (provider: TierCProviderId) => ipcRenderer.invoke('ai:delete-api-key', provider),
-  estimateAiCost: (provider: TierBProviderId | TierCProviderId, limit = 60) =>
-    ipcRenderer.invoke('ai:estimate-cost', provider, limit),
+  estimateAiCost: (provider: TierBProviderId | TierCProviderId, limit = 60, model?: string) =>
+    ipcRenderer.invoke('ai:estimate-cost', provider, limit, model),
   runTierBEnrichment: (provider: TierBProviderId, limit = 30, model?: string) =>
     ipcRenderer.invoke('ai:run-tier-b', provider, limit, model),
   runTierCEnrichment: (provider: TierCProviderId, confirmed: boolean, limit = 30, model?: string) =>
@@ -129,12 +148,23 @@ const api: DesktopApi = {
   getExploreSummary: () => ipcRenderer.invoke('ai:get-explore-summary'),
   getExploreCategoryItems: (categoryKey: ExploreCategoryKey, limit?: number, offset?: number) =>
     ipcRenderer.invoke('ai:get-category-items', categoryKey, limit, offset),
-  askPhotos: (question: string, preferredProvider = 'auto') =>
+  askPhotos: (question: string, preferredProvider: AskPhotosProviderChoice = 'auto') =>
     ipcRenderer.invoke('ai:ask-photos', question, preferredProvider),
   runDedupeScan: () => ipcRenderer.invoke('dupes:run-scan'),
   listDuplicateGroups: () => ipcRenderer.invoke('dupes:list-groups'),
   keepDuplicatePick: (stackId: string, keeperId: string) => ipcRenderer.invoke('dupes:keep-pick', stackId, keeperId),
   listDrives: () => ipcRenderer.invoke('drives:list'),
+  getRealtimeScanStatus: () => ipcRenderer.invoke('drives:get-realtime-status'),
+  setRealtimeScanSettings: (opts: { autoScanConnected?: boolean; autoIndexNewDrives?: boolean }) =>
+    ipcRenderer.invoke('drives:set-realtime-settings', opts),
+  scanConnectedNow: () => ipcRenderer.invoke('drives:scan-connected-now'),
+  onRealtimeScanStatus: (cb: (status: RealtimeScanStatus) => void) => {
+    const listener = (_ev: Electron.IpcRendererEvent, status: RealtimeScanStatus) => cb(status);
+    ipcRenderer.on('drives:scan-status', listener);
+    return () => {
+      ipcRenderer.removeListener('drives:scan-status', listener);
+    };
+  },
   pickFolder: () => ipcRenderer.invoke('drives:pick-folder'),
   addWatchRoot: (folderPath: string) => ipcRenderer.invoke('drives:add-watch-root', folderPath),
   scanWatchRoot: (rootId: string) => ipcRenderer.invoke('drives:scan-root', rootId),
@@ -146,6 +176,11 @@ const api: DesktopApi = {
       ipcRenderer.removeListener('drives:updated', listener);
     };
   },
+  openPathInFinder: (targetPath: string) => ipcRenderer.invoke('drives:open-path', targetPath),
+  pickItemsToCopy: () => ipcRenderer.invoke('organize:pick-copy-items'),
+  measureItemsToCopy: (paths: string[]) => ipcRenderer.invoke('organize:measure-copy-items', paths),
+  copyItemsToDrive: (opts: { sourcePaths: string[]; targetDir: string; targetLabel?: string }) =>
+    ipcRenderer.invoke('organize:copy-items-to-drive', opts),
   listConnectedDevicesForImport: () => ipcRenderer.invoke('organize:list-devices'),
   planDriveArrange: (opts: {
     sourceDir: string;

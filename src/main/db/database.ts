@@ -297,6 +297,19 @@ export function resolveAppResource(appSupportDir: string, relPath: string): stri
   return userPath;
 }
 
+export function resolveModelPath(
+  appSupportDir: string,
+  baseName: 'w600k_r50' | 'mobileclip_s2_vision' | 'mobileclip_s2_text'
+): string {
+  const preferredExt = process.platform === 'darwin' ? '.mlmodelc' : '.onnx';
+  const fallbackExt = process.platform === 'darwin' ? '.onnx' : '.mlmodelc';
+  const preferred = resolveAppResource(appSupportDir, path.join('models', `${baseName}${preferredExt}`));
+  if (fs.existsSync(preferred)) return preferred;
+  const fallback = resolveAppResource(appSupportDir, path.join('models', `${baseName}${fallbackExt}`));
+  if (fs.existsSync(fallback)) return fallback;
+  return preferred;
+}
+
 function configurePragmas(db: Database.Database): void {
   db.pragma('journal_mode = WAL');
   db.pragma('synchronous = NORMAL');
@@ -348,6 +361,18 @@ export function openDatabases(appSupportDir = getDefaultAppSupportDir()): AppDat
   }
   if (!colNames.has('date_offset_sec')) {
     libraryDb.exec('ALTER TABLE media_items ADD COLUMN date_offset_sec INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!colNames.has('last_viewed_at')) {
+    libraryDb.exec('ALTER TABLE media_items ADD COLUMN last_viewed_at INTEGER;');
+  }
+  if (!colNames.has('edit_adjustments_json')) {
+    libraryDb.exec('ALTER TABLE media_items ADD COLUMN edit_adjustments_json TEXT;');
+  }
+  if (!colNames.has('edited_preview_path')) {
+    libraryDb.exec('ALTER TABLE media_items ADD COLUMN edited_preview_path TEXT;');
+  }
+  if (!colNames.has('last_edited_at')) {
+    libraryDb.exec('ALTER TABLE media_items ADD COLUMN last_edited_at INTEGER;');
   }
   libraryDb.exec(
     "CREATE INDEX IF NOT EXISTS idx_media_face_scan ON media_items(is_trashed, media_type, face_scanned_at) WHERE is_trashed = 0 AND media_type IN ('photo', 'raw');"

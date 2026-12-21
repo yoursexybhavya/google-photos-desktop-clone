@@ -21,14 +21,15 @@ export interface VideoResolveResult {
 const inFlightTranscodes = new Map<string, Promise<VideoResolveResult>>();
 
 function findBinary(name: string): string {
+  const exeName = process.platform === 'win32' && !name.toLowerCase().endsWith('.exe') ? `${name}.exe` : name;
   const resBase = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
   const candidates = [
-    ...(resBase ? [path.join(resBase, 'bin', name)] : []),
-    `/opt/homebrew/bin/${name}`,
-    `/usr/local/bin/${name}`,
+    ...(resBase ? [path.join(resBase, 'bin', exeName), path.join(resBase, 'bin', name)] : []),
+    ...(process.platform === 'darwin' ? [`/opt/homebrew/bin/${name}`, `/usr/local/bin/${name}`] : []),
+    exeName,
     name,
   ];
-  return candidates.find((p) => fs.existsSync(p)) ?? name;
+  return candidates.find((p) => fs.existsSync(p)) ?? exeName;
 }
 
 export async function probeVideoCodecs(sourcePath: string): Promise<VideoPlayability> {
@@ -37,12 +38,11 @@ export async function probeVideoCodecs(sourcePath: string): Promise<VideoPlayabi
   const ffprobeBin = findBinary('ffprobe');
 
   try {
-    const { stdout } = await execFileAsync(ffprobeBin, [
-      '-v', 'quiet',
-      '-print_format', 'json',
-      '-show_streams',
-      sourcePath,
-    ]);
+    const { stdout } = await execFileAsync(
+      ffprobeBin,
+      ['-v', 'quiet', '-print_format', 'json', '-show_streams', sourcePath],
+      { windowsHide: true }
+    );
     const parsed = JSON.parse(stdout) as { streams?: Array<{ codec_type?: string; codec_name?: string }> };
     const streams = parsed.streams ?? [];
     const videoCodec = streams.find((s) => s.codec_type === 'video')?.codec_name?.toLowerCase() ?? null;
@@ -111,7 +111,7 @@ export async function resolvePlayableVideo(
           await execFileAsync(
             ffmpegBin,
             [...commonHead, '-c:v', 'h264_videotoolbox', '-b:v', '6M', '-pix_fmt', 'yuv420p', ...tailAudio],
-            { maxBuffer: 8 * 1024 * 1024 }
+            { maxBuffer: 8 * 1024 * 1024, windowsHide: true }
           );
           transcodedOk = fs.existsSync(tmpPath) && fs.statSync(tmpPath).size > 0;
         } catch {
@@ -123,7 +123,7 @@ export async function resolvePlayableVideo(
         await execFileAsync(
           ffmpegBin,
           [...commonHead, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-pix_fmt', 'yuv420p', ...tailAudio],
-          { maxBuffer: 8 * 1024 * 1024 }
+          { maxBuffer: 8 * 1024 * 1024, windowsHide: true }
         );
       }
 

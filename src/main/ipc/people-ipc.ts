@@ -14,7 +14,7 @@ import {
   TimelineItemDescriptor,
 } from '../../shared/platform-bridge';
 import { rebuildFtsRow } from '../db/fts-sync';
-import { resolveAppResource } from '../db/database';
+import { resolveModelPath } from '../db/database';
 import { LocalMediaServer } from '../media-server';
 import { ThumbCacheManager } from '../cache/thumb-cache';
 import {
@@ -26,6 +26,7 @@ import {
   computeNormalizedCentroid,
   cosineSimilarity,
   float32ArrayToBlob,
+  getConfiguredFaceThreshold,
 } from '../faces/clusterer';
 
 export function ensureCleanFaceClustersIfPolluted(db: Database.Database): void {
@@ -381,9 +382,9 @@ export async function detectAndClusterMediaIds(
   includePets = false,
   options: { incremental?: boolean } = {}
 ): Promise<{ processed: number; facesDetected: number; clustersCount: number }> {
-  const modelPath = resolveAppResource(appSupportDir, path.join('models', 'w600k_r50.mlmodelc'));
+  const modelPath = resolveModelPath(appSupportDir, 'w600k_r50');
   if (!fs.existsSync(modelPath)) {
-    throw new Error(`ArcFace CoreML model missing at ${modelPath}. Run uv run scripts/prepare-models.py --target arcface`);
+    throw new Error(`ArcFace model missing at ${modelPath}. Run uv run scripts/prepare-models.py --target arcface`);
   }
   const facesCacheDir = path.join(appSupportDir, 'cache', 'faces');
   fs.mkdirSync(facesCacheDir, { recursive: true });
@@ -401,6 +402,59 @@ export async function detectAndClusterMediaIds(
      VALUES (?, ?, ?, 'pet', 'none', ?, 1, ?)`
   );
   const markScanned = db.prepare('UPDATE media_items SET face_scanned_at = ? WHERE media_id = ?');
+  const clipModelPath = includePets ? resolveModelPath(appSupportDir, 'mobileclip_s2_vision') : '';
+  const hasClipModel = includePets && fs.existsSync(clipModelPath);
+
+  const assignOrCreatePetCluster = (
+    petFaceId: string,
+    petLabel: string,
+    petEmbBlob: Buffer,
+    petVec: Float32Array | null,
+    now: number
+  ): string => {
+    if (petVec) {
+      const existingPets = db
+        .prepare(
+          `SELECT cluster_id, cover_face_id, centroid_blob, face_count
+           FROM person_clusters
+           WHERE entity_type = 'pet' AND centroid_blob IS NOT NULL AND face_count > 0`
+        )
+        .all() as Array<{ cluster_id: string; cover_face_id: string | null; centroid_blob: Buffer; face_count: number }>;
+      let bestId: string | null = null;
+      let bestSim = 0.74;
+      for (const c of existingPets) {
+        const cent = blobToFloat32Array(c.centroid_blob);
+        let norm = 0;
+        for (let i = 0; i < cent.length; i++) norm += cent[i] * cent[i];
+        if (norm < 0.01) continue; // skip legacy zero-vector pet rows
+        const sim = cosineSimilarity(petVec, cent);
+        if (sim >= bestSim) {
+          bestSim = sim;
+          bestId = c.cluster_id;
+        }
+      }
+      if (bestId) {
+        const prevFaces = db
+          .prepare('SELECT embedding_blob FROM faces WHERE cluster_id = ?')
+          .all(bestId) as Array<{ embedding_blob: Buffer }>;
+        const vecs = [...prevFaces.map((f) => blobToFloat32Array(f.embedding_blob)), petVec].filter((v) => {
+          let s = 0;
+          for (let i = 0; i < v.length; i++) s += v[i] * v[i];
+          return s > 0.01;
+        });
+        const nextCent = computeNormalizedCentroid(vecs);
+        db.prepare('UPDATE person_clusters SET centroid_blob = ?, face_count = face_count + 1, updated_at = ? WHERE cluster_id = ?').run(
+          nextCent,
+          now,
+          bestId
+        );
+        return bestId;
+      }
+    }
+    const petClusterId = crypto.randomUUID();
+    insPetCluster.run(petClusterId, petLabel, petFaceId, petEmbBlob, now);
+    return petClusterId;
+  };
 
   for (const mediaId of mediaIds) {
     const row = db
@@ -437,6 +491,39 @@ export async function detectAndClusterMediaIds(
     });
     processed++;
 
+    const petEmbeddings: Array<{
+      faceId: string;
+      label: string;
+      confidence: number;
+      bboxNorm: { x: number; y: number; w: number; h: number };
+      blob: Buffer;
+      vec: Float32Array | null;
+    }> = [];
+    if (includePets && detection.pets) {
+      for (const p of detection.pets) {
+        let vecArr: number[] | null = null;
+        if (hasClipModel && fs.existsSync(p.avatarPath)) {
+          try {
+            const emb = await bridge.embedImage(p.avatarPath, clipModelPath, 'image/jpeg');
+            if (Array.isArray(emb.embedding) && emb.embedding.length === 512) {
+              vecArr = emb.embedding;
+            }
+          } catch {
+            vecArr = null;
+          }
+        }
+        const blob = vecArr ? float32ArrayToBlob(vecArr) : Buffer.alloc(512 * 4);
+        petEmbeddings.push({
+          faceId: p.faceId,
+          label: p.label,
+          confidence: p.confidence,
+          bboxNorm: p.bboxNorm,
+          blob,
+          vec: vecArr ? new Float32Array(vecArr) : null,
+        });
+      }
+    }
+
     const now = Date.now();
     const tx = db.transaction(() => {
       for (const f of detection.faces) {
@@ -452,13 +539,9 @@ export async function detectAndClusterMediaIds(
         insertedFaceIds.push(f.faceId);
         facesDetected++;
       }
-      if (includePets && detection.pets) {
-        for (const p of detection.pets) {
-          const petClusterId = crypto.randomUUID();
-          const zeroVec = Buffer.alloc(512 * 4);
-          insPetCluster.run(petClusterId, p.label, p.faceId, zeroVec, now);
-          insFace.run(p.faceId, mediaId, petClusterId, JSON.stringify(p.bboxNorm), p.confidence, zeroVec, now);
-        }
+      for (const p of petEmbeddings) {
+        const petClusterId = assignOrCreatePetCluster(p.faceId, p.label, p.blob, p.vec, now);
+        insFace.run(p.faceId, mediaId, petClusterId, JSON.stringify(p.bboxNorm), p.confidence, p.blob, now);
       }
       markScanned.run(now, mediaId);
     });
@@ -470,9 +553,10 @@ export async function detectAndClusterMediaIds(
     }
   }
 
+  const faceThreshold = getConfiguredFaceThreshold(db);
   const clustersCount = options.incremental
-    ? assignIncrementalFaces(db, insertedFaceIds).clustersCount
-    : clusterAllFaces(db).clustersCount;
+    ? assignIncrementalFaces(db, insertedFaceIds, faceThreshold).clustersCount
+    : clusterAllFaces(db, faceThreshold).clustersCount;
   return { processed, facesDetected, clustersCount };
 }
 

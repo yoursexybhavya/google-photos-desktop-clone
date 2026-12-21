@@ -1,14 +1,7 @@
 import type Database from 'better-sqlite3';
+import type { SmartCollectionCounts } from '../../shared/platform-bridge';
 
-export interface SmartCollectionCounts {
-  favorites: number;
-  videos: number;
-  screenshots: number;
-  documents: number;
-  recentlyAdded: number;
-  archive: number;
-  trash: number;
-}
+export type { SmartCollectionCounts };
 
 const KNOWN_SCREENSHOT_HEIGHTS = new Set([1334, 1792, 1920, 2096, 2208, 2340, 2436, 2532, 2556, 2622, 2688, 2778, 2796, 2868]);
 
@@ -219,22 +212,33 @@ export function getSmartCollectionCounts(db: Database.Database): SmartCollection
       `SELECT
          SUM(CASE WHEN m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.is_favorite = 1 THEN 1 ELSE 0 END) AS favorites,
          SUM(CASE WHEN m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.media_type = 'video' THEN 1 ELSE 0 END) AS videos,
+         SUM(CASE WHEN m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND (m.media_type = 'photo' AND (LOWER(COALESCE(m.exif_json,'')) LIKE '%portrait%' OR EXISTS (SELECT 1 FROM faces f WHERE f.media_id = m.media_id))) THEN 1 ELSE 0 END) AS portrait,
+         SUM(CASE WHEN m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.media_type = 'raw' THEN 1 ELSE 0 END) AS raw_cnt,
          SUM(CASE WHEN m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND (m.is_screenshot = 1 OR a.doc_type = 'screenshot') THEN 1 ELSE 0 END) AS screenshots,
          SUM(CASE WHEN m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.is_document = 1 AND m.media_type != 'video' THEN 1 ELSE 0 END) AS documents,
+         SUM(CASE WHEN m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.camera_make IS NOT NULL AND m.camera_make != '' THEN 1 ELSE 0 END) AS captured_by_me,
          SUM(CASE WHEN m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 THEN 1 ELSE 0 END) AS recently_added,
+         SUM(CASE WHEN m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.last_viewed_at IS NOT NULL THEN 1 ELSE 0 END) AS recently_viewed,
+         SUM(CASE WHEN m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.last_edited_at IS NOT NULL THEN 1 ELSE 0 END) AS recently_edited,
          SUM(CASE WHEN m.is_trashed = 0 AND m.is_archived = 1 AND m.is_hidden_companion = 0 THEN 1 ELSE 0 END) AS archive,
          SUM(CASE WHEN m.is_trashed = 1 AND m.is_hidden_companion = 0 THEN 1 ELSE 0 END) AS trash
        FROM media_items m
-       LEFT JOIN ai_annotations a ON a.media_id = m.media_id`
+       LEFT JOIN ai_annotations a ON a.media_id = m.media_id
+       WHERE m.presence_state != 'missing'`
     )
     .get() as Record<string, number | null>;
 
   return {
     favorites: Number(row.favorites ?? 0),
     videos: Number(row.videos ?? 0),
+    portrait: Number(row.portrait ?? 0),
+    raw: Number(row.raw_cnt ?? 0),
     screenshots: Number(row.screenshots ?? 0),
     documents: Number(row.documents ?? 0),
+    capturedByMe: Number(row.captured_by_me ?? 0),
     recentlyAdded: Number(row.recently_added ?? 0),
+    recentlyViewed: Number(row.recently_viewed ?? 0),
+    recentlyEdited: Number(row.recently_edited ?? 0),
     archive: Number(row.archive ?? 0),
     trash: Number(row.trash ?? 0),
   };

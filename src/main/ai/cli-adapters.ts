@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import type Database from 'better-sqlite3';
 import type {
@@ -12,6 +14,15 @@ import type { BuiltContactSheet } from './contact-sheets';
 
 const execFileAsync = promisify(execFile);
 
+const GUARD_OR_EMBED_RE = /(macguard|guard|embed|nomic|bge-|e5-)/i;
+
+export function pickPreferredOllamaModel(models?: string[], savedModel?: string | null): string | null {
+  if (!models || models.length === 0) return null;
+  if (savedModel && models.includes(savedModel)) return savedModel;
+  const general = models.find((m) => !GUARD_OR_EMBED_RE.test(m));
+  return general ?? models[0];
+}
+
 export interface ParsedTileAnnotation {
   tile_index: number;
   tags: string[];
@@ -22,13 +33,22 @@ export interface ParsedTileAnnotation {
 }
 
 function augmentedEnv(): NodeJS.ProcessEnv {
+  if (process.platform === 'win32') {
+    const localApp = process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local');
+    const extras = [
+      path.join(os.homedir(), '.local', 'bin'),
+      path.join(localApp, 'Programs', 'Ollama'),
+      path.join(process.env.APPDATA ?? path.join(os.homedir(), 'AppData', 'Roaming'), 'npm'),
+    ];
+    return { ...process.env, PATH: `${extras.join(path.delimiter)}${path.delimiter}${process.env.PATH ?? ''}` };
+  }
   const extra = `${process.env.HOME ?? ''}/.local/bin:/opt/homebrew/bin:/usr/local/bin`;
-  return { ...process.env, PATH: `${extra}:${process.env.PATH ?? ''}` };
+  return { ...process.env, PATH: `${extra}${path.delimiter}${process.env.PATH ?? ''}` };
 }
 
 async function execQuiet(cmd: string, args: string[], timeoutMs = 1500): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   try {
-    const { stdout, stderr } = await execFileAsync(cmd, args, { timeout: timeoutMs, env: augmentedEnv() });
+    const { stdout, stderr } = await execFileAsync(cmd, args, { timeout: timeoutMs, env: augmentedEnv(), windowsHide: true });
     return { ok: true, stdout: stdout.trim(), stderr: stderr.trim() };
   } catch (err) {
     const e = err as { stdout?: string; stderr?: string; message?: string };
@@ -249,7 +269,7 @@ export async function runTierBEnrichment(
         if (!res.ok && !res.stdout) throw new Error(res.stderr || 'claude CLI failed');
         rawText = res.stdout;
       } else {
-        const model = options.model ?? status.models?.[0] ?? 'qwen2.5:3b';
+        const model = pickPreferredOllamaModel(status.models, options.model) ?? 'qwen2.5:3b';
         const imgB64 = fs.readFileSync(sheet.sheetPath).toString('base64');
         const resp = await fetch('http://127.0.0.1:11434/api/generate', {
           method: 'POST',

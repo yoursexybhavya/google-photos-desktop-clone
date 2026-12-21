@@ -185,8 +185,13 @@ export class LocalMediaServer {
     this.port = 0;
   }
 
-  getMediaUrl(mediaId: string, tier: 'grid' | 'preview' | 'original' = 'grid'): string {
-    return `http://127.0.0.1:${this.port}/media/${encodeURIComponent(mediaId)}?tier=${tier}&token=${this.token}`;
+  getMediaUrl(
+    mediaId: string,
+    tier: 'grid' | 'preview' | 'original' = 'grid',
+    opts?: { unedited?: boolean; version?: number | null }
+  ): string {
+    const extra = `${opts?.unedited ? '&unedited=1' : ''}${typeof opts?.version === 'number' ? `&v=${opts.version}` : ''}`;
+    return `http://127.0.0.1:${this.port}/media/${encodeURIComponent(mediaId)}?tier=${tier}&token=${this.token}${extra}`;
   }
 
   getAssetUrl(relAssetPath: string): string {
@@ -288,9 +293,19 @@ export class LocalMediaServer {
       const mediaId = decodeURIComponent(match[1]);
       const tierParam = url.searchParams.get('tier') ?? 'grid';
       const rawParam = url.searchParams.get('raw') === '1';
+      const uneditedParam = url.searchParams.get('unedited') === '1';
 
       if (tierParam === 'grid' || tierParam === 'preview') {
         try {
+          if (!uneditedParam) {
+            const editRow = this.db
+              .prepare('SELECT edited_preview_path FROM media_items WHERE media_id = ?')
+              .get(mediaId) as { edited_preview_path: string | null } | undefined;
+            if (editRow?.edited_preview_path && fs.existsSync(editRow.edited_preview_path)) {
+              this.streamFile(req, res, editRow.edited_preview_path, 'image/jpeg', 'private, no-cache');
+              return;
+            }
+          }
           const thumbPath = await this.thumbCache.ensureThumbnail(mediaId, tierParam);
           this.streamFile(req, res, thumbPath, 'image/jpeg', 'private, max-age=86400');
         } catch (err) {

@@ -47,6 +47,8 @@ function getFallbackManifestUrl(): string | null {
 export async function fetchLatestRelease(platform = process.platform): Promise<ReleaseAssetInfo | null> {
   const candidates = [getManifestUrl(), getFallbackManifestUrl()].filter((u): u is string => Boolean(u));
   let resp: Response | null = null;
+  let lastNetworkError: Error | null = null;
+  let saw404 = false;
   for (const url of candidates) {
     try {
       const attempt = await fetch(url, {
@@ -57,11 +59,21 @@ export async function fetchLatestRelease(platform = process.platform): Promise<R
         resp = attempt;
         break;
       }
-    } catch {
-      // Try next manifest endpoint when fallback is configured.
+      if (attempt.status === 404) {
+        saw404 = true;
+      } else {
+        lastNetworkError = new Error(`Update server responded HTTP ${attempt.status}`);
+      }
+    } catch (err) {
+      lastNetworkError = err instanceof Error ? err : new Error(String(err));
     }
   }
-  if (!resp || !resp.ok) return null;
+  if (!resp || !resp.ok) {
+    if (!saw404 && lastNetworkError) {
+      throw lastNetworkError;
+    }
+    return null;
+  }
   const data = (await resp.json()) as {
     version?: string;
     tag_name?: string;
@@ -171,7 +183,27 @@ export function launchDetachedUpdaterSwap(stagedPath: string, targetPath: string
     return;
   }
   if (process.platform === 'win32') {
-    const child = spawn(stagedPath, ['/S'], { detached: true, stdio: 'ignore' });
+    const pid = process.pid;
+    const escapedStaged = stagedPath.replace(/'/g, "''");
+    const escapedTarget = targetPath.replace(/'/g, "''");
+    const psScript = [
+      `$deadline = (Get-Date).AddSeconds(20)`,
+      `while ((Get-Process -Id ${pid} -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 200 }`,
+      `$proc = Start-Process -FilePath '${escapedStaged}' -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden`,
+      `$launchExe = '${escapedTarget}'`,
+      `if (-not (Test-Path $launchExe)) {`,
+      `  $fallback = Join-Path $env:LOCALAPPDATA 'Programs\\FOTOSK\\FOTOSK.exe'`,
+      `  if (Test-Path $fallback) { $launchExe = $fallback }`,
+      `}`,
+      `if (Test-Path $launchExe) { Start-Process -FilePath $launchExe }`,
+    ].join('\r\n');
+    const psPath = path.join(os.tmpdir(), `fotosk-apply-update-${pid}.ps1`);
+    fs.writeFileSync(psPath, psScript, 'utf8');
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', psPath],
+      { detached: true, stdio: 'ignore', windowsHide: true }
+    );
     child.unref();
   }
 }
@@ -244,7 +276,7 @@ export class AutoUpdateService {
     const targetBundle = resolveInstalledBundlePath();
     if (!targetBundle) return false;
     launchDetachedUpdaterSwap(this.stagedPath, targetBundle);
-    app.exit(0);
+    app.quit();
     return true;
   }
 

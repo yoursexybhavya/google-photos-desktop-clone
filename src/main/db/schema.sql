@@ -84,6 +84,10 @@ CREATE TABLE IF NOT EXISTS media_items (
     custom_caption      TEXT,
     custom_keywords_json TEXT,
     date_offset_sec     INTEGER NOT NULL DEFAULT 0,
+    last_viewed_at      INTEGER,
+    edit_adjustments_json TEXT,
+    edited_preview_path TEXT,
+    last_edited_at      INTEGER,
     UNIQUE(volume_id, relative_path)
 );
 

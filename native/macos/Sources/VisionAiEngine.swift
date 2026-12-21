@@ -172,7 +172,15 @@ enum VisionAiEngine {
             return nil
         }
         ctx.interpolationQuality = .high
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: sz, height: sz))
+        let iw = CGFloat(cgImage.width)
+        let ih = CGFloat(cgImage.height)
+        let fSz = CGFloat(sz)
+        let scale = max(fSz / max(1.0, iw), fSz / max(1.0, ih))
+        let dw = iw * scale
+        let dh = ih * scale
+        let dx = (fSz - dw) * 0.5
+        let dy = (fSz - dh) * 0.5
+        ctx.draw(cgImage, in: CGRect(x: dx, y: dy, width: dw, height: dh))
 
         guard let inputArr = try? MLMultiArray(shape: [1, 3, 256, 256], dataType: .float32) else {
             return nil

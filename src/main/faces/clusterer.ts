@@ -1,10 +1,29 @@
 import crypto from 'node:crypto';
 import type Database from 'better-sqlite3';
+import type { FaceSensitivityMode } from '../../shared/platform-bridge';
 
 export const FACE_COSINE_THRESHOLD = 0.58;
 export const CLUSTERING_MIN_QUALITY = 0.28;
 const CORE_CENTROID_MIN_QUALITY = 0.38;
 const LARGE_FACE_CLUSTER_SWITCH = 800;
+
+export const FACE_SENSITIVITY_THRESHOLDS: Record<FaceSensitivityMode, number> = {
+  strict: 0.64,
+  balanced: 0.58,
+  inclusive: 0.50,
+};
+
+export function getConfiguredFaceThreshold(db: Database.Database): number {
+  try {
+    const row = db
+      .prepare("SELECT value FROM app_settings WHERE key = 'ai_face_sensitivity'")
+      .get() as { value: string } | undefined;
+    const mode = (row?.value ?? 'balanced') as FaceSensitivityMode;
+    return FACE_SENSITIVITY_THRESHOLDS[mode] ?? FACE_COSINE_THRESHOLD;
+  } catch {
+    return FACE_COSINE_THRESHOLD;
+  }
+}
 
 interface ParsedBboxCenter {
   cx: number;
@@ -87,7 +106,7 @@ export function canonicalPair(a: string, b: string): [string, string] {
  * using cosine similarity graph components while strictly obeying face_constraints
  * (`must_not_link`, `must_link` with canonical face_id_a < face_id_b).
  */
-export function clusterAllFaces(db: Database.Database, threshold = FACE_COSINE_THRESHOLD): { clustersCount: number; facesAssigned: number } {
+export function clusterAllFaces(db: Database.Database, threshold = getConfiguredFaceThreshold(db)): { clustersCount: number; facesAssigned: number } {
   const allFaces = db
     .prepare(
       `SELECT f.face_id, f.media_id, f.cluster_id, f.quality_score, f.bbox_norm_json, f.embedding_blob, f.is_manual_override,
@@ -519,7 +538,7 @@ function clusterLargeFacesCentroid(
   }
 
   // Assign remaining faces sorted by highest quality_score so crisp frontal faces anchor centroids
-  const seedGuard = Math.max(0.46, threshold - 0.1);
+  const seedGuard = threshold <= 0.52 ? 0.38 : Math.max(0.46, threshold - 0.1);
   const remaining = faces
     .filter((f) => !assigned.has(f.face_id))
     .sort((a, b) => b.quality_score - a.quality_score);
@@ -551,7 +570,8 @@ function clusterLargeFacesCentroid(
   }
 
   // Merge strictly compatible centroids in O(K^2) with reciprocal seed check
-  const mergeThresh = Math.max(threshold + 0.06, 0.64);
+  const mergeThresh = threshold <= 0.52 ? 0.57 : Math.max(threshold + 0.06, 0.64);
+  const mergeSeedGuard = threshold <= 0.52 ? 0.44 : 0.56;
   let activeGroups = groups.filter((g) => g.faces.length > 0).sort((a, b) => b.faces.length - a.faces.length);
   for (let i = 0; i < activeGroups.length; i++) {
     const gi = activeGroups[i];
@@ -562,8 +582,8 @@ function clusterLargeFacesCentroid(
       const sim = cosineSimilarity(gi.centroid, gj.centroid);
       if (
         sim >= mergeThresh &&
-        cosineSimilarity(gi.seedVec, gj.centroid) >= 0.56 &&
-        cosineSimilarity(gj.seedVec, gi.centroid) >= 0.56 &&
+        cosineSimilarity(gi.seedVec, gj.centroid) >= mergeSeedGuard &&
+        cosineSimilarity(gj.seedVec, gi.centroid) >= mergeSeedGuard &&
         !groupsConflict(gi, gj, mustNotMap, sim)
       ) {
         for (const fid of gj.faces) {

@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
-import type { AskPhotosResult, TierBProviderId, TierCProviderId } from '../../../shared/platform-bridge';
+import type { AskPhotosProviderChoice, AskPhotosResult } from '../../../shared/platform-bridge';
 import { LightboxModal } from '../lightbox/LightboxModal';
 import { Icon } from '../../icons';
 
 export function AskPhotosView({ onMutatedSummary }: { onMutatedSummary?: () => void } = {}): React.ReactElement {
   const [question, setQuestion] = useState('');
-  const [provider, setProvider] = useState<'auto' | 'offline' | TierBProviderId | TierCProviderId>('auto');
+  const [provider, setProvider] = useState<AskPhotosProviderChoice>('auto');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<AskPhotosResult | null>(null);
   const [lightboxId, setLightboxId] = useState<string | null>(null);
@@ -36,15 +36,18 @@ export function AskPhotosView({ onMutatedSummary }: { onMutatedSummary?: () => v
         />
         <select
           value={provider}
-          onChange={(e) => setProvider(e.target.value as typeof provider)}
+          onChange={(e) => setProvider(e.target.value as AskPhotosProviderChoice)}
           className="input"
           style={{ width: 'auto', padding: '8px 28px 8px 12px' }}
         >
-          <option value="auto">Auto (Offline RAG / Local CLI)</option>
+          <option value="auto">Auto (Ollama / Configured Default)</option>
           <option value="offline">100% Offline RAG</option>
           <option value="ollama">Ollama Local LLM</option>
           <option value="codex">Codex CLI</option>
-          <option value="gemini">Gemini API (Keychain)</option>
+          <option value="claude">Claude Code CLI</option>
+          <option value="gemini">Gemini API (Saved Key)</option>
+          <option value="openai">OpenAI API (Saved Key)</option>
+          <option value="anthropic">Anthropic API (Saved Key)</option>
         </select>
         <button
           type="submit"
@@ -71,25 +74,33 @@ export function AskPhotosView({ onMutatedSummary }: { onMutatedSummary?: () => v
           <div className="ask-body">
             <span className="ask-mode">
               <Icon name="sparkles" size={11} />
-              Mode: {result.mode}
+              Mode: {result.mode}{result.modelUsed ? ` · ${result.modelUsed}` : ''}
             </span>
+            {result.fallbackNote && (
+              <div className="muted" style={{ fontSize: 11.5, marginTop: 4 }}>{result.fallbackNote}</div>
+            )}
             <div className="ab-q">{result.question}</div>
             <div data-testid="ask-photos-answer" className="ab-a">{result.answer}</div>
 
             {result.citations.length > 0 && (
-              <div className="cite-grid">
-                {result.citations.map((hit) => (
-                  <button
-                    key={hit.id}
-                    type="button"
-                    onClick={() => setLightboxId(hit.id)}
-                    className="cite-card"
-                  >
-                    <img className="cite-thumb" src={hit.thumbUrl} alt={hit.snippet ?? hit.id} />
-                    <div className="cite-cap">{hit.snippet ?? hit.matchKind}</div>
-                  </button>
-                ))}
-              </div>
+              <>
+                <div className="muted" style={{ fontSize: 12, marginTop: 10 }}>
+                  Showing all <b className="tnum">{result.citations.length.toLocaleString()}</b> matching photos (click any to view full resolution)
+                </div>
+                <div className="cite-grid" data-testid="ask-photos-grid">
+                  {result.citations.map((hit) => (
+                    <button
+                      key={hit.id}
+                      type="button"
+                      onClick={() => setLightboxId(hit.id)}
+                      className="cite-card"
+                    >
+                      <img className="cite-thumb" loading="lazy" src={hit.thumbUrl} alt={hit.snippet ?? hit.id} />
+                      <div className="cite-cap">{hit.snippet ?? hit.matchKind}</div>
+                    </button>
+                  ))}
+                </div>
+              </>
             )}
           </div>
         </div>

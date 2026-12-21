@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import type {
+  AiModelSettings,
   AiProvidersSnapshot,
+  AskPhotosProviderChoice,
   CostEstimate,
+  FaceSensitivityMode,
   TierBProviderId,
   TierCProviderId,
   TierEnrichmentResult,
@@ -10,7 +13,8 @@ import { Icon } from '../../icons';
 
 export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React.ReactElement {
   const [snap, setSnap] = useState<AiProvidersSnapshot | null>(null);
-  const [selectedTierB, setSelectedTierB] = useState<TierBProviderId>('codex');
+  const [settings, setSettings] = useState<AiModelSettings | null>(null);
+  const [selectedTierB, setSelectedTierB] = useState<TierBProviderId>('ollama');
   const [selectedTierC, setSelectedTierC] = useState<TierCProviderId>('gemini');
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [estimate, setEstimate] = useState<CostEstimate | null>(null);
@@ -21,18 +25,42 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
     if (!window.gphotos) return;
     const s = await window.gphotos.probeAiProviders();
     setSnap(s);
+    if (s.settings) setSettings(s.settings);
   };
 
   useEffect(() => {
     void refresh();
   }, []);
 
+  const handleUpdateSettings = async (patch: Partial<AiModelSettings>, note?: string) => {
+    if (!window.gphotos) return;
+    const updated = await window.gphotos.updateAiSettings(patch);
+    setSettings(updated);
+    if (note) setRunStatus(note);
+  };
+
+  const handleRecluster = async () => {
+    if (!window.gphotos) return;
+    setBusy(true);
+    setRunStatus(null);
+    try {
+      const res = await window.gphotos.reclusterFaces();
+      setRunStatus(
+        `Re-clustered ${res.facesAssigned.toLocaleString()} faces into ${res.clustersCount.toLocaleString()} people groups using "${settings?.faceSensitivity ?? 'balanced'}" sensitivity.`
+      );
+      onChanged?.();
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleRunTierB = async () => {
     if (!window.gphotos) return;
     setBusy(true);
     setRunStatus(null);
     try {
-      const res: TierEnrichmentResult = await window.gphotos.runTierBEnrichment(selectedTierB, 30);
+      const chosenModel = selectedTierB === 'ollama' ? settings?.selectedOllamaModel ?? undefined : undefined;
+      const res: TierEnrichmentResult = await window.gphotos.runTierBEnrichment(selectedTierB, 30, chosenModel);
       setRunStatus(
         res.ok
           ? `Tier B (${res.provider}): enriched ${res.updated}/${res.processed} photos${res.suggestedAlbums.length ? ` · Suggested albums: ${res.suggestedAlbums.join(', ')}` : ''}`
@@ -53,9 +81,16 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
     await refresh();
   };
 
+  const activeTierCModel =
+    selectedTierC === 'gemini'
+      ? settings?.selectedGeminiModel ?? 'gemini-2.5-flash'
+      : selectedTierC === 'openai'
+        ? settings?.selectedOpenaiModel ?? 'gpt-4o-mini'
+        : settings?.selectedAnthropicModel ?? 'claude-3-5-haiku-latest';
+
   const handleEstimateTierC = async () => {
     if (!window.gphotos) return;
-    const est = await window.gphotos.estimateAiCost(selectedTierC, 30);
+    const est = await window.gphotos.estimateAiCost(selectedTierC, 30, activeTierCModel);
     setEstimate(est);
   };
 
@@ -63,7 +98,7 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
     if (!window.gphotos) return;
     setBusy(true);
     try {
-      const res = await window.gphotos.runTierCEnrichment(selectedTierC, true, 30);
+      const res = await window.gphotos.runTierCEnrichment(selectedTierC, true, 30, activeTierCModel);
       setEstimate(null);
       setRunStatus(
         res.ok
@@ -77,18 +112,67 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
     }
   };
 
+  const ollamaProvider = snap?.tierB.find((p) => p.id === 'ollama');
+  const ollamaModels = ollamaProvider?.models ?? [];
+  const tierCOptions = snap?.modelOptions?.[selectedTierC] ?? [activeTierCModel];
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 760 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 800 }}>
       {snap && (
         <>
-          <section className="ai-section">
-            <div className="sec-h">Tier A — Always-On On-Device (Zero API Key)</div>
-            <div style={{ fontSize: 13, color: 'var(--ink-2)', lineHeight: 1.7 }}>
-              Apple Vision OCR &amp; Classify: <b>{snap.tierA.visionAvailable ? 'Ready' : 'Unavailable'}</b> ·{' '}
-              MobileCLIP-S2 Vision: <b>{snap.tierA.mobileClipVisionReady ? 'CoreML Ready' : 'Missing'}</b> ·{' '}
-              Text Encoder: <b>{snap.tierA.mobileClipTextReady ? 'CoreML Ready' : 'Missing'}</b> ·{' '}
-              Indexed Items: <b className="tnum">{snap.tierA.annotatedCount}</b>
+          <section className="ai-section" data-testid="ai-tier-a-card">
+            <div className="sec-h">Tier A — On-Device Neural Engine Models (Zero Cloud / Zero Key)</div>
+            <div style={{ display: 'grid', gap: 6, fontSize: 12.8, color: 'var(--ink-2)', lineHeight: 1.55 }}>
+              <div>
+                • <b>Faces &amp; People:</b> Apple Vision (Rev 3 + 5-Point Landmarks) + InsightFace{' '}
+                <span className="code">ArcFace ResNet-50 (w600k_r50 CoreML, 512-d)</span>
+              </div>
+              <div>
+                • <b>Pet Grouping:</b> Apple <span className="code">VNRecognizeAnimalsRequest</span> +{' '}
+                <span className="code">MobileCLIP-S2</span> visual similarity
+              </div>
+              <div>
+                • <b>Explore OCR &amp; Scene Tags:</b> Apple Vision <span className="code">VNRecognizeTextRequest</span> ({snap.tierA.visionAvailable ? 'Ready' : 'Unavailable'}) &amp; <span className="code">VNClassifyImageRequest</span>
+              </div>
+              <div>
+                • <b>Semantic Search &amp; Ask Photos:</b> Apple{' '}
+                <span className="code">MobileCLIP-S2 CoreML</span> (Vision:{' '}
+                <b>{snap.tierA.mobileClipVisionReady ? 'CoreML Ready' : 'Missing'}</b> · Text:{' '}
+                <b>{snap.tierA.mobileClipTextReady ? 'CoreML Ready' : 'Missing'}</b> · Indexed:{' '}
+                <b className="tnum">{snap.tierA.annotatedCount.toLocaleString()}</b>)
+              </div>
             </div>
+
+            {settings && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+                <span className="muted" style={{ fontSize: 12.5 }}>Face Grouping Sensitivity:</span>
+                <select
+                  data-testid="face-sensitivity-select"
+                  className="input"
+                  style={{ width: 'auto', padding: '5px 28px 5px 10px' }}
+                  value={settings.faceSensitivity}
+                  onChange={(e) =>
+                    void handleUpdateSettings(
+                      { faceSensitivity: e.target.value as FaceSensitivityMode },
+                      `Saved face clustering sensitivity (${e.target.value}). Click Re-cluster Faces to regroup existing faces.`
+                    )
+                  }
+                >
+                  <option value="strict">Strict (fewer false merges, 0.64)</option>
+                  <option value="balanced">Balanced (recommended, 0.58)</option>
+                  <option value="inclusive">Inclusive (age &amp; side-angle tolerance, 0.50)</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleRecluster()}
+                  className="btn btn-sm"
+                >
+                  <Icon name="people" size={14} />
+                  Re-cluster Faces Now
+                </button>
+              </div>
+            )}
           </section>
 
           <section className="ai-section">
@@ -117,6 +201,58 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
                 </label>
               ))}
             </div>
+
+            {settings && (
+              <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+                {ollamaModels.length > 0 && (
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
+                    <span className="muted">Ollama Model:</span>
+                    <select
+                      data-testid="ollama-model-select"
+                      className="input"
+                      style={{ width: 'auto', padding: '5px 28px 5px 10px' }}
+                      value={settings.selectedOllamaModel ?? ollamaModels.find((m) => !/guard|embed/i.test(m)) ?? ollamaModels[0]}
+                      onChange={(e) =>
+                        void handleUpdateSettings(
+                          { selectedOllamaModel: e.target.value },
+                          `Default Ollama model set to ${e.target.value}.`
+                        )
+                      }
+                    >
+                      {ollamaModels.map((m) => (
+                        <option key={m} value={m}>{m}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
+                  <span className="muted">Ask Photos Default Engine:</span>
+                  <select
+                    data-testid="default-ask-provider-select"
+                    className="input"
+                    style={{ width: 'auto', padding: '5px 28px 5px 10px' }}
+                    value={settings.defaultAskProvider}
+                    onChange={(e) =>
+                      void handleUpdateSettings(
+                        { defaultAskProvider: e.target.value as AskPhotosProviderChoice },
+                        `Default Ask Photos engine set to ${e.target.value}.`
+                      )
+                    }
+                  >
+                    <option value="auto">Auto (Ollama → Offline RAG)</option>
+                    <option value="offline">100% Offline RAG</option>
+                    <option value="ollama">Ollama Local LLM</option>
+                    <option value="codex">Codex CLI</option>
+                    <option value="claude">Claude Code CLI</option>
+                    <option value="gemini">Gemini API</option>
+                    <option value="openai">OpenAI API</option>
+                    <option value="anthropic">Anthropic API</option>
+                  </select>
+                </label>
+              </div>
+            )}
+
             <button
               type="button"
               disabled={busy}
@@ -146,6 +282,29 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
                   </option>
                 ))}
               </select>
+              {settings && (
+                <select
+                  data-testid="tier-c-model-select"
+                  value={activeTierCModel}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const patch =
+                      selectedTierC === 'gemini'
+                        ? { selectedGeminiModel: val }
+                        : selectedTierC === 'openai'
+                          ? { selectedOpenaiModel: val }
+                          : { selectedAnthropicModel: val };
+                    void handleUpdateSettings(patch, `Default ${selectedTierC} model set to ${val}.`);
+                    setEstimate(null);
+                  }}
+                  className="input"
+                  style={{ width: 'auto', padding: '6px 28px 6px 10px' }}
+                >
+                  {tierCOptions.map((m) => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </select>
+              )}
               <input
                 type="password"
                 value={apiKeyInput}
@@ -168,7 +327,7 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
               className="btn btn-sm"
               style={{ alignSelf: 'flex-start' }}
             >
-              Estimate Cost for Next 30 Photos
+              Estimate Cost for Next 30 Photos ({activeTierCModel})
             </button>
 
             {estimate && (

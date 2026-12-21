@@ -9,6 +9,28 @@ export interface VolumeEvent {
   isReadOnly?: boolean;
   mountPath: string;
   totalBytes?: number | null;
+  freeBytes?: number | null;
+}
+
+export type DeviceEventType = 'added' | 'removed' | 'unlocked' | 'ready';
+
+export interface DeviceEvent {
+  type: DeviceEventType;
+  deviceId: string;
+  name: string;
+  requiresUnlock?: boolean;
+  itemCount?: number;
+}
+
+export interface RealtimeScanStatus {
+  scanning: boolean;
+  activeLabel: string | null;
+  queuedCount: number;
+  autoScanConnected: boolean;
+  autoIndexNewDrives: boolean;
+  lastScanSummary: ScanSummary | null;
+  lastScannedAt: number | null;
+  lastError: string | null;
 }
 
 export interface ResolveVolumeResult {
@@ -19,6 +41,7 @@ export interface ResolveVolumeResult {
   isReadOnly: boolean;
   mountPath: string;
   totalBytes: number | null;
+  freeBytes?: number | null;
   volumeURLPath: string;
   relativeRootPath: string;
 }
@@ -78,6 +101,8 @@ export interface VolumeRecord {
   isReadOnly: boolean;
   lastMountPath: string | null;
   totalBytes: number | null;
+  freeBytes?: number | null;
+  indexedMediaBytes?: number;
   isOnline: boolean;
   lastSeenAt: number;
 }
@@ -249,6 +274,28 @@ export interface ContactSheetComposeResult {
 
 export type TierBProviderId = 'codex' | 'claude' | 'ollama';
 export type TierCProviderId = 'gemini' | 'openai' | 'anthropic';
+export type FaceSensitivityMode = 'strict' | 'balanced' | 'inclusive';
+export type AskPhotosProviderChoice = 'auto' | 'offline' | TierBProviderId | TierCProviderId;
+
+export interface AiModelSettings {
+  faceSensitivity: FaceSensitivityMode;
+  selectedOllamaModel: string | null;
+  selectedGeminiModel: string;
+  selectedOpenaiModel: string;
+  selectedAnthropicModel: string;
+  defaultAskProvider: AskPhotosProviderChoice;
+}
+
+export interface TierAProgress {
+  running: boolean;
+  processed: number;
+  total: number;
+  embedded: number;
+  ocrFound: number;
+  done: boolean;
+  cancelled?: boolean;
+  error?: string | null;
+}
 
 export interface CliProviderStatus {
   id: TierBProviderId;
@@ -276,6 +323,12 @@ export interface AiProvidersSnapshot {
   };
   tierB: CliProviderStatus[];
   tierC: PaidApiStatus[];
+  settings?: AiModelSettings;
+  modelOptions?: {
+    gemini: string[];
+    openai: string[];
+    anthropic: string[];
+  };
 }
 
 export interface CostEstimate {
@@ -344,6 +397,8 @@ export interface AskPhotosResult {
   question: string;
   answer: string;
   mode: 'offline_rag' | TierBProviderId | TierCProviderId;
+  modelUsed?: string | null;
+  fallbackNote?: string | null;
   citations: SearchHit[];
 }
 
@@ -381,6 +436,7 @@ export interface PlatformBridge {
   resolveVolume(targetPath: string): Promise<ResolveVolumeResult>;
   listVolumes(): Promise<ResolveVolumeResult[]>;
   watchVolumes(onEvent: (event: VolumeEvent) => void): Promise<void>;
+  watchDevices?(onEvent: (event: DeviceEvent) => void): Promise<void>;
   hashFiles(paths: string[]): Promise<HashFileResult[]>;
   extractMetadataBatch(paths: string[]): Promise<ExtractedFileMetadata[]>;
   thumb(req: ThumbRequest): Promise<ThumbResult>;
@@ -432,9 +488,14 @@ export type TimelineFilter =
   | 'archive'
   | 'trash'
   | 'videos'
+  | 'portrait'
+  | 'raw'
   | 'screenshots'
   | 'documents'
-  | 'recently_added';
+  | 'captured_by_me'
+  | 'recently_added'
+  | 'recently_viewed'
+  | 'recently_edited';
 
 export type TimelineBrowseLevel = 'years' | 'months' | 'days' | 'all';
 export type TimelineGridMode = 'ar' | 'square';
@@ -465,9 +526,14 @@ export interface AlbumRecord {
 export interface SmartCollectionCounts {
   favorites: number;
   videos: number;
+  portrait: number;
+  raw: number;
   screenshots: number;
   documents: number;
+  capturedByMe: number;
   recentlyAdded: number;
+  recentlyViewed: number;
+  recentlyEdited: number;
   archive: number;
   trash: number;
 }
@@ -651,6 +717,10 @@ export interface MediaDetail {
   aiCaption: string | null;
   keywords: string[];
   dateOffsetSec: number;
+  hasEdits?: boolean;
+  editStateJson?: string | null;
+  uneditedPreviewUrl?: string;
+  lastEditedAt?: number | null;
 }
 
 export interface UpdateMediaMetadataInput {
@@ -710,13 +780,33 @@ export interface OrganizePlanResult {
 
 export type OrganizePlanPreview = Omit<OrganizePlanResult, 'entries'>;
 
+export interface OrganizeCopiedFileEntry {
+  filename: string;
+  srcPath: string;
+  dstPath: string;
+  bytes: number;
+  sha256: string;
+}
+
+export interface OrganizeFailedFileEntry {
+  filename: string;
+  srcPath: string;
+  dstPath?: string;
+  error: string;
+}
+
 export interface OrganizeJobProgress {
   jobId: string;
   processed: number;
   total: number;
+  copiedCount: number;
+  skippedCount: number;
+  failedCount: number;
   bytesDone: number;
   bytesTotal: number;
   currentFile: string;
+  recentCopied: OrganizeCopiedFileEntry[];
+  failures: OrganizeFailedFileEntry[];
   done: boolean;
   cancelled: boolean;
 }
@@ -727,11 +817,16 @@ export interface OrganizeJobRecord {
   mode: OrganizeMode;
   sourceLabel: string;
   targetRoot: string;
-  status: 'completed' | 'cancelled' | 'failed' | 'undone';
+  status: 'completed' | 'completed_with_errors' | 'cancelled' | 'failed' | 'undone';
   summary: OrganizePlanSummary;
   manifestPath: string;
   createdAt: number;
   undoneAt: number | null;
+  copiedCount?: number;
+  skippedCount?: number;
+  failedCount?: number;
+  copiedFiles?: OrganizeCopiedFileEntry[];
+  failedFiles?: OrganizeFailedFileEntry[];
 }
 
 export interface ConnectedDeviceRecord {
@@ -765,6 +860,9 @@ export interface DeviceDiscoverySnapshot {
 
 export interface DesktopApi {
   readonly platform: NodeJS.Platform;
+  minimizeWindow(): Promise<void>;
+  toggleMaximizeWindow(): Promise<void>;
+  closeWindow(): Promise<void>;
   isWindowFullscreen(): Promise<boolean>;
   onWindowFullscreenChange(cb: (isFullscreen: boolean) => void): () => void;
   pingHelper(): Promise<PingResult>;
@@ -774,6 +872,8 @@ export interface DesktopApi {
   getTimelineLevelSummaries(level: 'years' | 'months', viewFilter?: TimelineFilter): Promise<TimelineLevelSummary[]>;
   getTimelineRange(offset: number, limit: number, viewFilter?: TimelineFilter): Promise<TimelineItemDescriptor[]>;
   getMediaDetail(mediaId: string): Promise<MediaDetail | null>;
+  saveMediaEdit(mediaId: string, editStateJson: string, renderedDataUrl: string): Promise<MediaDetail | null>;
+  revertMediaEdit(mediaId: string): Promise<MediaDetail | null>;
   updateMediaMetadata(mediaId: string, input: UpdateMediaMetadataInput): Promise<MediaDetail | null>;
   extractMediaLocation(mediaId: string): Promise<ExtractLocationResult>;
   setMediaLocation(mediaId: string, input: SetMediaLocationInput): Promise<MediaDetail | null>;
@@ -825,11 +925,14 @@ export interface DesktopApi {
   warmOfflineCache(rootId?: string): Promise<OfflineCacheStats>;
   onOfflineCacheProgress(cb: (stats: OfflineCacheStats) => void): () => void;
   runTierAIndexing(): Promise<{ processed: number; embedded: number; ocrFound: number }>;
+  stopTierAIndexing(): Promise<void>;
+  onTierAProgress(cb: (progress: TierAProgress) => void): () => void;
   searchMedia(query: string): Promise<SearchHit[]>;
   probeAiProviders(): Promise<AiProvidersSnapshot>;
+  updateAiSettings(patch: Partial<AiModelSettings>): Promise<AiModelSettings>;
   setPaidApiKey(provider: TierCProviderId, apiKey: string): Promise<void>;
   deletePaidApiKey(provider: TierCProviderId): Promise<void>;
-  estimateAiCost(provider: TierBProviderId | TierCProviderId, limit?: number): Promise<CostEstimate>;
+  estimateAiCost(provider: TierBProviderId | TierCProviderId, limit?: number, model?: string): Promise<CostEstimate>;
   runTierBEnrichment(provider: TierBProviderId, limit?: number, model?: string): Promise<TierEnrichmentResult>;
   runTierCEnrichment(provider: TierCProviderId, confirmed: boolean, limit?: number, model?: string): Promise<TierEnrichmentResult>;
   getExploreSummary(): Promise<ExploreSummary>;
@@ -838,16 +941,24 @@ export interface DesktopApi {
     limit?: number,
     offset?: number
   ): Promise<ExploreCategoryItemsResult>;
-  askPhotos(question: string, preferredProvider?: 'auto' | 'offline' | TierBProviderId | TierCProviderId): Promise<AskPhotosResult>;
+  askPhotos(question: string, preferredProvider?: AskPhotosProviderChoice): Promise<AskPhotosResult>;
   runDedupeScan(): Promise<{ exactGroups: number; nearGroups: number; pngRejectedPairs: number }>;
   listDuplicateGroups(): Promise<DuplicateGroupRecord[]>;
   keepDuplicatePick(stackId: string, keeperId: string): Promise<void>;
   listDrives(): Promise<DrivesSnapshot>;
+  getRealtimeScanStatus(): Promise<RealtimeScanStatus>;
+  setRealtimeScanSettings(opts: { autoScanConnected?: boolean; autoIndexNewDrives?: boolean }): Promise<RealtimeScanStatus>;
+  scanConnectedNow(): Promise<RealtimeScanStatus>;
+  onRealtimeScanStatus(cb: (status: RealtimeScanStatus) => void): () => void;
   pickFolder(): Promise<string | null>;
   addWatchRoot(folderPath: string): Promise<ScanSummary>;
   scanWatchRoot(rootId: string): Promise<ScanSummary>;
   removeWatchRoot(rootId: string): Promise<void>;
   onDrivesUpdated(cb: () => void): () => void;
+  openPathInFinder(targetPath: string): Promise<{ ok: boolean; error?: string }>;
+  pickItemsToCopy(): Promise<{ paths: string[]; totalBytes: number; fileCount: number } | null>;
+  measureItemsToCopy(paths: string[]): Promise<{ paths: string[]; totalBytes: number; fileCount: number }>;
+  copyItemsToDrive(opts: { sourcePaths: string[]; targetDir: string; targetLabel?: string }): Promise<OrganizeJobRecord>;
   listConnectedDevicesForImport(): Promise<DeviceDiscoverySnapshot>;
   planDriveArrange(opts: {
     sourceDir: string;

@@ -1,14 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { ipcMain } from 'electron';
+import { BrowserWindow, ipcMain } from 'electron';
 import type Database from 'better-sqlite3';
-import type { PlatformBridge, SearchHit } from '../../shared/platform-bridge';
+import type { PlatformBridge, SearchHit, TierAProgress } from '../../shared/platform-bridge';
 import { rebuildFtsRow } from '../db/fts-sync';
-import { resolveAppResource } from '../db/database';
+import { resolveAppResource, resolveModelPath } from '../db/database';
 import type { ThumbCacheManager } from '../cache/thumb-cache';
 import type { LocalMediaServer } from '../media-server';
 import { listDuplicateGroups, runDedupePass } from '../ai/bk-tree-dedupe';
-import { hybridSearch, parseStructuredSearchQuery, upsertMediaEmbedding } from '../ai/vector-search';
+import { cleanSearchFreeText, hybridSearch, parseStructuredSearchQuery, upsertMediaEmbedding } from '../ai/vector-search';
 import {
   hasStrongScreenshotEvidence,
   isDocumentFilename,
@@ -22,9 +22,14 @@ export async function runTierAIndexing(
   bridge: PlatformBridge,
   thumbCache: ThumbCacheManager,
   appSupportDir: string,
-  targetMediaIds?: string[]
+  targetMediaIds?: string[],
+  options: {
+    batchLimit?: number;
+    onProgress?: (p: TierAProgress) => void;
+    signal?: { cancelled: boolean };
+  } = {}
 ): Promise<{ processed: number; embedded: number; ocrFound: number }> {
-  const visionModelPath = resolveAppResource(appSupportDir, path.join('models', 'mobileclip_s2_vision.mlmodelc'));
+  const visionModelPath = resolveModelPath(appSupportDir, 'mobileclip_s2_vision');
   const hasVisionModel = fs.existsSync(visionModelPath);
 
   const rows = (
@@ -44,8 +49,9 @@ export async function runTierAIndexing(
                     m.width, m.height, m.camera_make, m.camera_model,
                     m.sniffed_mime, v.last_mount_path, v.is_online
              FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
-             WHERE m.is_trashed = 0 AND m.media_type IN ('photo', 'raw')
-               AND m.media_id NOT IN (SELECT media_id FROM ai_annotations)`
+             WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.media_type IN ('photo', 'raw')
+               AND m.media_id NOT IN (SELECT media_id FROM ai_annotations)
+             ORDER BY v.is_online DESC, m.capture_ts_utc DESC NULLS LAST`
           )
           .all()
   ) as Array<{
@@ -153,7 +159,22 @@ export async function runTierAIndexing(
   const setSmartFlags = libraryDb.prepare('UPDATE media_items SET is_screenshot = ?, is_document = ? WHERE media_id = ?');
   const hasFaceStmt = libraryDb.prepare('SELECT 1 FROM faces WHERE media_id = ? LIMIT 1');
 
-  for (const r of rows) {
+  const totalEligible =
+    typeof options.batchLimit === 'number' && options.batchLimit > 0
+      ? Math.min(rows.length, options.batchLimit)
+      : rows.length;
+  const limitedRows = totalEligible < rows.length ? rows.slice(0, totalEligible) : rows;
+  options.onProgress?.({
+    running: totalEligible > 0,
+    processed: 0,
+    total: totalEligible,
+    embedded: 0,
+    ocrFound: 0,
+    done: totalEligible === 0,
+  });
+
+  for (const r of limitedRows) {
+    if (options.signal?.cancelled) break;
     let inputPath = thumbCache.getCachedPath(r.media_id, 'preview');
     if (!fs.existsSync(inputPath)) {
       inputPath = thumbCache.getCachedPath(r.media_id, 'grid');
@@ -224,8 +245,28 @@ export async function runTierAIndexing(
       embedded++;
     }
     processed++;
+    if (processed % 5 === 0 || processed === totalEligible) {
+      options.onProgress?.({
+        running: !options.signal?.cancelled && processed < totalEligible,
+        processed,
+        total: totalEligible,
+        embedded,
+        ocrFound,
+        done: false,
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
   }
 
+  options.onProgress?.({
+    running: false,
+    processed,
+    total: totalEligible,
+    embedded,
+    ocrFound,
+    done: true,
+    cancelled: Boolean(options.signal?.cancelled),
+  });
   return { processed, embedded, ocrFound };
 }
 
@@ -235,22 +276,24 @@ export async function runHybridSearch(
   bridge: PlatformBridge,
   mediaServer: Pick<LocalMediaServer, 'getMediaUrl'>,
   appSupportDir: string,
-  query: string
+  query: string,
+  limit = 300
 ): Promise<SearchHit[]> {
   const parsed = parseStructuredSearchQuery(query);
-  const textModelPath = resolveAppResource(appSupportDir, path.join('models', 'mobileclip_s2_text.mlmodelc'));
+  const textModelPath = resolveModelPath(appSupportDir, 'mobileclip_s2_text');
   const tokenizerPath = resolveAppResource(appSupportDir, path.join('models', 'tokenizer.json'));
 
+  const cleanText = cleanSearchFreeText(parsed.freeText);
   let textEmbedding: number[] | null = null;
-  if (parsed.freeText.length > 0 && fs.existsSync(textModelPath) && fs.existsSync(tokenizerPath)) {
+  if (cleanText.length > 0 && fs.existsSync(textModelPath) && fs.existsSync(tokenizerPath)) {
     try {
-      const res = await bridge.textEmbed({ text: parsed.freeText, modelPath: textModelPath, tokenizerPath });
+      const res = await bridge.textEmbed({ text: cleanText, modelPath: textModelPath, tokenizerPath });
       textEmbedding = res.embedding;
     } catch {
       textEmbedding = null;
     }
   }
-  return hybridSearch(libraryDb, vectorsDb, mediaServer, query, textEmbedding, 80);
+  return hybridSearch(libraryDb, vectorsDb, mediaServer, query, textEmbedding, limit);
 }
 
 export function keepDuplicatePick(libraryDb: Database.Database, stackId: string, keeperId: string): void {
@@ -276,9 +319,34 @@ export function registerSearchAndDedupeIpc(
   thumbCache: ThumbCacheManager,
   appSupportDir: string
 ): void {
-  ipcMain.handle('ai:index-tier-a', () =>
-    runTierAIndexing(libraryDb, vectorsDb, bridge, thumbCache, appSupportDir)
-  );
+  let activeTierASignal: { cancelled: boolean } | null = null;
+  let activeTierAPromise: Promise<{ processed: number; embedded: number; ocrFound: number }> | null = null;
+
+  const broadcastTierA = (p: TierAProgress) => {
+    if (typeof BrowserWindow?.getAllWindows !== 'function') return;
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send('ai:tier-a-progress', p);
+      }
+    }
+  };
+
+  ipcMain.handle('ai:index-tier-a', () => {
+    if (activeTierAPromise) return activeTierAPromise;
+    const signal = { cancelled: false };
+    activeTierASignal = signal;
+    activeTierAPromise = runTierAIndexing(libraryDb, vectorsDb, bridge, thumbCache, appSupportDir, undefined, {
+      onProgress: broadcastTierA,
+      signal,
+    }).finally(() => {
+      activeTierASignal = null;
+      activeTierAPromise = null;
+    });
+    return activeTierAPromise;
+  });
+  ipcMain.handle('ai:stop-tier-a', () => {
+    if (activeTierASignal) activeTierASignal.cancelled = true;
+  });
   ipcMain.handle('ai:search', (_ev, query: string) =>
     runHybridSearch(libraryDb, vectorsDb, bridge, mediaServer, appSupportDir, query)
   );

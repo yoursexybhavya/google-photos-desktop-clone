@@ -9,10 +9,34 @@ import type { BuiltContactSheet } from './contact-sheets';
 
 const KEYCHAIN_SERVICE = 'GooglePhotosDesktopClone.ApiKeys';
 
-const PROVIDER_META: Record<TierCProviderId, { label: string; defaultModel: string; inputPer1M: number; outputPer1M: number }> = {
-  gemini: { label: 'Google Gemini API', defaultModel: 'gemini-2.5-flash', inputPer1M: 0.30, outputPer1M: 2.50 },
-  openai: { label: 'OpenAI API', defaultModel: 'gpt-4o-mini', inputPer1M: 0.15, outputPer1M: 0.60 },
-  anthropic: { label: 'Anthropic API', defaultModel: 'claude-3-5-haiku-latest', inputPer1M: 0.80, outputPer1M: 4.00 },
+const PROVIDER_META: Record<TierCProviderId, { label: string; defaultModel: string; models: string[]; inputPer1M: number; outputPer1M: number }> = {
+  gemini: {
+    label: 'Google Gemini API',
+    defaultModel: 'gemini-2.5-flash',
+    models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
+    inputPer1M: 0.30,
+    outputPer1M: 2.50,
+  },
+  openai: {
+    label: 'OpenAI API',
+    defaultModel: 'gpt-4o-mini',
+    models: ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o'],
+    inputPer1M: 0.15,
+    outputPer1M: 0.60,
+  },
+  anthropic: {
+    label: 'Anthropic API',
+    defaultModel: 'claude-3-5-haiku-latest',
+    models: ['claude-3-5-haiku-latest', 'claude-sonnet-4-5'],
+    inputPer1M: 0.80,
+    outputPer1M: 4.00,
+  },
+};
+
+export const TIER_C_MODEL_OPTIONS: Record<TierCProviderId, string[]> = {
+  gemini: PROVIDER_META.gemini.models,
+  openai: PROVIDER_META.openai.models,
+  anthropic: PROVIDER_META.anthropic.models,
 };
 
 function windowsKeyPath(provider: TierCProviderId): string {
@@ -30,7 +54,10 @@ export function setKeychainApiKey(provider: TierCProviderId, apiKey: string, ser
       '-NoProfile',
       '-Command',
       `$s = ConvertTo-SecureString -String $env:GPHOTOS_SECRET -AsPlainText -Force; ConvertFrom-SecureString $s | Set-Content -Path '${dest.replace(/'/g, "''")}' -NoNewline`,
-    ], { env: { ...process.env, GPHOTOS_SECRET: clean } });
+    ], { env: { ...process.env, GPHOTOS_SECRET: clean }, windowsHide: true });
+    if (!fs.existsSync(dest) || fs.statSync(dest).size === 0) {
+      throw new Error('Windows DPAPI credential encryption unavailable in this environment');
+    }
     return;
   }
   if (process.platform !== 'darwin') {
@@ -48,7 +75,7 @@ export function getKeychainApiKey(provider: TierCProviderId, serviceName = KEYCH
         '-NoProfile',
         '-Command',
         `$enc = Get-Content -Path '${src.replace(/'/g, "''")}' -Raw; $s = ConvertTo-SecureString $enc; [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s))`,
-      ], { stdio: ['ignore', 'pipe', 'ignore'] })
+      ], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
         .toString('utf8')
         .trim() || null;
     } catch {
@@ -154,7 +181,7 @@ export async function runTierCEnrichment(
       updated: 0,
       suggestedAlbums: [],
       authRequired: true,
-      error: `No ${PROVIDER_META[provider].label} key saved in macOS Keychain`,
+      error: `No ${PROVIDER_META[provider].label} key saved in ${process.platform === 'win32' ? 'Windows Credential Locker' : 'macOS Keychain'}`,
     };
   }
 

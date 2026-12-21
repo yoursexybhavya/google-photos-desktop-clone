@@ -160,10 +160,23 @@ function rowToSearchHit(
   };
 }
 
+const FILLER_QUERY_WORDS = new Set([
+  'show', 'me', 'all', 'find', 'search', 'photos', 'photo', 'pictures', 'picture',
+  'images', 'image', 'pics', 'pic', 'of', 'the', 'a', 'an', 'with', 'for', 'please',
+  'my', 'in', 'on', 'at', 'from', 'from?', 'shots', 'shot',
+]);
+
+export function cleanSearchFreeText(raw: string): string {
+  const tokens = raw.trim().split(/\s+/).filter(Boolean);
+  if (tokens.length <= 1) return raw.trim();
+  const kept = tokens.filter((t) => !FILLER_QUERY_WORDS.has(t.toLowerCase().replace(/[^a-z0-9]/g, '')));
+  return kept.length > 0 ? kept.join(' ') : raw.trim();
+}
+
 /**
  * Reciprocal Rank Fusion (RRF) over FTS5 BM25 (OCR, filenames, places, people, AI tags, user metadata)
  * and sqlite-vec MobileCLIP-S2 cosine similarity (zero API key, 100% offline),
- * with strict pre-fusion SQL structured-prefix filtering.
+ * with stack companion roll-up so searches match even when AI ran on a paired original/companion.
  */
 export function hybridSearch(
   libraryDb: Database.Database,
@@ -171,7 +184,7 @@ export function hybridSearch(
   mediaServer: Pick<LocalMediaServer, 'getMediaUrl'>,
   queryText: string,
   textEmbedding: number[] | null,
-  limit = 60
+  limit = 300
 ): SearchHit[] {
   const parsed = parseStructuredSearchQuery(queryText);
   const { whereSql, params } = buildStructuredWhereClause(parsed);
@@ -205,56 +218,90 @@ export function hybridSearch(
 
   const rrfK = 60;
   const scoreMap = new Map<number, { rrf: number; sources: Set<'fts' | 'semantic'>; distance?: number }>();
+  const cleanedFree = cleanSearchFreeText(parsed.freeText);
+  const ftsQuery = sanitizeFtsQuery(cleanedFree);
+  const poolLimit = Math.max(400, limit);
 
-  const ftsQuery = sanitizeFtsQuery(parsed.freeText);
+  let ftsHitCount = 0;
   if (ftsQuery) {
     try {
       const ftsRows = libraryDb
         .prepare(
-          `SELECT f.rowid AS rowid
+          `SELECT COALESCE(tp.rowid, m.rowid) AS vis_rowid, m.is_hidden_companion AS orig_hidden, tp.rowid AS tp_rowid
            FROM fts_media f
            JOIN media_items m ON m.rowid = f.rowid
-           WHERE fts_media MATCH ? AND ${whereSql}
+           LEFT JOIN media_stacks s ON s.stack_id = m.stack_id
+           LEFT JOIN media_items tp ON tp.media_id = s.top_pick_media_id AND tp.is_trashed = 0 AND tp.is_hidden_companion = 0
+           WHERE fts_media MATCH ? AND m.is_trashed = 0
            ORDER BY bm25(fts_media) ASC
-           LIMIT 80`
+           LIMIT ?`
         )
-        .all(ftsQuery, ...params) as Array<{ rowid: number }>;
+        .all(ftsQuery, poolLimit) as Array<{ vis_rowid: number; orig_hidden: number; tp_rowid: number | null }>;
 
-      ftsRows.forEach((r, idx) => {
-        if (allowedRowIds && !allowedRowIds.has(r.rowid)) return;
-        const entry = scoreMap.get(r.rowid) ?? { rrf: 0, sources: new Set() };
-        entry.rrf += 1.0 / (rrfK + idx + 1);
-        entry.sources.add('fts');
-        scoreMap.set(r.rowid, entry);
-      });
+      let rankIdx = 0;
+      for (const r of ftsRows) {
+        if (r.orig_hidden === 1 && r.tp_rowid === null) continue;
+        const visId = Number(r.vis_rowid);
+        if (allowedRowIds && !allowedRowIds.has(visId)) continue;
+        const entry = scoreMap.get(visId) ?? { rrf: 0, sources: new Set() };
+        if (!entry.sources.has('fts')) {
+          entry.rrf += 2.5 / (rrfK + rankIdx + 1);
+          entry.sources.add('fts');
+          scoreMap.set(visId, entry);
+          rankIdx++;
+        }
+      }
+      ftsHitCount = rankIdx;
     } catch {
       // Malformed FTS syntax falls through to vector results cleanly
     }
   }
 
   if (textEmbedding && textEmbedding.length === 512) {
-    // Reject unrelated noise matches (vec_media uses cosine distance = 1 - cosine_similarity)
-    const MAX_SEMANTIC_COSINE_DISTANCE = 0.84;
+    // Reject weak noise matches while preserving strong visual matches
+    const maxDist = ftsHitCount > 0 ? 0.78 : 0.82;
     const f32 = new Float32Array(textEmbedding);
-    const vecLimit = allowedRowIds ? Math.min(1000, Math.max(80, limit * 8)) : 80;
-    const vecRows = (
+    const vecLimit = allowedRowIds ? Math.min(1200, poolLimit * 2) : poolLimit;
+    const rawVecRows = (
       vectorsDb
         .prepare('SELECT media_rowid, distance FROM vec_media WHERE embedding MATCH ? ORDER BY distance LIMIT ?')
         .all(Buffer.from(f32.buffer), vecLimit) as Array<{ media_rowid: number | bigint; distance: number }>
-    ).filter((r) => Number.isFinite(r.distance) && r.distance <= MAX_SEMANTIC_COSINE_DISTANCE);
+    ).filter((r) => Number.isFinite(r.distance) && r.distance <= maxDist);
 
-    const filteredVecRows = allowedRowIds
-      ? vecRows.filter((r) => allowedRowIds!.has(Number(r.media_rowid)))
-      : vecRows;
+    if (rawVecRows.length > 0) {
+      const vecRowIds = rawVecRows.map((r) => Number(r.media_rowid));
+      const visRows = libraryDb
+        .prepare(
+          `SELECT m.rowid AS orig_rowid, COALESCE(tp.rowid, m.rowid) AS vis_rowid,
+                  m.is_hidden_companion AS orig_hidden, tp.rowid AS tp_rowid
+           FROM media_items m
+           LEFT JOIN media_stacks s ON s.stack_id = m.stack_id
+           LEFT JOIN media_items tp ON tp.media_id = s.top_pick_media_id AND tp.is_trashed = 0 AND tp.is_hidden_companion = 0
+           WHERE m.rowid IN (${vecRowIds.map(() => '?').join(',')}) AND m.is_trashed = 0`
+        )
+        .all(...vecRowIds) as Array<{ orig_rowid: number; vis_rowid: number; orig_hidden: number; tp_rowid: number | null }>;
 
-    filteredVecRows.slice(0, 80).forEach((r, idx) => {
-      const rid = Number(r.media_rowid);
-      const entry = scoreMap.get(rid) ?? { rrf: 0, sources: new Set() };
-      entry.rrf += 1.0 / (rrfK + idx + 1);
-      entry.sources.add('semantic');
-      entry.distance = r.distance;
-      scoreMap.set(rid, entry);
-    });
+      const origToVis = new Map<number, number>();
+      for (const vr of visRows) {
+        if (vr.orig_hidden === 1 && vr.tp_rowid === null) continue;
+        origToVis.set(Number(vr.orig_rowid), Number(vr.vis_rowid));
+      }
+
+      let vIdx = 0;
+      for (const r of rawVecRows) {
+        const visId = origToVis.get(Number(r.media_rowid));
+        if (!visId) continue;
+        if (allowedRowIds && !allowedRowIds.has(visId)) continue;
+        const entry = scoreMap.get(visId) ?? { rrf: 0, sources: new Set() };
+        if (!entry.sources.has('semantic')) {
+          entry.rrf += 1.0 / (rrfK + vIdx + 1);
+          entry.sources.add('semantic');
+          entry.distance = r.distance;
+          scoreMap.set(visId, entry);
+          vIdx++;
+        }
+      }
+    }
   }
 
   if (scoreMap.size === 0) return [];
