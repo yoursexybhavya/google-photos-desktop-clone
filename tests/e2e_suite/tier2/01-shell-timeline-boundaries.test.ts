@@ -657,7 +657,11 @@ export const suite: TestSuite = {
           const tickCount = await app.cdp.count('.date-scrubber .scrub-tick');
           const dayHeaderCount = await app.cdp.count('.day-header');
           assertGreaterThan(tickCount, 3, 'Proportional DateScrubber should render > 3 year ticks');
-          assertGreaterThan(dayHeaderCount, 0, 'Timeline should render day headers');
+          assertEqual(
+            dayHeaderCount,
+            0,
+            'All Photos must keep continuous rows with zero day headers'
+          );
           await assertNoHorizontalOverflow(app.cdp);
 
           const lastTickPoint = await app.cdp.evaluate(() => {

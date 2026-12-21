@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
 import type {
+  OrganizeCopiedFileEntry,
+  OrganizeFailedFileEntry,
   OrganizeJobProgress,
   OrganizeJobRecord,
   OrganizePlanResult,
@@ -132,6 +134,71 @@ export function saveOrganizeJobRecord(
   };
 }
 
+export function buildOrganizeProgressPayload(opts: {
+  jobId: string;
+  processed: number;
+  total: number;
+  copiedFiles: OrganizeCopiedFileEntry[];
+  skippedCount: number;
+  failures: OrganizeFailedFileEntry[];
+  bytesDone: number;
+  bytesTotal: number;
+  currentFile: string;
+  done: boolean;
+  cancelled: boolean;
+}): OrganizeJobProgress {
+  return {
+    jobId: opts.jobId,
+    processed: opts.processed,
+    total: opts.total,
+    copiedCount: opts.copiedFiles.length,
+    skippedCount: opts.skippedCount,
+    failedCount: opts.failures.length,
+    bytesDone: opts.bytesDone,
+    bytesTotal: opts.bytesTotal,
+    currentFile: opts.currentFile,
+    recentCopied: opts.copiedFiles.slice(-25).reverse(),
+    failures: opts.failures.slice(0, 200),
+    done: opts.done,
+    cancelled: opts.cancelled,
+  };
+}
+
+export function attachOrganizeJobDetails(
+  record: OrganizeJobRecord,
+  copiedFiles: OrganizeCopiedFileEntry[],
+  failedFiles: OrganizeFailedFileEntry[],
+  skippedCount: number
+): OrganizeJobRecord {
+  const reportPath = `${record.manifestPath}.report.json`;
+  const effectiveStatus: OrganizeJobRecord['status'] =
+    record.status === 'completed' && failedFiles.length > 0 ? 'completed_with_errors' : record.status;
+  try {
+    fs.writeFileSync(
+      reportPath,
+      JSON.stringify({
+        copiedCount: copiedFiles.length,
+        skippedCount,
+        failedCount: failedFiles.length,
+        copiedFiles,
+        failedFiles,
+      }),
+      'utf8'
+    );
+  } catch {
+    // Best-effort report cache
+  }
+  return {
+    ...record,
+    status: effectiveStatus,
+    copiedCount: copiedFiles.length,
+    skippedCount,
+    failedCount: failedFiles.length,
+    copiedFiles,
+    failedFiles,
+  };
+}
+
 export async function executeOrganizePlan(
   db: Database.Database,
   appSupportDir: string,
@@ -157,27 +224,34 @@ export async function executeOrganizePlan(
   let processed = 0;
   let bytesDone = 0;
   let cancelled = false;
-  let failed = false;
   const manifestItems: OrganizeManifestItem[] = [];
+  const copiedFiles: OrganizeCopiedFileEntry[] = [];
+  const failures: OrganizeFailedFileEntry[] = [];
+  const skippedCount = plan.summary.skippedDuplicateCount;
 
-  try {
-    for (const entry of actionable) {
-      if (opts.signal?.aborted) {
-        cancelled = true;
-        break;
-      }
-      opts.onProgress?.({
+  for (const entry of actionable) {
+    if (opts.signal?.aborted) {
+      cancelled = true;
+      break;
+    }
+    opts.onProgress?.(
+      buildOrganizeProgressPayload({
         jobId,
         processed,
         total: actionable.length,
+        copiedFiles,
+        skippedCount,
+        failures,
         bytesDone,
         bytesTotal,
         currentFile: entry.filename,
         done: false,
         cancelled: false,
-      });
+      })
+    );
 
-      const op = entry.action === 'move' ? 'move' : 'copy';
+    const op = entry.action === 'move' ? 'move' : 'copy';
+    try {
       const transferred = await atomicTransferFile(entry.srcPath, entry.dstPath, op);
       manifestItems.push({
         op,
@@ -186,46 +260,57 @@ export async function executeOrganizePlan(
         sha256: transferred.sha256,
         bytes: transferred.bytes,
       });
-      processed += 1;
+      copiedFiles.push({
+        filename: entry.filename,
+        srcPath: entry.srcPath,
+        dstPath: entry.dstPath,
+        bytes: transferred.bytes,
+        sha256: transferred.sha256,
+      });
       bytesDone += transferred.bytes;
+    } catch (err) {
+      failures.push({
+        filename: entry.filename,
+        srcPath: entry.srcPath,
+        dstPath: entry.dstPath,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
-  } catch (err) {
-    failed = true;
-    saveOrganizeJobRecord(db, appSupportDir, {
-      jobId,
-      kind: opts.kind,
-      mode: plan.mode,
-      sourceLabel: opts.sourceLabel,
-      targetRoot: plan.targetRoot,
-      status: 'failed',
-      summary: plan.summary,
-      items: manifestItems,
-    });
-    throw err;
+    processed += 1;
   }
 
-  const status: 'completed' | 'cancelled' = cancelled && !failed ? 'cancelled' : 'completed';
-  const record = saveOrganizeJobRecord(db, appSupportDir, {
+  const dbStatus: 'completed' | 'cancelled' | 'failed' = cancelled
+    ? 'cancelled'
+    : failures.length > 0 && manifestItems.length === 0
+      ? 'failed'
+      : 'completed';
+  const baseRecord = saveOrganizeJobRecord(db, appSupportDir, {
     jobId,
     kind: opts.kind,
     mode: plan.mode,
     sourceLabel: opts.sourceLabel,
     targetRoot: plan.targetRoot,
-    status,
+    status: dbStatus,
     summary: plan.summary,
     items: manifestItems,
   });
+  const record = attachOrganizeJobDetails(baseRecord, copiedFiles, failures, skippedCount);
 
-  opts.onProgress?.({
-    jobId,
-    processed,
-    total: actionable.length,
-    bytesDone,
-    bytesTotal,
-    currentFile: '',
-    done: true,
-    cancelled,
-  });
+  opts.onProgress?.(
+    buildOrganizeProgressPayload({
+      jobId,
+      processed,
+      total: actionable.length,
+      copiedFiles,
+      skippedCount,
+      failures,
+      bytesDone,
+      bytesTotal,
+      currentFile: '',
+      done: true,
+      cancelled,
+    })
+  );
 
   return record;
 }
@@ -240,18 +325,48 @@ export function listOrganizeJobs(db: Database.Database): OrganizeJobRecord[] {
     )
     .all() as Array<Record<string, unknown>>;
 
-  return rows.map((r) => ({
-    jobId: String(r.job_id),
-    kind: String(r.kind) as OrganizeJobRecord['kind'],
-    mode: String(r.mode) as OrganizeJobRecord['mode'],
-    sourceLabel: String(r.source_label),
-    targetRoot: String(r.target_root),
-    status: String(r.status) as OrganizeJobRecord['status'],
-    summary: JSON.parse(String(r.summary_json)) as OrganizePlanSummary,
-    manifestPath: String(r.manifest_path),
-    createdAt: Number(r.created_at),
-    undoneAt: typeof r.undone_at === 'number' ? r.undone_at : null,
-  }));
+  return rows.map((r) => {
+    const manifestPath = String(r.manifest_path);
+    const baseStatus = String(r.status) as OrganizeJobRecord['status'];
+    const summary = JSON.parse(String(r.summary_json)) as OrganizePlanSummary;
+    let extra: Partial<OrganizeJobRecord> = {};
+    const reportPath = `${manifestPath}.report.json`;
+    if (fs.existsSync(reportPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(reportPath, 'utf8')) as {
+          copiedCount?: number;
+          skippedCount?: number;
+          failedCount?: number;
+          copiedFiles?: OrganizeCopiedFileEntry[];
+          failedFiles?: OrganizeFailedFileEntry[];
+        };
+        extra = {
+          copiedCount: parsed.copiedCount,
+          skippedCount: parsed.skippedCount,
+          failedCount: parsed.failedCount,
+          copiedFiles: parsed.copiedFiles,
+          failedFiles: parsed.failedFiles,
+        };
+      } catch {
+        // Ignore corrupt optional report
+      }
+    }
+    const status: OrganizeJobRecord['status'] =
+      baseStatus === 'completed' && (extra.failedCount ?? 0) > 0 ? 'completed_with_errors' : baseStatus;
+    return {
+      jobId: String(r.job_id),
+      kind: String(r.kind) as OrganizeJobRecord['kind'],
+      mode: String(r.mode) as OrganizeJobRecord['mode'],
+      sourceLabel: String(r.source_label),
+      targetRoot: String(r.target_root),
+      status,
+      summary,
+      manifestPath,
+      createdAt: Number(r.created_at),
+      undoneAt: typeof r.undone_at === 'number' ? r.undone_at : null,
+      ...extra,
+    };
+  });
 }
 
 function pruneEmptyParentDirs(startDir: string, stopAtDir: string): void {

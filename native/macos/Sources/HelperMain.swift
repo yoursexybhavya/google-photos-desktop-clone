@@ -79,6 +79,14 @@ private func handleLine(_ line: String) {
         DriveWatcher.startWatching { eventPayload in
             writeJsonLine(eventPayload)
         }
+        DeviceImporter.shared.startWatching { eventPayload in
+            writeJsonLine(eventPayload)
+        }
+        writeJsonLine(["id": id, "result": ["watching": true]])
+    case "watch_devices":
+        DeviceImporter.shared.startWatching { eventPayload in
+            writeJsonLine(eventPayload)
+        }
         writeJsonLine(["id": id, "result": ["watching": true]])
     case "hash_files":
         guard let paths = params["paths"] as? [String] else {

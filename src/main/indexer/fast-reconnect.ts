@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import type Database from 'better-sqlite3';
 import {
   ExtractedFileMetadata,
@@ -10,7 +11,7 @@ import {
 import { rebuildFtsRow } from '../db/fts-sync';
 import { readTakeoutSidecar } from './takeout-sidecar';
 import { resolveCaptureTimestamp } from './timestamp-chain';
-import { WalkedFile, walkWatchRoot } from './walk';
+import { WalkedFile, walkWatchRootAsync } from './walk';
 
 interface ExistingItemRow {
   media_id: string;
@@ -21,7 +22,8 @@ interface ExistingItemRow {
   partial_hash_xxh3: string;
 }
 
-const EXTRACT_BATCH_SIZE = 100;
+const EXTRACT_BATCH_SIZE = 80;
+const HASH_BATCH_SIZE = 250;
 
 function chunkArray<T>(items: T[], size: number): T[][] {
   const chunks: T[][] = [];
@@ -148,7 +150,7 @@ export async function scanWatchRoot(
     mountPath === '/'
       ? `/${root.relative_root_path}`
       : root.relative_root_path
-        ? `${mountPath}/${root.relative_root_path}`
+        ? path.join(mountPath, root.relative_root_path)
         : mountPath;
 
   // Guard: if volume/watch root is unmounted right now, mark drive_offline WITHOUT wiping or marking items 'missing'
@@ -194,15 +196,15 @@ export async function scanWatchRoot(
     byHashSize.set(key, list);
   }
 
-  const walked = walkWatchRoot(watchRootAbs, mountPath);
+  const walked = await walkWatchRootAsync(watchRootAbs, mountPath);
 
-  // Step 2: Stat-only fast path
+  // Step 2: Stat-only fast path (allow <= 1024ns float64 rounding tolerance on 19-digit NTFS timestamps)
   const statMatchedIds: string[] = [];
   const unresolvedFiles: WalkedFile[] = [];
 
   for (const file of walked) {
     const existing = byRelPath.get(file.relativePath);
-    if (existing && existing.size_bytes === file.sizeBytes && existing.fs_mtime_ns === file.fsMtimeNs) {
+    if (existing && existing.size_bytes === file.sizeBytes && Math.abs(existing.fs_mtime_ns - file.fsMtimeNs) <= 1024) {
       pendingVerificationIds.delete(existing.media_id);
       statMatchedIds.push(existing.media_id);
     } else {
@@ -219,16 +221,21 @@ export async function scanWatchRoot(
     txOnline(statMatchedIds);
   }
 
-  // Step 3: Rename / Move / Modified check via XXH3-128 partial hash
+  // Step 3: Rename / Move / Modified check via XXH3-128 partial hash (chunked to keep helper RPC responsive)
   const movedMatches: Array<{ existing: ExistingItemRow; file: WalkedFile }> = [];
   const deltaFiles: Array<{ file: WalkedFile; existingModified?: ExistingItemRow }> = [];
 
   if (unresolvedFiles.length > 0) {
-    const hashResults =
-      pendingVerificationIds.size > 0
-        ? await bridge.hashFiles(unresolvedFiles.map((f) => f.fullPath))
-        : [];
-    const hashMap = new Map(hashResults.map((h) => [h.path, h.partialHashXxh3]));
+    const hashMap = new Map<string, string>();
+    const toHash = unresolvedFiles.filter((f) => !byRelPath.has(f.relativePath));
+    if (pendingVerificationIds.size > 0 && toHash.length > 0) {
+      for (const batch of chunkArray(toHash, HASH_BATCH_SIZE)) {
+        const hashResults = await bridge.hashFiles(batch.map((f) => f.fullPath));
+        for (const h of hashResults) {
+          hashMap.set(h.path, h.partialHashXxh3);
+        }
+      }
+    }
 
     for (const file of unresolvedFiles) {
       const existingAtPath = byRelPath.get(file.relativePath);

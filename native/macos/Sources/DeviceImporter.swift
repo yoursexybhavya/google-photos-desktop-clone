@@ -13,15 +13,44 @@ final class DeviceImporter: NSObject, ICDeviceBrowserDelegate, ICCameraDeviceDel
     private var downloadWaiter: ((Error?, String?) -> Void)?
     private var downloadDestDir: URL?
     private var downloadSavedName: String?
+    private var eventEmitter: (([String: Any]) -> Void)?
 
     private override init() {
         super.init()
     }
 
+    func startWatching(emitEvent: @escaping ([String: Any]) -> Void) {
+        if Thread.isMainThread {
+            self.eventEmitter = emitEvent
+            self.ensureBrowserStartedOnMain(waitIfFirstMs: 0)
+            return
+        }
+        DispatchQueue.main.async {
+            self.eventEmitter = emitEvent
+            self.ensureBrowserStartedOnMain(waitIfFirstMs: 0)
+        }
+    }
+
+    private func emitDeviceEvent(type: String, cam: ICCameraDevice) {
+        let emitter = eventEmitter
+        guard let emitter else { return }
+        let id = stableDeviceId(cam)
+        let count = cam.mediaFiles?.count ?? 0
+        var data: [String: Any] = [
+            "type": type,
+            "deviceId": id,
+            "name": cam.name ?? "Apple Device",
+            "requiresUnlock": cam.isAccessRestrictedAppleDevice
+        ]
+        if count > 0 {
+            data["itemCount"] = count
+        }
+        emitter(["event": "device", "data": data])
+    }
+
     private func ensureBrowserStartedOnMain(waitIfFirstMs: Int = 450) {
         var needsInitialWait = false
-        let sem = DispatchSemaphore(value: 0)
-        DispatchQueue.main.async {
+        let startIfNeeded = {
             if !self.browserStarted {
                 let b = ICDeviceBrowser()
                 b.delegate = self
@@ -33,11 +62,19 @@ final class DeviceImporter: NSObject, ICDeviceBrowserDelegate, ICCameraDeviceDel
                 b.start()
                 needsInitialWait = true
             }
-            sem.signal()
         }
-        sem.wait()
+        if Thread.isMainThread {
+            startIfNeeded()
+        } else {
+            let sem = DispatchSemaphore(value: 0)
+            DispatchQueue.main.async {
+                startIfNeeded()
+                sem.signal()
+            }
+            _ = sem.wait(timeout: .now() + .seconds(5))
+        }
 
-        if needsInitialWait && waitIfFirstMs > 0 {
+        if needsInitialWait && waitIfFirstMs > 0 && !Thread.isMainThread {
             Thread.sleep(forTimeInterval: Double(waitIfFirstMs) / 1000.0)
         }
     }
@@ -67,28 +104,51 @@ final class DeviceImporter: NSObject, ICDeviceBrowserDelegate, ICCameraDeviceDel
         ensureBrowserStartedOnMain(waitIfFirstMs: 450)
 
         var snapshot: [[String: Any]] = []
+        var candidates: [ICCameraDevice] = []
+        let prepSem = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async {
+            candidates = self.devicesById.values
+                .filter { cam in
+                    let t = (cam.transportType ?? "").lowercased()
+                    return !t.contains("massstorage")
+                }
+                .sorted { ($0.name ?? "") < ($1.name ?? "") }
+            for cam in candidates where !cam.hasOpenSession {
+                cam.delegate = self
+                cam.requestOpenSession()
+            }
+            prepSem.signal()
+        }
+        _ = prepSem.wait(timeout: .now() + .seconds(5))
+
+        if !candidates.isEmpty {
+            Thread.sleep(forTimeInterval: 0.45)
+        }
+
         let sem = DispatchSemaphore(value: 0)
         DispatchQueue.main.async {
-            snapshot = self.devicesById.values
-                .sorted { ($0.name ?? "") < ($1.name ?? "") }
-                .map { cam in
-                    let id = self.stableDeviceId(cam)
-                    let transport = (cam.transportType ?? "").lowercased().contains("usb") ? "usb" : (cam.transportType ?? "local")
-                    return [
-                        "deviceId": id,
-                        "name": cam.name ?? "Apple Device",
-                        "kind": "ios_usb",
-                        "transport": transport,
-                        "requiresUnlock": cam.isAccessRestrictedAppleDevice,
-                        "isRestricted": cam.isAccessRestrictedAppleDevice,
-                        "itemCount": cam.mediaFiles?.count as Any,
-                        "mountPath": NSNull(),
-                        "hint": cam.isAccessRestrictedAppleDevice ? "Unlock your iPhone/iPad and tap Trust This Computer" : NSNull()
-                    ]
-                }
+            snapshot = candidates.map { cam in
+                let id = self.stableDeviceId(cam)
+                let transport = (cam.transportType ?? "").lowercased().contains("usb") ? "usb" : (cam.transportType ?? "local")
+                let count = cam.mediaFiles?.count ?? 0
+                let lockedHint = cam.isAccessRestrictedAppleDevice
+                    ? "Unlock your iPhone/iPad and tap Trust This Computer"
+                    : (count == 0 ? "Click Scan & Preview Copy to load camera roll" : nil)
+                return [
+                    "deviceId": id,
+                    "name": cam.name ?? "Apple Device",
+                    "kind": "ios_usb",
+                    "transport": transport,
+                    "requiresUnlock": cam.isAccessRestrictedAppleDevice,
+                    "isRestricted": cam.isAccessRestrictedAppleDevice,
+                    "itemCount": count > 0 ? count : NSNull(),
+                    "mountPath": NSNull(),
+                    "hint": lockedHint as Any
+                ]
+            }
             sem.signal()
         }
-        sem.wait()
+        _ = sem.wait(timeout: .now() + .seconds(5))
         return snapshot
     }
 
@@ -103,7 +163,7 @@ final class DeviceImporter: NSObject, ICDeviceBrowserDelegate, ICCameraDeviceDel
             camOpt = self.devicesById[deviceId]
             findSem.signal()
         }
-        findSem.wait()
+        _ = findSem.wait(timeout: .now() + .seconds(5))
         guard let cam = camOpt else {
             return []
         }
@@ -136,7 +196,7 @@ final class DeviceImporter: NSObject, ICDeviceBrowserDelegate, ICCameraDeviceDel
                 result = self.buildItemsPayload(deviceId: deviceId, cam: cam, iso: iso)
                 fallbackSem.signal()
             }
-            fallbackSem.wait()
+            _ = fallbackSem.wait(timeout: .now() + .seconds(5))
         }
         return result
     }
@@ -224,9 +284,15 @@ final class DeviceImporter: NSObject, ICDeviceBrowserDelegate, ICCameraDeviceDel
     // MARK: - ICDeviceBrowserDelegate
     func deviceBrowser(_ browser: ICDeviceBrowser, didAdd device: ICDevice, moreComing: Bool) {
         guard let cam = device as? ICCameraDevice else { return }
+        let t = (cam.transportType ?? "").lowercased()
+        guard !t.contains("massstorage") else { return }
         let id = stableDeviceId(cam)
         devicesById[id] = cam
         cam.delegate = self
+        if !cam.hasOpenSession {
+            cam.requestOpenSession()
+        }
+        emitDeviceEvent(type: "added", cam: cam)
     }
 
     func deviceBrowser(_ browser: ICDeviceBrowser, didRemove device: ICDevice, moreGoing: Bool) {
@@ -237,6 +303,7 @@ final class DeviceImporter: NSObject, ICDeviceBrowserDelegate, ICCameraDeviceDel
         if let waiters = catalogWaiters.removeValue(forKey: id) {
             for cb in waiters { cb(["items": []]) }
         }
+        emitDeviceEvent(type: "removed", cam: cam)
     }
 
     // MARK: - ICCameraDeviceDelegate
@@ -250,7 +317,11 @@ final class DeviceImporter: NSObject, ICDeviceBrowserDelegate, ICCameraDeviceDel
     func cameraDevice(_ camera: ICCameraDevice, didReceiveMetadata metadata: [AnyHashable: Any]?, for item: ICCameraItem, error: Error?) {}
     func cameraDeviceDidChangeCapability(_ camera: ICCameraDevice) {}
     func cameraDevice(_ camera: ICCameraDevice, didReceivePTPEvent eventData: Data) {}
-    func cameraDeviceDidRemoveAccessRestriction(_ device: ICDevice) {}
+    func cameraDeviceDidRemoveAccessRestriction(_ device: ICDevice) {
+        if let cam = device as? ICCameraDevice {
+            emitDeviceEvent(type: "unlocked", cam: cam)
+        }
+    }
     func cameraDeviceDidEnableAccessRestriction(_ device: ICDevice) {}
 
     func deviceDidBecomeReady(withCompleteContentCatalog device: ICCameraDevice) {
@@ -260,6 +331,7 @@ final class DeviceImporter: NSObject, ICDeviceBrowserDelegate, ICCameraDeviceDel
         if let waiters = catalogWaiters.removeValue(forKey: id) {
             for cb in waiters { cb(["items": items]) }
         }
+        emitDeviceEvent(type: "ready", cam: device)
     }
 
     @objc func didDownloadFile(_ file: ICCameraFile, error: Error?, options: [String: Any], contextInfo: UnsafeMutableRawPointer?) {

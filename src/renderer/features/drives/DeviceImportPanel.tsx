@@ -9,7 +9,14 @@ import type {
   VolumeRecord,
 } from '../../../shared/platform-bridge';
 import { Icon } from '../../icons';
-import { OrganizeJobsList, OrganizePlanPreviewCard, OrganizeProgressCard } from './OrganizeShared';
+import {
+  OrganizeJobsList,
+  OrganizePlanPreviewCard,
+  OrganizeProgressCard,
+  OrganizeVerificationReportCard,
+  DriveStorageBar,
+  formatByteCount,
+} from './OrganizeShared';
 
 export function DeviceImportPanel({
   volumes,
@@ -31,14 +38,29 @@ export function DeviceImportPanel({
   const [autoIndexPhotos, setAutoIndexPhotos] = useState(true);
   const [plan, setPlan] = useState<OrganizePlanPreview | null>(null);
   const [progress, setProgress] = useState<OrganizeJobProgress | null>(null);
+  const [lastReport, setLastReport] = useState<OrganizeJobRecord | null>(null);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const writableVolumes = useMemo(
-    () => volumes.filter((v) => v.isOnline && !v.isReadOnly && v.lastMountPath),
+  const externalVolumes = useMemo(
+    () => volumes.filter((v) => v.isOnline && v.isExternal && v.lastMountPath),
     [volumes]
   );
+
+  const writableVolumes = useMemo(
+    () => externalVolumes.filter((v) => !v.isReadOnly),
+    [externalVolumes]
+  );
+
+  const targetVolume = useMemo(() => {
+    const trimmed = targetRoot.trim();
+    if (!trimmed) return undefined;
+    return volumes
+      .filter((v) => v.lastMountPath && (trimmed === v.lastMountPath || trimmed.startsWith(`${v.lastMountPath}/`) || v.lastMountPath === '/'))
+      .sort((a, b) => (b.lastMountPath?.length ?? 0) - (a.lastMountPath?.length ?? 0))[0];
+  }, [targetRoot, volumes]);
 
   const refreshDevices = useCallback(async () => {
     if (!window.gphotos) return;
@@ -50,6 +72,9 @@ export function DeviceImportPanel({
 
   useEffect(() => {
     void refreshDevices();
+    return window.gphotos?.onDrivesUpdated(() => {
+      void refreshDevices();
+    });
   }, [refreshDevices]);
 
   useEffect(() => {
@@ -152,8 +177,11 @@ export function DeviceImportPanel({
         autoIndexPhotos,
       });
       setPlan(null);
+      setLastReport(job);
+      const copied = job.copiedCount ?? job.summary.actionableCount;
+      const failed = job.failedCount ?? 0;
       setNotice(
-        `Finished copying ${job.summary.actionableCount.toLocaleString()} items from ${src.label} to ${job.targetRoot} (${job.status}).`
+        `Finished copying ${copied.toLocaleString()} items from ${src.label} to ${job.targetRoot} (${failed > 0 ? `${failed} failed` : job.status}).`
       );
       onJobsChanged();
     } catch (err) {
@@ -184,9 +212,9 @@ export function DeviceImportPanel({
       <div className="offline-vault-card">
         <div className="ovc-head">
           <div>
-            <div className="ovc-title">Connected Mobile Phones &amp; SD Cards</div>
+            <div className="ovc-title">1. Choose Phone or Photo Folder</div>
             <div className="ovc-sub">
-              Detects USB iPhones/iPads (ImageCaptureCore), Android devices (ADB / MTP), SD cards, or any phone folder and copies Photos, Live Photos, Videos, Screenshots, Documents, and Downloads straight into structured folders.
+              Pick your connected iPhone, Android phone, SD card, or any folder to back up safely.
             </div>
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
@@ -204,7 +232,7 @@ export function DeviceImportPanel({
         <div className="org-device-list" style={{ marginTop: 12 }}>
           {discovery.devices.length === 0 && !customFolder ? (
             <div className="empty-state" style={{ padding: 16 }}>
-              No USB phones or SD cards detected yet. Unlock your iPhone &amp; tap <b>Trust</b>, connect Android with USB File Transfer/ADB, or click <b>Pick Folder…</b>.
+              No phone detected yet. Unlock your iPhone &amp; tap <b>Trust This Computer</b>, plug in an SD card, or click <b>Pick Folder…</b>.
             </div>
           ) : (
             discovery.devices.map((dev) => {
@@ -227,8 +255,9 @@ export function DeviceImportPanel({
                     <span style={{ textAlign: 'left' }}>
                       <strong>{dev.name}</strong>{' '}
                       <span className="muted" style={{ fontSize: 12 }}>
-                        · {dev.transport.toUpperCase()}
-                        {dev.requiresUnlock ? ' · Unlock required' : ''}
+                        · {dev.kind === 'ios_usb' ? 'iPhone' : dev.kind === 'android_adb' ? 'Android' : 'External Storage'}
+                        {typeof dev.itemCount === 'number' && dev.itemCount > 0 ? ` · ${dev.itemCount.toLocaleString()} items` : ''}
+                        {dev.requiresUnlock ? ' · Unlock phone' : ''}
                       </span>
                       {dev.hint && (
                         <div className="muted" style={{ fontSize: 11 }}>{dev.hint}</div>
@@ -250,16 +279,47 @@ export function DeviceImportPanel({
             </div>
           )}
         </div>
-
-        {!discovery.adbAvailable && discovery.adbHint && (
-          <div className="muted" style={{ fontSize: 11.5, marginTop: 10 }}>{discovery.adbHint}</div>
-        )}
       </div>
 
       <div className="drive-card" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 12 }}>
         <div className="org-form-row">
-          <label className="org-label">Target Drive / Destination Folder</label>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <label className="org-label">2. Choose Where to Save</label>
+          {externalVolumes.length > 0 && (
+            <div className="drive-target-grid">
+              {externalVolumes.map((v) => {
+                const mount = v.lastMountPath ?? '';
+                const selected = targetRoot.trim() === mount;
+                const readOnly = v.isReadOnly;
+                const notEnough =
+                  plan != null && typeof v.freeBytes === 'number' && plan.summary.actionableBytes > v.freeBytes;
+                return (
+                  <button
+                    key={v.volumeId}
+                    type="button"
+                    className={`drive-target-option${selected ? ' is-selected' : ''}${readOnly ? ' is-disabled' : ''}`}
+                    onClick={() => {
+                      if (readOnly) {
+                        setError(`${v.displayName} is Read-Only right now. Enable write access in Mounty, or choose another folder.`);
+                        return;
+                      }
+                      setError(null);
+                      setTargetRoot(mount);
+                      setPlan(null);
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontSize: 13, fontWeight: 600 }}>{v.displayName}</span>
+                      <span className={`status-line ${readOnly || notEnough ? 'offline' : 'online'}`}>
+                        {readOnly ? 'Read-Only' : notEnough ? 'Not Enough Space' : selected ? 'Selected' : 'Ready'}
+                      </span>
+                    </div>
+                    <DriveStorageBar volume={v} requiredBytes={selected ? plan?.summary.actionableBytes : null} />
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 4 }}>
             <input
               type="text"
               className="input"
@@ -269,89 +329,39 @@ export function DeviceImportPanel({
                 setTargetRoot(e.target.value);
                 setPlan(null);
               }}
-              placeholder="/Volumes/MyDrive"
+              placeholder={`Choose an external drive above or any ${window.gphotos?.platform === 'win32' ? 'PC' : 'Mac'} folder…`}
               style={{ flex: 1, minWidth: 240 }}
             />
             <button type="button" className="btn btn-sm" onClick={() => void handlePickTarget()}>
-              Browse…
+              Choose Folder…
             </button>
-            {writableVolumes.slice(0, 3).map((v) => (
-              <button
-                key={v.volumeId}
-                type="button"
-                className="pill"
-                onClick={() => {
-                  if (v.lastMountPath) setTargetRoot(v.lastMountPath);
-                  setPlan(null);
-                }}
-              >
-                Use {v.displayName}
-              </button>
-            ))}
           </div>
-        </div>
-
-        <div className="org-options-grid">
-          <label className="org-check">
-            <input
-              type="checkbox"
-              checked={includeDownloadsAndDocs}
-              onChange={(e) => {
-                setIncludeDownloadsAndDocs(e.target.checked);
-                setPlan(null);
-              }}
-            />
-            <span>Copy Documents &amp; Downloads into categorized folders</span>
-          </label>
-          <label className="org-check">
-            <input
-              type="checkbox"
-              checked={separateScreenshots}
-              onChange={(e) => {
-                setSeparateScreenshots(e.target.checked);
-                setPlan(null);
-              }}
-            />
-            <span>Separate Screenshots folder</span>
-          </label>
-          <label className="org-check">
-            <input
-              type="checkbox"
-              checked={skipDuplicates}
-              onChange={(e) => {
-                setSkipDuplicates(e.target.checked);
-                setPlan(null);
-              }}
-            />
-            <span>Skip duplicates already backed up (SHA-256)</span>
-          </label>
-          <label className="org-check">
-            <input
-              type="checkbox"
-              checked={autoIndexPhotos}
-              onChange={(e) => setAutoIndexPhotos(e.target.checked)}
-            />
-            <span>Add organized Photos folder to FOTOSK Library</span>
-          </label>
-        </div>
-
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span className="muted" style={{ fontSize: 12 }}>Folder Structure:</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
+            <span className="muted" style={{ fontSize: 12 }}>Folder Layout:</span>
             <select
               className="input"
-              style={{ width: 'auto' }}
+              style={{ width: 'auto', padding: '6px 28px 6px 10px' }}
               value={template}
               onChange={(e) => {
                 setTemplate(e.target.value as OrganizeTemplate);
                 setPlan(null);
               }}
             >
-              <option value="yyyy_mmm_yyyy">YYYY / MMM - YYYY (Google Photos style)</option>
-              <option value="yyyy_mm">YYYY / MM</option>
-              <option value="yyyy_mm_dd">YYYY / YYYY-MM-DD</option>
+              <option value="yyyy_mmm_yyyy">Year / Month (2026 / Dec - 2026)</option>
+              <option value="yyyy_mm">Year / Month Number (2026 / 12)</option>
+              <option value="yyyy_mm_dd">Year / Exact Date (2026 / 2026-12-16)</option>
             </select>
           </div>
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+          <button
+            type="button"
+            className="org-collapse-btn"
+            onClick={() => setShowAdvanced((s) => !s)}
+          >
+            {showAdvanced ? '▾ Hide Options' : '▸ Customize Folders & Options'}
+          </button>
           <button
             type="button"
             className="btn btn-primary btn-sm"
@@ -359,26 +369,92 @@ export function DeviceImportPanel({
             disabled={busy !== null}
             onClick={() => void handlePreview()}
           >
-            {busy === 'scanning' ? 'Scanning Device…' : 'Scan & Preview Copy'}
+            {busy === 'scanning' ? 'Scanning…' : 'Scan & Preview Copy'}
           </button>
         </div>
+
+        {showAdvanced && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 6, borderTop: '1px solid var(--border)' }}>
+            <div className="org-options-grid">
+              <label className="org-check">
+                <input
+                  type="checkbox"
+                  checked={skipDuplicates}
+                  onChange={(e) => {
+                    setSkipDuplicates(e.target.checked);
+                    setPlan(null);
+                  }}
+                />
+                <span>Skip files already backed up</span>
+              </label>
+              <label className="org-check">
+                <input
+                  type="checkbox"
+                  checked={autoIndexPhotos}
+                  onChange={(e) => setAutoIndexPhotos(e.target.checked)}
+                />
+                <span>Show copied photos inside FOTOSK</span>
+              </label>
+              <label className="org-check">
+                <input
+                  type="checkbox"
+                  checked={separateScreenshots}
+                  onChange={(e) => {
+                    setSeparateScreenshots(e.target.checked);
+                    setPlan(null);
+                  }}
+                />
+                <span>Put Screenshots in separate folder</span>
+              </label>
+              <label className="org-check">
+                <input
+                  type="checkbox"
+                  checked={includeDownloadsAndDocs}
+                  onChange={(e) => {
+                    setIncludeDownloadsAndDocs(e.target.checked);
+                    setPlan(null);
+                  }}
+                />
+                <span>Also include Documents &amp; Downloads</span>
+              </label>
+            </div>
+          </div>
+        )}
       </div>
 
       {error && <div className="note error">{error}</div>}
       {notice && <div className="note good">{notice}</div>}
+      {plan &&
+        typeof targetVolume?.freeBytes === 'number' &&
+        plan.summary.actionableBytes > targetVolume.freeBytes && (
+          <div className="note error" data-testid="device-low-space-warning">
+            Not enough free space on <b>{targetVolume.displayName}</b>: needs {formatByteCount(plan.summary.actionableBytes)} but only {formatByteCount(targetVolume.freeBytes)} free. Free up space, enable Read-Write (e.g. via Mounty) on a larger volume, or pick another drive.
+          </div>
+        )}
       {progress && (
         <OrganizeProgressCard progress={progress} onCancel={() => void window.gphotos?.cancelOrganizeJob()} />
+      )}
+      {lastReport && (
+        <OrganizeVerificationReportCard job={lastReport} onClose={() => setLastReport(null)} />
       )}
       {plan && (
         <OrganizePlanPreviewCard
           plan={plan}
           applyLabel={busy === 'copying' ? 'Copying…' : 'Copy New Items to Drive'}
           busy={busy !== null}
+          insufficientSpace={
+            typeof targetVolume?.freeBytes === 'number' && plan.summary.actionableBytes > targetVolume.freeBytes
+          }
           onApply={() => void handleExecute()}
         />
       )}
 
-      <OrganizeJobsList jobs={jobs} busyId={busy} onUndo={(id) => void handleUndo(id)} />
+      <OrganizeJobsList
+        jobs={jobs}
+        busyId={busy}
+        onUndo={(id) => void handleUndo(id)}
+        onSelectReport={(job) => setLastReport(job)}
+      />
     </div>
   );
 }

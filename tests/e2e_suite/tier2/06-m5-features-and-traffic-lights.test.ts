@@ -448,9 +448,9 @@ export const suite: TestSuite = {
 
           await app.cdp.click('[data-testid^="timeline-month-card-"]');
           await app.cdp.waitForCondition(
-            `document.querySelector('[data-testid="timeline-level-days"]')?.getAttribute('aria-selected') === 'true' && document.querySelectorAll('[data-testid^="timeline-tile-"]').length > 0`,
+            `document.querySelector('[data-testid="timeline-level-all"]')?.getAttribute('aria-selected') === 'true' && document.querySelectorAll('[data-testid^="timeline-tile-"]').length > 0`,
             8_000,
-            'drilled from Months to Days'
+            'drilled from Months into the continuous All Photos grid'
           );
 
           // 3. Toggle 1:1 vs AR and verify square tile geometry

@@ -412,7 +412,11 @@ export const suite: TestSuite = {
           const metaText = await app.cdp.getText('.timeline-meta');
           assertIncludes(metaText, 'items', 'Timeline meta should display total item count');
           assertGreaterThan(tileCount, 2, 'Timeline should mount visible virtualized justified tiles');
-          assertGreaterThan(headerCount, 0, 'Timeline should render day/month section headers');
+          assertEqual(
+            headerCount,
+            0,
+            'All Photos is a continuous justified grid — no day date headings'
+          );
 
           await assertImageLoaded(app.cdp, '[data-testid^="timeline-tile-"] img');
           await assertNoHorizontalOverflow(app.cdp);

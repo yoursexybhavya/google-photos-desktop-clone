@@ -342,7 +342,7 @@ enum MetadataExtractor {
             }
             sem.signal()
         }
-        sem.wait()
+        _ = sem.wait(timeout: .now() + .seconds(8))
 
         // Fallback to ffprobe when AVAsset misses dimensions or duration (e.g. .3gp / legacy .mov)
         if width == 0 || height == 0 || durationMs == nil {
@@ -404,8 +404,15 @@ enum MetadataExtractor {
         proc.standardOutput = pipe
         proc.standardError = FileHandle.nullDevice
         guard (try? proc.run()) != nil else { return nil }
+        let killTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        killTimer.schedule(deadline: .now() + .seconds(10))
+        killTimer.setEventHandler {
+            if proc.isRunning { proc.terminate() }
+        }
+        killTimer.resume()
         let out = pipe.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
+        killTimer.cancel()
         guard let json = try? JSONSerialization.jsonObject(with: out) as? [String: Any] else { return nil }
 
         var info: [String: Any] = [:]

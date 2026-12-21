@@ -8,6 +8,8 @@ import type {
   ConnectedDeviceRecord,
   DeviceDiscoverySnapshot,
   DeviceMediaRecord,
+  OrganizeCopiedFileEntry,
+  OrganizeFailedFileEntry,
   OrganizeItemCategory,
   OrganizeJobProgress,
   OrganizeJobRecord,
@@ -16,7 +18,14 @@ import type {
   OrganizeTemplate,
   PlatformBridge,
 } from '../../shared/platform-bridge';
-import { atomicTransferFile, executeOrganizePlan, saveOrganizeJobRecord, type OrganizeManifestItem } from './organize-executor';
+import {
+  attachOrganizeJobDetails,
+  atomicTransferFile,
+  buildOrganizeProgressPayload,
+  executeOrganizePlan,
+  saveOrganizeJobRecord,
+  type OrganizeManifestItem,
+} from './organize-executor';
 import {
   buildOrganizePlan,
   canWriteDirectorySync,
@@ -47,7 +56,7 @@ export async function probeAdbDevices(): Promise<{
   hint: string | null;
 }> {
   try {
-    const { stdout } = await execFileAsync('adb', ['devices', '-l'], { timeout: 3000 });
+    const { stdout } = await execFileAsync('adb', ['devices', '-l'], { timeout: 3000, windowsHide: true });
     const devices: ConnectedDeviceRecord[] = [];
     for (const line of stdout.split(/\r?\n/)) {
       const trimmed = line.trim();
@@ -80,7 +89,10 @@ export async function probeAdbDevices(): Promise<{
     return {
       adbAvailable: false,
       devices: [],
-      hint: 'Optional: install Android Platform Tools (brew install android-platform-tools) for direct ADB phone import, or use mounted SD Card / PTP mode.',
+      hint:
+        process.platform === 'win32'
+          ? 'Optional: install Android Platform Tools (winget install Google.PlatformTools) for direct ADB phone import, or use Windows MTP / mounted SD Card mode.'
+          : 'Optional: install Android Platform Tools (brew install android-platform-tools) for direct ADB phone import, or use mounted SD Card / PTP mode.',
     };
   }
 }
@@ -144,7 +156,7 @@ export async function scanAdbDeviceMedia(serial: string, separateScreenshots: bo
   const { stdout } = await execFileAsync(
     'adb',
     ['-s', serial, 'shell', `for d in ${roots}; do [ -d "$d" ] && find "$d" -type f -exec stat -c "%s|%Y|%n" {} + 2>/dev/null; done`],
-    { timeout: 20_000, maxBuffer: 16 * 1024 * 1024 }
+    { timeout: 20_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true }
   );
 
   const items: DeviceMediaRecord[] = [];
@@ -401,6 +413,9 @@ export async function executeDeviceImportPlan(
   const actionable = plan.entries.filter((e) => e.action === 'copy');
   const bytesTotal = actionable.reduce((s, e) => s + e.byteSize, 0);
   const manifestItems: OrganizeManifestItem[] = [];
+  const copiedFiles: OrganizeCopiedFileEntry[] = [];
+  const failures: OrganizeFailedFileEntry[] = [];
+  let skippedCount = plan.summary.skippedDuplicateCount;
   let processed = 0;
   let bytesDone = 0;
   let cancelled = false;
@@ -429,75 +444,104 @@ export async function executeDeviceImportPlan(
         cancelled = true;
         break;
       }
-      opts.onProgress?.({
-        jobId,
-        processed,
-        total: actionable.length,
-        bytesDone,
-        bytesTotal,
-        currentFile: entry.filename,
-        done: false,
-        cancelled: false,
-      });
+      opts.onProgress?.(
+        buildOrganizeProgressPayload({
+          jobId,
+          processed,
+          total: actionable.length,
+          copiedFiles,
+          skippedCount,
+          failures,
+          bytesDone,
+          bytesTotal,
+          currentFile: entry.filename,
+          done: false,
+          cancelled: false,
+        })
+      );
 
       const stagedName = `${processed}_${entry.filename}`;
       let stagedPath = path.join(stagingDir, stagedName);
 
-      if (staged.sourceKind === 'ios_usb') {
-        if (!bridge.downloadDeviceItem) throw new Error('Native device download is unavailable on this platform');
-        const dl = await bridge.downloadDeviceItem({
-          deviceId: staged.deviceId,
-          itemId: entry.srcPath,
-          destDir: stagingDir,
-          destFilename: stagedName,
-        });
-        stagedPath = dl.savedPath;
-      } else if (staged.sourceKind === 'android_adb') {
-        const serial = staged.deviceId.replace(/^adb::/, '');
-        await execFileAsync('adb', ['-s', serial, 'pull', entry.srcPath, stagedPath], { timeout: 120_000 });
-      }
+      try {
+        if (staged.sourceKind === 'ios_usb') {
+          if (!bridge.downloadDeviceItem) throw new Error('Native device download is unavailable on this platform');
+          const dl = await bridge.downloadDeviceItem({
+            deviceId: staged.deviceId,
+            itemId: entry.srcPath,
+            destDir: stagingDir,
+            destFilename: stagedName,
+          });
+          stagedPath = dl.savedPath;
+        } else if (staged.sourceKind === 'android_adb') {
+          const serial = staged.deviceId.replace(/^adb::/, '');
+          await execFileAsync('adb', ['-s', serial, 'pull', entry.srcPath, stagedPath], { timeout: 120_000, windowsHide: true });
+        }
 
-      if (!fs.existsSync(stagedPath)) {
-        processed += 1;
-        continue;
-      }
+        if (!fs.existsSync(stagedPath)) {
+          throw new Error('Device transfer produced no output file');
+        }
 
-      const st = fs.statSync(stagedPath);
-      const srcHash = await sha256File(stagedPath);
-      let exactDup = false;
-      if (opts.skipDuplicates) {
-        for (const existing of targetSizePaths.get(st.size) ?? []) {
-          let h = targetHashes.get(existing);
-          if (!h) {
-            h = await sha256File(existing);
-            targetHashes.set(existing, h);
-          }
-          if (h === srcHash) {
-            exactDup = true;
-            break;
+        const st = fs.statSync(stagedPath);
+        const srcHash = await sha256File(stagedPath);
+        let exactDup = false;
+        if (opts.skipDuplicates) {
+          for (const existing of targetSizePaths.get(st.size) ?? []) {
+            let h = targetHashes.get(existing);
+            if (!h) {
+              h = await sha256File(existing);
+              targetHashes.set(existing, h);
+            }
+            if (h === srcHash) {
+              exactDup = true;
+              break;
+            }
           }
         }
-      }
 
-      if (exactDup) {
-        fs.unlinkSync(stagedPath);
-      } else {
-        await atomicTransferFile(stagedPath, entry.dstPath, 'move');
-        manifestItems.push({
-          op: 'copy',
+        if (exactDup) {
+          fs.unlinkSync(stagedPath);
+          skippedCount += 1;
+        } else {
+          await atomicTransferFile(stagedPath, entry.dstPath, 'move');
+          manifestItems.push({
+            op: 'copy',
+            srcPath: entry.srcPath,
+            dstPath: entry.dstPath,
+            sha256: srcHash,
+            bytes: st.size,
+          });
+          copiedFiles.push({
+            filename: entry.filename,
+            srcPath: entry.srcPath,
+            dstPath: entry.dstPath,
+            bytes: st.size,
+            sha256: srcHash,
+          });
+          const list = targetSizePaths.get(st.size) ?? [];
+          list.push(entry.dstPath);
+          targetSizePaths.set(st.size, list);
+          targetHashes.set(entry.dstPath, srcHash);
+        }
+
+        bytesDone += st.size;
+      } catch (err) {
+        if (fs.existsSync(stagedPath)) {
+          try {
+            fs.unlinkSync(stagedPath);
+          } catch {
+            // Ignore cleanup of partial file
+          }
+        }
+        failures.push({
+          filename: entry.filename,
           srcPath: entry.srcPath,
           dstPath: entry.dstPath,
-          sha256: srcHash,
-          bytes: st.size,
+          error: err instanceof Error ? err.message : String(err),
         });
-        const list = targetSizePaths.get(st.size) ?? [];
-        list.push(entry.dstPath);
-        targetSizePaths.set(st.size, list);
-        targetHashes.set(entry.dstPath, srcHash);
       }
 
       processed += 1;
-      bytesDone += st.size;
     }
   } finally {
     fs.rmSync(stagingDir, { recursive: true, force: true });
@@ -511,27 +555,38 @@ export async function executeDeviceImportPlan(
     }
   }
 
-  const record = saveOrganizeJobRecord(db, appSupportDir, {
+  const dbStatus: 'completed' | 'cancelled' | 'failed' = cancelled
+    ? 'cancelled'
+    : failures.length > 0 && manifestItems.length === 0
+      ? 'failed'
+      : 'completed';
+  const baseRecord = saveOrganizeJobRecord(db, appSupportDir, {
     jobId,
     kind: 'phone_import',
     mode: 'copy',
     sourceLabel: opts.sourceLabel,
     targetRoot: plan.targetRoot,
-    status: cancelled ? 'cancelled' : 'completed',
+    status: dbStatus,
     summary: plan.summary,
     items: manifestItems,
   });
+  const record = attachOrganizeJobDetails(baseRecord, copiedFiles, failures, skippedCount);
 
-  opts.onProgress?.({
-    jobId,
-    processed,
-    total: actionable.length,
-    bytesDone,
-    bytesTotal,
-    currentFile: '',
-    done: true,
-    cancelled,
-  });
+  opts.onProgress?.(
+    buildOrganizeProgressPayload({
+      jobId,
+      processed,
+      total: actionable.length,
+      copiedFiles,
+      skippedCount,
+      failures,
+      bytesDone,
+      bytesTotal,
+      currentFile: '',
+      done: true,
+      cancelled,
+    })
+  );
 
   return record;
 }

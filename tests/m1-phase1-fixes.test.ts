@@ -16,15 +16,20 @@ import { getPersonFaces, getPersonMedia, listPersonClusters, mergePersonClusters
 import { getCityItems, getViewportPlacesItems } from '../src/main/ipc/places-ipc';
 import { keepDuplicatePick, runTierAIndexing } from '../src/main/ipc/search-ipc';
 import {
+  getMediaDetail,
   getTimelineBuckets,
   getTimelineRange,
   performDownloadItem,
   prepareCopyImageFile,
   resolveDownloadSource,
   resolveRevealPath,
+  revertMediaEdit,
+  saveMediaEdit,
   syncAffectedPersonClusterCounts,
   syncAllPersonClusterCounts,
 } from '../src/main/ipc/timeline-ipc';
+import { LocalMediaServer } from '../src/main/media-server';
+import { createDefaultEditState } from '../src/shared/photo-editor';
 import { resolveHelperBinary, StdioMacPlatformBridge } from '../src/main/platform/platform-factory';
 import { getSmartCollectionCounts, refreshBaselineSmartFlags } from '../src/main/utils/smart-collections';
 
@@ -1585,6 +1590,104 @@ function testTimelineBoundsAndOffsetParity(tempDir: string): void {
   }
 }
 
+async function testNonDestructivePhotoEditing(tempDir: string): Promise<void> {
+  const dbDir = path.join(tempDir, 'db-edit-flow');
+  const mountDir = path.join(tempDir, 'EditVol');
+  const photosDir = path.join(mountDir, 'Photos');
+  fs.mkdirSync(photosDir, { recursive: true });
+  // Minimal valid 1x1 PNG bytes for original file on drive
+  const originalPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==',
+    'base64'
+  );
+  const originalPath = path.join(photosDir, 'sample.png');
+  fs.writeFileSync(originalPath, originalPng);
+
+  // Distinct "edited" JPEG-tagged payload for renderedDataUrl
+  const editedBytes = Buffer.from('FAKE_EDITED_JPEG_PAYLOAD_V1', 'utf8');
+  const renderedDataUrl = `data:image/jpeg;base64,${editedBytes.toString('base64')}`;
+
+  const dbs = openDatabases(dbDir);
+  const dummyBridge = {
+    platform: 'darwin',
+    thumb: async (opts: { outputPath: string }) => {
+      fs.mkdirSync(path.dirname(opts.outputPath), { recursive: true });
+      fs.writeFileSync(opts.outputPath, originalPng);
+      return { outputPath: opts.outputPath, thumbWidth: 1, thumbHeight: 1, bytes: originalPng.length };
+    },
+  } as unknown as PlatformBridge;
+  const thumbCache = new ThumbCacheManager(dbs.libraryDb, dummyBridge, dbDir);
+  const mediaServer = new LocalMediaServer(dbs.libraryDb, thumbCache, dummyBridge, dbDir);
+  await mediaServer.start();
+  try {
+    const { libraryDb } = dbs;
+    seedBaseVolumeAndRoot(libraryDb, mountDir);
+    insertMedia(libraryDb, {
+      id: 'edit-1',
+      relPath: 'Photos/sample.png',
+      filename: 'sample.png',
+      ext: '.png',
+      mime: 'image/png',
+      ts: 1700000000000,
+    });
+
+    const editState = createDefaultEditState();
+    editState.light.enabled = true;
+    editState.light.master = 0.45;
+    editState.filter.preset = 'vivid';
+    const editStateJson = JSON.stringify(editState);
+
+    const savedDetail = saveMediaEdit(libraryDb, dbDir, mediaServer, 'edit-1', editStateJson, renderedDataUrl);
+    assert.ok(savedDetail);
+    assert.equal(savedDetail.hasEdits, true);
+    assert.ok(typeof savedDetail.lastEditedAt === 'number' && savedDetail.lastEditedAt > 0);
+    assert.ok(savedDetail.previewUrl.includes(`v=${savedDetail.lastEditedAt}`));
+    assert.ok(savedDetail.uneditedPreviewUrl?.includes('unedited=1'));
+
+    // Original file on disk must remain completely untouched
+    assert.deepEqual(fs.readFileSync(originalPath), originalPng);
+
+    // HTTP server should return edited render for normal previewUrl, and original bytes for uneditedPreviewUrl
+    const editedRes = await fetch(savedDetail.previewUrl);
+    assert.equal(editedRes.status, 200);
+    assert.equal(editedRes.headers.get('access-control-allow-origin'), '*');
+    const servedEdited = Buffer.from(await editedRes.arrayBuffer());
+    assert.deepEqual(servedEdited, editedBytes);
+
+    const uneditedRes = await fetch(savedDetail.uneditedPreviewUrl!);
+    assert.equal(uneditedRes.status, 200);
+    const servedUnedited = Buffer.from(await uneditedRes.arrayBuffer());
+    assert.deepEqual(servedUnedited, originalPng);
+
+    // Timeline recently_edited filter includes the edited item, and copy helper serves edited output
+    const editedRange = getTimelineRange(libraryDb, mediaServer, 0, 10, 'recently_edited');
+    assert.equal(editedRange.length, 1);
+    assert.equal(editedRange[0].id, 'edit-1');
+
+    const copyPrepared = await prepareCopyImageFile(libraryDb, thumbCache, dummyBridge, dbDir, 'edit-1');
+    assert.equal(copyPrepared.ok, true);
+    assert.equal(copyPrepared.source, 'cached_preview');
+    assert.ok(copyPrepared.filePath);
+    assert.deepEqual(fs.readFileSync(copyPrepared.filePath), editedBytes);
+
+    // Revert to original cleans DB flags & file while leaving original intact
+    const reverted = revertMediaEdit(libraryDb, mediaServer, 'edit-1');
+    assert.ok(reverted);
+    assert.equal(reverted.hasEdits, false);
+    assert.equal(reverted.editStateJson, null);
+    assert.equal(reverted.lastEditedAt, null);
+
+    const editedAfterRevert = getTimelineRange(libraryDb, mediaServer, 0, 10, 'recently_edited');
+    assert.equal(editedAfterRevert.length, 0);
+    const reloadedDetail = getMediaDetail(libraryDb, mediaServer, 'edit-1');
+    assert.equal(reloadedDetail?.hasEdits, false);
+    assert.deepEqual(fs.readFileSync(originalPath), originalPng);
+  } finally {
+    await mediaServer.stop();
+    dbs.close();
+  }
+}
+
 async function main(): Promise<void> {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gphotos-m1-'));
   try {
@@ -1596,6 +1699,7 @@ async function main(): Promise<void> {
     await testTierAReclassificationCleansStickyFlags(tempDir);
     testTimelineBoundsAndOffsetParity(tempDir);
     await testSwiftVisionClassification(tempDir);
+    await testNonDestructivePhotoEditing(tempDir);
     console.log(JSON.stringify({ m1FixesCheck: 'PASS' }));
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });

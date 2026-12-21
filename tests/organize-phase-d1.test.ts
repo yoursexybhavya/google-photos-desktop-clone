@@ -5,6 +5,8 @@ import path from 'node:path';
 import { openDatabases } from '../src/main/db/database';
 import { buildOrganizePlan } from '../src/main/organize/organize-planner';
 import { executeOrganizePlan, listOrganizeJobs, undoOrganizeJob } from '../src/main/organize/organize-executor';
+import { syncLiveVolumes } from '../src/main/ipc/drives-ipc';
+import type { OrganizeJobProgress, PlatformBridge } from '../src/shared/platform-bridge';
 
 async function testOrganizeJobsSchema(): Promise<void> {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fotosk-d1-schema-'));
@@ -197,10 +199,183 @@ async function testOrganizeExecutorAndUndo(): Promise<void> {
   }
 }
 
+async function testPerFileErrorReportingAndLiveVolumes(): Promise<void> {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'fotosk-d1-errors-'));
+  const dbDir = path.join(work, 'app-support');
+  const srcDir = path.join(work, 'src');
+  const dstDir = path.join(work, 'dst');
+  fs.mkdirSync(srcDir, { recursive: true });
+  fs.mkdirSync(dstDir, { recursive: true });
+
+  const goodFile = path.join(srcDir, 'GOOD_001.JPG');
+  const vanishingFile = path.join(srcDir, 'MISSING_002.JPG');
+  fs.writeFileSync(goodFile, Buffer.from('good-photo-bytes'));
+  fs.writeFileSync(vanishingFile, Buffer.from('vanish-photo-bytes'));
+
+  const dbs = openDatabases(dbDir);
+  try {
+    const plan = await buildOrganizePlan({
+      sourceDir: srcDir,
+      targetRoot: dstDir,
+      mode: 'copy',
+      template: 'yyyy_mmm_yyyy',
+      includeDownloadsAndDocs: false,
+      separateScreenshots: false,
+      skipDuplicates: false,
+      readDateFn: async () => new Date('2026-12-01T10:00:00Z'),
+    });
+
+    // Simulate one file becoming unreadable / vanishing mid-copy
+    fs.unlinkSync(vanishingFile);
+
+    const progressUpdates: OrganizeJobProgress[] = [];
+    const job = await executeOrganizePlan(dbs.libraryDb, dbDir, plan, {
+      sourceLabel: 'iPhone USB Test',
+      kind: 'phone_import',
+      onProgress: (p) => progressUpdates.push(p),
+    });
+
+    assert.equal(job.status, 'completed_with_errors');
+    assert.equal(job.copiedCount, 1);
+    assert.equal(job.failedCount, 1);
+    assert.equal(job.copiedFiles?.[0]?.filename, 'GOOD_001.JPG');
+    assert.equal(job.failedFiles?.[0]?.filename, 'MISSING_002.JPG');
+    assert.ok(job.failedFiles?.[0]?.error, 'must record exact error reason');
+    assert.equal(progressUpdates.at(-1)?.done, true);
+    assert.equal(progressUpdates.at(-1)?.copiedCount, 1);
+    assert.equal(progressUpdates.at(-1)?.failedCount, 1);
+
+    const listed = listOrganizeJobs(dbs.libraryDb);
+    assert.equal(listed[0]?.status, 'completed_with_errors');
+    assert.equal(listed[0]?.copiedFiles?.length, 1);
+    assert.equal(listed[0]?.failedFiles?.length, 1);
+
+    // Verify syncLiveVolumes detects BOTH ~500 GB partitions and filters internal/virtual volumes
+    dbs.libraryDb
+      .prepare(
+        `INSERT INTO volumes (volume_id, display_name, fs_type, is_external, is_read_only, last_mount_path, total_bytes, is_online, last_seen_at)
+         VALUES ('INTERNAL-MAC', 'Macintosh HD', 'apfs', 0, 0, '/', 994000000000, 1, 1000)`
+      )
+      .run();
+
+    const bridgeBoth = {
+      listVolumes: async () => [
+        {
+          volumeId: 'INTERNAL-PREBOOT',
+          displayName: 'Preboot',
+          fsType: 'apfs',
+          isExternal: false,
+          isReadOnly: false,
+          mountPath: '/System/Volumes/Preboot',
+          totalBytes: 994_000_000_000,
+          freeBytes: 100_000_000_000,
+          volumeURLPath: '/System/Volumes/Preboot',
+          relativeRootPath: '',
+        },
+        {
+          volumeId: 'VIRTUAL-NULLFS',
+          displayName: 'TempWrapper',
+          fsType: 'nullfs',
+          isExternal: true,
+          isReadOnly: true,
+          mountPath: '/var/folders/xx/wrapper',
+          totalBytes: 100_000_000,
+          freeBytes: 0,
+          volumeURLPath: '/var/folders/xx/wrapper',
+          relativeRootPath: '',
+        },
+        {
+          volumeId: 'VOL-PHOTOS-UUID',
+          displayName: 'Photos',
+          fsType: 'ntfs',
+          isExternal: true,
+          isReadOnly: true,
+          mountPath: '/Volumes/Photos',
+          totalBytes: 524_286_947_328,
+          freeBytes: 70_661_595_136,
+          volumeURLPath: '/Volumes/Photos',
+          relativeRootPath: '',
+        },
+        {
+          volumeId: 'VOL-MOVIES-UUID',
+          displayName: 'Movies',
+          fsType: 'ntfs',
+          isExternal: true,
+          isReadOnly: false,
+          mountPath: '/Users/test/.mounty/Movies',
+          totalBytes: 475_880_484_864,
+          freeBytes: 36_618_788_864,
+          volumeURLPath: '/Users/test/.mounty/Movies',
+          relativeRootPath: '',
+        },
+      ],
+    } as unknown as PlatformBridge;
+
+    const freeMap = await syncLiveVolumes(dbs.libraryDb, bridgeBoth);
+    assert.equal(freeMap.get('VOL-PHOTOS-UUID'), 70_661_595_136);
+    assert.equal(freeMap.get('VOL-MOVIES-UUID'), 36_618_788_864);
+    const volRows = dbs.libraryDb.prepare('SELECT volume_id, is_online, is_read_only FROM volumes').all() as Array<{
+      volume_id: string;
+      is_online: number;
+      is_read_only: number;
+    }>;
+    assert.equal(volRows.length, 2, 'Both connected external partitions must be tracked');
+    assert.equal(volRows.every((r) => r.is_online === 1), true);
+
+    // Switch drive: unmount Photos + Movies, plug in DriveC
+    const bridgeSwitched = {
+      listVolumes: async () => [
+        {
+          volumeId: 'VOL-DRIVEC-UUID',
+          displayName: 'DriveC',
+          fsType: 'exfat',
+          isExternal: true,
+          isReadOnly: false,
+          mountPath: '/Volumes/DriveC',
+          totalBytes: 1_000_000_000_000,
+          freeBytes: 900_000_000_000,
+          volumeURLPath: '/Volumes/DriveC',
+          relativeRootPath: '',
+        },
+      ],
+    } as unknown as PlatformBridge;
+    await syncLiveVolumes(dbs.libraryDb, bridgeSwitched);
+    const afterSwitch = dbs.libraryDb.prepare('SELECT volume_id, is_online FROM volumes').all() as Array<{
+      volume_id: string;
+      is_online: number;
+    }>;
+    assert.equal(afterSwitch.find((r) => r.volume_id === 'VOL-PHOTOS-UUID')?.is_online, 0);
+    assert.equal(afterSwitch.find((r) => r.volume_id === 'VOL-MOVIES-UUID')?.is_online, 0);
+    assert.equal(afterSwitch.find((r) => r.volume_id === 'VOL-DRIVEC-UUID')?.is_online, 1);
+
+    // Inject synthetic macFUSE ghost duplicate rows for Photos & Movies and confirm syncLiveVolumes prunes them
+    const ghostIns = dbs.libraryDb.prepare(
+      `INSERT INTO volumes (volume_id, display_name, fs_type, is_external, is_read_only, last_mount_path, total_bytes, is_online, last_seen_at)
+       VALUES (?, ?, 'ntfs', 1, 0, ?, ?, 0, 500)`
+    );
+    ghostIns.run('MACFUSE-GHOST-1', 'Photos', '/Users/test/.mounty/Photos', 524_286_947_328);
+    ghostIns.run('MACFUSE-GHOST-2', 'Photos', '/Users/test/.mounty/Photos', 524_286_947_328);
+    ghostIns.run('MACFUSE-GHOST-3', 'Movies', '/Users/test/.mounty/Movies', 475_880_484_864);
+    await syncLiveVolumes(dbs.libraryDb, bridgeBoth);
+    const dedupedRows = dbs.libraryDb
+      .prepare('SELECT volume_id FROM volumes WHERE is_external = 1')
+      .all() as Array<{ volume_id: string }>;
+    assert.equal(
+      dedupedRows.some((r) => r.volume_id.startsWith('MACFUSE-GHOST-')),
+      false,
+      'Duplicate synthetic macFUSE ghost volume rows must be pruned cleanly'
+    );
+  } finally {
+    dbs.close();
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
 async function main(): Promise<void> {
   await testOrganizeJobsSchema();
   await testOrganizePlanner();
   await testOrganizeExecutorAndUndo();
+  await testPerFileErrorReportingAndLiveVolumes();
   console.log(JSON.stringify({ organizeD1Check: 'PASS' }));
 }
 

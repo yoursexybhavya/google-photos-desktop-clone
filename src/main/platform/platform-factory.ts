@@ -11,6 +11,7 @@ import type {
   ContactSheetTileInput,
   DetectFacesRequest,
   DetectFacesResponse,
+  DeviceEvent,
   DeviceMediaRecord,
   ExtractedFileMetadata,
   HashFileResult,
@@ -47,7 +48,7 @@ export function resolveHelperBinary(): string {
   return found;
 }
 
-export function resolveWindowsWorkerLaunch(): { command: string; args: string[] } {
+export function resolveWindowsWorkerLaunch(): { command: string; args: string[]; env?: Record<string, string> } {
   const resBase = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
   const candidates = [
     ...(resBase ? [path.join(resBase, 'win-worker', 'worker.py')] : []),
@@ -59,11 +60,21 @@ export function resolveWindowsWorkerLaunch(): { command: string; args: string[] 
     throw new Error(`Windows Python worker not found. Checked: ${candidates.join(', ')}`);
   }
   const workerDir = path.dirname(workerScript);
+  const env: Record<string, string> = {
+    ...(resBase ? { GPHOTOS_RESOURCES_DIR: resBase, GPHOTOS_MODELS_DIR: path.join(resBase, 'models') } : {}),
+  };
+
+  // Priority 1: Self-contained portable Python bundled in resources/win-worker/python/
+  const standalonePython = path.join(workerDir, 'python', 'python.exe');
+  if (fs.existsSync(standalonePython)) {
+    return { command: standalonePython, args: ['-s', workerScript], env };
+  }
+  // Priority 2: Dev venv inside repo
   const embeddedPython = path.join(workerDir, '.venv', 'Scripts', 'python.exe');
   if (fs.existsSync(embeddedPython)) {
-    return { command: embeddedPython, args: [workerScript] };
+    return { command: embeddedPython, args: [workerScript], env };
   }
-  return { command: 'uv', args: ['run', '--directory', workerDir, 'python', workerScript] };
+  return { command: 'uv', args: ['run', '--directory', workerDir, 'python', workerScript], env };
 }
 
 export function resolveWindowsDriveWatcherScript(): string {
@@ -81,16 +92,36 @@ export class StdioPlatformBridgeBase implements PlatformBridge {
   protected proc: ChildProcessWithoutNullStreams;
   private pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   protected volumeListeners = new Set<(ev: VolumeEvent) => void>();
+  protected deviceListeners = new Set<(ev: DeviceEvent) => void>();
 
-  constructor(command: string, args: string[] = [], label = 'native-helper') {
-    this.proc = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+  constructor(
+    command: string,
+    args: string[] = [],
+    label = 'native-helper',
+    extraEnv: Record<string, string> = {}
+  ) {
+    this.proc = spawn(command, args, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: { ...process.env, ...extraEnv },
+    });
     const rl = readline.createInterface({ input: this.proc.stdout });
     rl.on('line', (line) => {
       if (!line.trim()) return;
-      const msg = JSON.parse(line) as RpcResponse;
+      let msg: RpcResponse;
+      try {
+        msg = JSON.parse(line) as RpcResponse;
+      } catch {
+        return;
+      }
       if (msg.event === 'volume' && msg.data) {
         const volEv = msg.data as VolumeEvent;
         for (const cb of this.volumeListeners) cb(volEv);
+        return;
+      }
+      if (msg.event === 'device' && msg.data) {
+        const devEv = msg.data as DeviceEvent;
+        for (const cb of this.deviceListeners) cb(devEv);
         return;
       }
       if (!msg.id) return;
@@ -111,10 +142,48 @@ export class StdioPlatformBridgeBase implements PlatformBridge {
     });
   }
 
+  private timeoutForMethod(method: string): number {
+    switch (method) {
+      case 'ping':
+      case 'version':
+      case 'resolve_volume':
+      case 'list_volumes':
+      case 'list_connected_devices':
+        return 8_000;
+      case 'hash_files':
+      case 'extract_metadata':
+      case 'scan_device_media':
+        return 45_000;
+      case 'detect_faces':
+      case 'ocr':
+      case 'classify':
+      case 'embed':
+      case 'download_device_item':
+        return 120_000;
+      default:
+        return 30_000;
+    }
+  }
+
   protected call<T>(method: string, params?: unknown): Promise<T> {
     const id = crypto.randomUUID();
+    const timeoutMs = this.timeoutForMethod(method);
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+      const timer = setTimeout(() => {
+        if (this.pending.delete(id)) {
+          reject(new Error(`Native helper RPC '${method}' timed out after ${timeoutMs}ms`));
+        }
+      }, timeoutMs);
+      this.pending.set(id, {
+        resolve: (v: unknown) => {
+          clearTimeout(timer);
+          resolve(v as T);
+        },
+        reject: (err: Error) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+      });
       this.proc.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
     });
   }
@@ -137,6 +206,11 @@ export class StdioPlatformBridgeBase implements PlatformBridge {
 
   async watchVolumes(onEvent: (event: VolumeEvent) => void): Promise<void> {
     this.volumeListeners.add(onEvent);
+    await this.call('watch_volumes');
+  }
+
+  async watchDevices(onEvent: (event: DeviceEvent) => void): Promise<void> {
+    this.deviceListeners.add(onEvent);
     await this.call('watch_volumes');
   }
 
@@ -219,57 +293,119 @@ export class StdioMacPlatformBridge extends StdioPlatformBridgeBase {
   }
 }
 
-/** Windows PlatformBridge: Python ONNX/Pillow worker + PowerShell WM_DEVICECHANGE/Win32_Volume watcher. */
+/** Windows PlatformBridge: Python ONNX/Pillow worker + PowerShell WMI/WPD device watcher. */
 export class WinPlatformBridge extends StdioPlatformBridgeBase {
   private watcherProc: ChildProcessWithoutNullStreams | null = null;
+  private deviceWatcherProc: ChildProcessWithoutNullStreams | null = null;
+  private volPollTimer: NodeJS.Timeout | null = null;
+  private lastKnownVols = new Map<string, ResolveVolumeResult>();
   private readonly watcherScript: string;
 
   constructor(
     launch = resolveWindowsWorkerLaunch(),
     watcherScript = resolveWindowsDriveWatcherScript()
   ) {
-    super(launch.command, launch.args, 'gphotos-windows-worker');
+    super(launch.command, launch.args, 'gphotos-windows-worker', launch.env);
     this.watcherScript = watcherScript;
+  }
+
+  private execWatcher(args: string[], timeout = 30_000): Promise<string> {
+    return execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', this.watcherScript, ...args],
+      { timeout, maxBuffer: 16 * 1024 * 1024, windowsHide: true }
+    ).then((r) => r.stdout.trim());
   }
 
   override async resolveVolume(targetPath: string): Promise<ResolveVolumeResult> {
     if (process.platform !== 'win32') {
       return super.resolveVolume(targetPath);
     }
-    const { stdout } = await execFileAsync('powershell.exe', [
-      '-NoProfile',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-File',
-      this.watcherScript,
-      '-OncePath',
-      path.resolve(targetPath),
-    ]);
-    return JSON.parse(stdout.trim()) as ResolveVolumeResult;
+    try {
+      const stdout = await this.execWatcher(['-OncePath', path.resolve(targetPath)]);
+      if (stdout) {
+        const parsed = JSON.parse(stdout) as ResolveVolumeResult;
+        if (parsed && parsed.volumeId && parsed.mountPath) return parsed;
+      }
+    } catch {
+      // Fall back to worker Win32 GetVolumeInformationW when PowerShell CIM is unavailable (e.g. CrossOver/Wine)
+    }
+    return super.resolveVolume(targetPath);
   }
 
   override async listVolumes(): Promise<ResolveVolumeResult[]> {
     if (process.platform !== 'win32') {
       return super.listVolumes();
     }
-    const { stdout } = await execFileAsync('powershell.exe', [
-      '-NoProfile',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-File',
-      this.watcherScript,
-      '-List',
-    ]);
-    return JSON.parse(stdout.trim() || '[]') as ResolveVolumeResult[];
+    try {
+      const stdout = await this.execWatcher(['-List']);
+      if (stdout) {
+        const parsed = JSON.parse(stdout) as ResolveVolumeResult[];
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // Fall back to worker Win32 GetLogicalDriveStringsW
+    }
+    return super.listVolumes();
+  }
+
+  private ensurePollingVolumeWatcher(): void {
+    if (this.volPollTimer) return;
+    void this.listVolumes().then((vols) => {
+      for (const v of vols) this.lastKnownVols.set(v.volumeId, v);
+    }).catch(() => undefined);
+    this.volPollTimer = setInterval(async () => {
+      try {
+        const curr = await this.listVolumes();
+        const currMap = new Map(curr.map((v) => [v.volumeId, v]));
+        for (const v of curr) {
+          if (!this.lastKnownVols.has(v.volumeId)) {
+            const ev: VolumeEvent = {
+              type: 'mounted',
+              volumeId: v.volumeId,
+              displayName: v.displayName,
+              fsType: v.fsType,
+              isExternal: v.isExternal,
+              isReadOnly: v.isReadOnly,
+              mountPath: v.mountPath,
+              totalBytes: v.totalBytes,
+              freeBytes: v.freeBytes,
+            };
+            for (const cb of this.volumeListeners) cb(ev);
+          }
+        }
+        for (const [vid, prev] of this.lastKnownVols) {
+          if (!currMap.has(vid)) {
+            const ev: VolumeEvent = {
+              type: 'unmounted',
+              volumeId: vid,
+              displayName: prev.displayName,
+              fsType: prev.fsType,
+              isExternal: prev.isExternal,
+              isReadOnly: prev.isReadOnly,
+              mountPath: prev.mountPath,
+              totalBytes: prev.totalBytes,
+              freeBytes: null,
+            };
+            for (const cb of this.volumeListeners) cb(ev);
+          }
+        }
+        this.lastKnownVols = currMap;
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 3000);
+    this.volPollTimer.unref();
   }
 
   override async watchVolumes(onEvent: (event: VolumeEvent) => void): Promise<void> {
     this.volumeListeners.add(onEvent);
     if (process.platform !== 'win32' || this.watcherProc) return;
+    let receivedEvent = false;
     this.watcherProc = spawn(
       'powershell.exe',
       ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', this.watcherScript, '-Watch'],
-      { stdio: ['pipe', 'pipe', 'pipe'] }
+      { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
     );
     const rl = readline.createInterface({ input: this.watcherProc.stdout });
     rl.on('line', (line) => {
@@ -277,7 +413,33 @@ export class WinPlatformBridge extends StdioPlatformBridgeBase {
       try {
         const msg = JSON.parse(line) as { event?: string; data?: VolumeEvent };
         if (msg.event === 'volume' && msg.data) {
+          receivedEvent = true;
           for (const cb of this.volumeListeners) cb(msg.data);
+        }
+      } catch {
+        // Ignore non-JSON PowerShell host notices
+      }
+    });
+    this.watcherProc.on('exit', () => {
+      if (!receivedEvent) this.ensurePollingVolumeWatcher();
+    });
+  }
+
+  override async watchDevices(onEvent: (event: DeviceEvent) => void): Promise<void> {
+    this.deviceListeners.add(onEvent);
+    if (process.platform !== 'win32' || this.deviceWatcherProc) return;
+    this.deviceWatcherProc = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', this.watcherScript, '-WatchDevices'],
+      { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
+    );
+    const rl = readline.createInterface({ input: this.deviceWatcherProc.stdout });
+    rl.on('line', (line) => {
+      if (!line.trim()) return;
+      try {
+        const msg = JSON.parse(line) as { event?: string; data?: DeviceEvent };
+        if (msg.event === 'device' && msg.data) {
+          for (const cb of this.deviceListeners) cb(msg.data);
         }
       } catch {
         // Ignore non-JSON PowerShell host notices
@@ -285,10 +447,59 @@ export class WinPlatformBridge extends StdioPlatformBridgeBase {
     });
   }
 
+  override async listConnectedDevices(): Promise<ConnectedDeviceRecord[]> {
+    if (process.platform !== 'win32') return [];
+    try {
+      const stdout = await this.execWatcher(['-ListDevices'], 10_000);
+      return JSON.parse(stdout || '[]') as ConnectedDeviceRecord[];
+    } catch {
+      return [];
+    }
+  }
+
+  override async scanDeviceMedia(deviceId: string): Promise<DeviceMediaRecord[]> {
+    if (process.platform !== 'win32') return [];
+    const stdout = await this.execWatcher(['-ScanDeviceId', deviceId], 60_000);
+    return JSON.parse(stdout || '[]') as DeviceMediaRecord[];
+  }
+
+  override async downloadDeviceItem(req: {
+    deviceId: string;
+    itemId: string;
+    destDir: string;
+    destFilename: string;
+  }): Promise<{ savedPath: string; bytesWritten: number }> {
+    if (process.platform !== 'win32') {
+      return super.downloadDeviceItem(req);
+    }
+    const stdout = await this.execWatcher(
+      [
+        '-DownloadDeviceId',
+        req.deviceId,
+        '-DownloadItemId',
+        req.itemId,
+        '-DestDir',
+        req.destDir,
+        '-DestFilename',
+        req.destFilename,
+      ],
+      120_000
+    );
+    return JSON.parse(stdout) as { savedPath: string; bytesWritten: number };
+  }
+
   override async dispose(): Promise<void> {
+    if (this.volPollTimer) {
+      clearInterval(this.volPollTimer);
+      this.volPollTimer = null;
+    }
     if (this.watcherProc && !this.watcherProc.killed) {
       this.watcherProc.kill();
       this.watcherProc = null;
+    }
+    if (this.deviceWatcherProc && !this.deviceWatcherProc.killed) {
+      this.deviceWatcherProc.kill();
+      this.deviceWatcherProc = null;
     }
     await super.dispose();
   }

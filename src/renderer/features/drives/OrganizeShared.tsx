@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import type {
   OrganizeJobProgress,
   OrganizeJobRecord,
   OrganizePlanPreview,
+  VolumeRecord,
 } from '../../../shared/platform-bridge';
 import { Icon } from '../../icons';
 
@@ -14,16 +15,88 @@ export function formatByteCount(bytes: number): string {
   return `${bytes} B`;
 }
 
+export function DriveStorageBar({
+  volume,
+  requiredBytes,
+}: {
+  volume: VolumeRecord;
+  requiredBytes?: number | null;
+}): React.ReactElement {
+  const total = volume.totalBytes ?? 0;
+  const free = typeof volume.freeBytes === 'number' ? volume.freeBytes : null;
+  const used = total > 0 && free !== null ? Math.max(0, total - free) : 0;
+  const mediaBytes = Math.min(used, volume.indexedMediaBytes ?? 0);
+  const otherBytes = Math.max(0, used - mediaBytes);
+
+  const mediaPct = total > 0 ? Math.min(100, (mediaBytes / total) * 100) : 0;
+  const otherPct = total > 0 ? Math.min(100 - mediaPct, (otherBytes / total) * 100) : 0;
+  const insufficient = requiredBytes != null && requiredBytes > 0 && free !== null && requiredBytes > free;
+  const lowSpace = !insufficient && total > 0 && free !== null && free / total < 0.12;
+
+  return (
+    <div
+      className={`storage-bar-wrap${insufficient ? ' is-insufficient' : lowSpace ? ' is-low' : ''}`}
+      data-testid={`storage-bar-${volume.volumeId}`}
+    >
+      {total > 0 && free !== null && (
+        <div className="storage-bar-track" aria-hidden="true">
+          {mediaPct > 0.3 && <div className="storage-seg-media" style={{ width: `${mediaPct}%` }} />}
+          {otherPct > 0.3 && <div className="storage-seg-other" style={{ width: `${otherPct}%` }} />}
+        </div>
+      )}
+      <div className="storage-bar-legend tnum">
+        {free !== null ? (
+          <span>
+            <b style={{ color: insufficient ? '#e5484d' : lowSpace ? '#d97706' : 'var(--ink-1)' }}>
+              {formatByteCount(free)} free
+            </b>
+            {total > 0 ? ` of ${formatByteCount(total)}` : ''}
+          </span>
+        ) : total > 0 ? (
+          <span>Total: {formatByteCount(total)}</span>
+        ) : null}
+        {used > 0 && (
+          <span>
+            <span className="storage-dot" style={{ background: 'var(--ink-3)' }} />
+            Used: {formatByteCount(used)}
+          </span>
+        )}
+        {mediaBytes > 0 && (
+          <span>
+            <span className="storage-dot" style={{ background: 'var(--accent)' }} />
+            Photos in App: {formatByteCount(mediaBytes)}
+          </span>
+        )}
+        {otherBytes > 0 && mediaBytes > 0 && (
+          <span>Other files: {formatByteCount(otherBytes)}</span>
+        )}
+        {insufficient && requiredBytes != null && (
+          <span style={{ color: '#e5484d', fontWeight: 600 }}>
+            Needs {formatByteCount(requiredBytes)}
+          </span>
+        )}
+        {lowSpace && (
+          <span style={{ color: '#d97706', fontWeight: 600 }}>
+            Low space
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function OrganizePlanPreviewCard({
   plan,
   applyLabel,
   busy,
+  insufficientSpace = false,
   onApply,
   onSwitchCopy,
 }: {
   plan: OrganizePlanPreview;
   applyLabel: string;
   busy: boolean;
+  insufficientSpace?: boolean;
   onApply: () => void;
   onSwitchCopy?: () => void;
 }): React.ReactElement {
@@ -35,12 +108,11 @@ export function OrganizePlanPreviewCard({
       <div className="ovc-head">
         <div>
           <div className="ovc-title">
-            Dry-Run Preview · {summary.actionableCount.toLocaleString()} {plan.mode === 'move' ? 'files to move' : 'files to copy'} ({formatByteCount(summary.actionableBytes)})
+            Ready to Copy · {summary.actionableCount.toLocaleString()} {plan.mode === 'move' ? 'files to move' : 'files to copy'} ({formatByteCount(summary.actionableBytes)})
           </div>
           <div className="ovc-sub">
-            {summary.skippedDuplicateCount.toLocaleString()} exact duplicates skipped ·{' '}
-            {summary.collisionRenamedCount.toLocaleString()} name collisions auto-numbered ·{' '}
-            {summary.pairedGroupCount.toLocaleString()} Live/Edit pairs kept together
+            {summary.skippedDuplicateCount.toLocaleString()} already backed up (skipped) ·{' '}
+            {summary.collisionRenamedCount.toLocaleString()} name conflicts auto-numbered
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -53,7 +125,7 @@ export function OrganizePlanPreviewCard({
             type="button"
             data-testid="organize-apply-btn"
             className="btn btn-primary btn-sm"
-            disabled={busy || summary.actionableCount === 0 || moveBlocked}
+            disabled={busy || summary.actionableCount === 0 || moveBlocked || insufficientSpace}
             onClick={onApply}
           >
             {applyLabel}
@@ -110,12 +182,22 @@ export function OrganizeProgressCard({
 }): React.ReactElement {
   const pct = progress.total > 0 ? Math.min(100, Math.round((progress.processed / progress.total) * 100)) : 0;
   return (
-    <div className="drive-card" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
-        <span style={{ fontSize: 13, fontWeight: 600 }}>
-          Transferring {progress.processed.toLocaleString()} / {progress.total.toLocaleString()} ({pct}%)
-          {progress.currentFile ? ` — ${progress.currentFile}` : ''}
-        </span>
+    <div className="drive-card" data-testid="organize-progress-card" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <div>
+          <div style={{ fontSize: 13, fontWeight: 600 }}>
+            Transferring {progress.processed.toLocaleString()} / {progress.total.toLocaleString()} ({pct}%)
+            {progress.currentFile ? ` — ${progress.currentFile}` : ''}
+          </div>
+          <div className="muted tnum" style={{ fontSize: 12, marginTop: 2 }}>
+            {formatByteCount(progress.bytesDone)} / {formatByteCount(progress.bytesTotal)} ·{' '}
+            <span style={{ color: 'var(--ok, #30a46c)', fontWeight: 600 }}>{progress.copiedCount.toLocaleString()} copied</span> ·{' '}
+            <span>{progress.skippedCount.toLocaleString()} skipped</span> ·{' '}
+            <span style={{ color: progress.failedCount > 0 ? 'var(--danger, #e5484d)' : 'inherit', fontWeight: progress.failedCount > 0 ? 600 : 400 }}>
+              {progress.failedCount.toLocaleString()} errors
+            </span>
+          </div>
+        </div>
         <button type="button" className="btn btn-sm btn-danger" onClick={onCancel}>
           Cancel
         </button>
@@ -123,6 +205,170 @@ export function OrganizeProgressCard({
       <div className="psc-bar">
         <div className="psc-fill is-active" style={{ width: `${pct}%` }} />
       </div>
+      {(progress.failures.length > 0 || progress.recentCopied.length > 0) && (
+        <div className="org-report-log" data-testid="organize-live-log">
+          {progress.failures.map((f, idx) => (
+            <div key={`err-${idx}-${f.srcPath}`} className="org-report-row is-error">
+              <div style={{ minWidth: 0 }}>
+                <strong style={{ color: 'var(--danger, #e5484d)' }}>FAILED: {f.filename}</strong>
+                <div className="muted" style={{ fontSize: 11 }}>{f.error}</div>
+              </div>
+              <span className="code muted" style={{ fontSize: 11 }}>Error</span>
+            </div>
+          ))}
+          {progress.recentCopied.slice(0, 8).map((c) => (
+            <div key={`ok-${c.dstPath}`} className="org-report-row">
+              <div className="truncate" style={{ minWidth: 0 }}>
+                <span style={{ color: 'var(--ok, #30a46c)', fontWeight: 600 }}>Copied:</span> <b>{c.filename}</b>{' '}
+                <span className="muted code" style={{ fontSize: 11 }}>{c.dstPath}</span>
+              </div>
+              <span className="muted tnum" style={{ fontSize: 11, flexShrink: 0 }}>{formatByteCount(c.bytes)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function OrganizeVerificationReportCard({
+  job,
+  onClose,
+}: {
+  job: OrganizeJobRecord;
+  onClose?: () => void;
+}): React.ReactElement {
+  const copied = job.copiedFiles ?? [];
+  const failed = job.failedFiles ?? [];
+  const copiedCount = job.copiedCount ?? copied.length;
+  const skippedCount = job.skippedCount ?? job.summary.skippedDuplicateCount ?? 0;
+  const failedCount = job.failedCount ?? failed.length;
+  const [tab, setTab] = useState<'errors' | 'copied'>(failedCount > 0 ? 'errors' : 'copied');
+  const [filterText, setFilterText] = useState('');
+
+  const filteredCopied = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    const list = q
+      ? copied.filter((f) => f.filename.toLowerCase().includes(q) || f.dstPath.toLowerCase().includes(q))
+      : copied;
+    return list.slice(0, 250);
+  }, [copied, filterText]);
+
+  const safeToClean = job.status === 'completed' && failedCount === 0;
+
+  return (
+    <div className="offline-vault-card" data-testid="organize-verification-report">
+      <div className="ovc-head">
+        <div>
+          <div className="ovc-title">
+            Transfer Verification Report · {job.sourceLabel}
+          </div>
+          <div className="ovc-sub">
+            Target: <span className="code">{job.targetRoot}</span> · {new Date(job.createdAt).toLocaleString()}
+          </div>
+        </div>
+        {onClose && (
+          <button type="button" className="btn btn-sm" onClick={onClose}>
+            Dismiss
+          </button>
+        )}
+      </div>
+
+      <div
+        className={`note ${safeToClean ? 'good' : 'error'}`}
+        data-testid="organize-safety-banner"
+        style={{ marginTop: 10 }}
+      >
+        {safeToClean ? (
+          <>
+            <b>100% Verified Copy ({copiedCount.toLocaleString()} copied, {skippedCount.toLocaleString()} already backed up, 0 errors):</b>{' '}
+            Every photo &amp; video written with size + SHA-256 verification. Safe to clean originals from source.
+          </>
+        ) : (
+          <>
+            <b>Do Not Clean Source Yet ({failedCount.toLocaleString()} failed, {copiedCount.toLocaleString()} copied, {job.status}):</b>{' '}
+            Review the failed files below before deleting anything from your phone.
+          </>
+        )}
+      </div>
+
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginTop: 10, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: 6 }}>
+          <button
+            type="button"
+            className={`pill${tab === 'copied' ? ' is-active' : ''}`}
+            data-testid="report-tab-copied"
+            onClick={() => setTab('copied')}
+          >
+            Copied Files ({copiedCount.toLocaleString()})
+          </button>
+          <button
+            type="button"
+            className={`pill${tab === 'errors' ? ' is-active' : ''}`}
+            data-testid="report-tab-errors"
+            onClick={() => setTab('errors')}
+          >
+            Failed / Errors ({failedCount.toLocaleString()})
+          </button>
+        </div>
+        {tab === 'copied' && copied.length > 0 && (
+          <input
+            type="text"
+            className="input"
+            value={filterText}
+            onChange={(e) => setFilterText(e.target.value)}
+            placeholder="Filter copied files…"
+            style={{ width: 220 }}
+          />
+        )}
+      </div>
+
+      {tab === 'errors' ? (
+        failed.length === 0 ? (
+          <div className="muted" style={{ fontSize: 12, marginTop: 10 }}>
+            Zero errors recorded during this transfer.
+          </div>
+        ) : (
+          <div className="org-report-log" data-testid="organize-failed-list">
+            {failed.map((f, idx) => (
+              <div key={`${f.srcPath}-${idx}`} className="org-report-row is-error">
+                <div style={{ minWidth: 0 }}>
+                  <div><b>{f.filename}</b></div>
+                  <div className="muted" style={{ fontSize: 11 }}>{f.error}</div>
+                  {f.dstPath && <div className="code muted" style={{ fontSize: 10.5 }}>{f.dstPath}</div>}
+                </div>
+                <span className="muted" style={{ fontSize: 11, flexShrink: 0 }}>Failed</span>
+              </div>
+            ))}
+          </div>
+        )
+      ) : copied.length === 0 ? (
+        <div className="muted" style={{ fontSize: 12, marginTop: 10 }}>
+          {skippedCount > 0
+            ? `All ${skippedCount.toLocaleString()} scanned items were already present cleanly on the destination drive.`
+            : 'No new files copied in this job.'}
+        </div>
+      ) : (
+        <div className="org-report-log" data-testid="organize-copied-list">
+          {filteredCopied.map((f) => (
+            <div key={f.dstPath} className="org-report-row">
+              <div className="truncate" style={{ minWidth: 0 }}>
+                <div>
+                  <b>{f.filename}</b>{' '}
+                  <span className="muted code" style={{ fontSize: 10.5 }}>sha256:{f.sha256.slice(0, 10)}</span>
+                </div>
+                <div className="code muted truncate" style={{ fontSize: 11 }}>{f.dstPath}</div>
+              </div>
+              <span className="muted tnum" style={{ fontSize: 11, flexShrink: 0 }}>{formatByteCount(f.bytes)}</span>
+            </div>
+          ))}
+          {copied.length > 250 && !filterText.trim() && (
+            <div className="org-report-row muted" style={{ justifyContent: 'center' }}>
+              Showing first 250 of {copied.length.toLocaleString()} copied files — use filter above to search any file.
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -131,47 +377,65 @@ export function OrganizeJobsList({
   jobs,
   busyId,
   onUndo,
+  onSelectReport,
 }: {
   jobs: OrganizeJobRecord[];
   busyId: string | null;
   onUndo: (jobId: string) => void;
+  onSelectReport?: (job: OrganizeJobRecord) => void;
 }): React.ReactElement {
   if (jobs.length === 0) return <></>;
   return (
     <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }} data-testid="organize-jobs-list">
-      <h2 className="section-title">Recent Import &amp; Arrange Jobs ({jobs.length})</h2>
-      {jobs.map((job) => (
-        <div key={job.jobId} className="drive-card" data-testid={`organize-job-${job.jobId}`}>
-          <div className="dc-main">
-            <div className="dc-title">
-              <span className="drive-ic">
-                <Icon name={job.kind === 'phone_import' ? 'camera' : 'folder'} size={15} />
-              </span>
-              <b>{job.sourceLabel}</b>
-              <span className={`status-line ${job.status === 'completed' ? 'online' : 'offline'}`}>
-                {job.mode.toUpperCase()} · {job.status}
-              </span>
+      <h2 className="section-title">Recent Transfers &amp; Backups ({jobs.length})</h2>
+      {jobs.map((job) => {
+        const hasDetails = (job.copiedFiles?.length ?? 0) > 0 || (job.failedFiles?.length ?? 0) > 0;
+        const okStatus = job.status === 'completed';
+        return (
+          <div key={job.jobId} className="drive-card" data-testid={`organize-job-${job.jobId}`}>
+            <div className="dc-main">
+              <div className="dc-title">
+                <span className="drive-ic">
+                  <Icon name={job.kind === 'phone_import' ? 'camera' : 'folder'} size={15} />
+                </span>
+                <b>{job.sourceLabel}</b>
+                <span className={`status-line ${okStatus ? 'online' : 'offline'}`}>
+                  {job.mode.toUpperCase()} · {job.status === 'completed_with_errors' ? `${job.failedCount ?? 0} errors` : job.status}
+                </span>
+              </div>
+              <div className="dc-sub">
+                Target: <span className="code">{job.targetRoot}</span> ·{' '}
+                {(job.copiedCount ?? job.summary.actionableCount).toLocaleString()} copied
+                {(job.failedCount ?? 0) > 0 ? ` · ${job.failedCount} failed` : ''} ·{' '}
+                {new Date(job.createdAt).toLocaleString()}
+              </div>
             </div>
-            <div className="dc-sub">
-              Target: <span className="code">{job.targetRoot}</span> · {job.summary.actionableCount} files ·{' '}
-              {new Date(job.createdAt).toLocaleString()}
+            <div className="dc-actions">
+              {hasDetails && onSelectReport && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  data-testid={`report-job-${job.jobId}`}
+                  onClick={() => onSelectReport(job)}
+                >
+                  Files &amp; Errors
+                </button>
+              )}
+              {job.status !== 'undone' && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  data-testid={`undo-job-${job.jobId}`}
+                  disabled={busyId !== null}
+                  onClick={() => onUndo(job.jobId)}
+                >
+                  {busyId === job.jobId ? 'Undoing…' : 'Undo'}
+                </button>
+              )}
             </div>
           </div>
-          <div className="dc-actions">
-            {job.status !== 'undone' && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                data-testid={`undo-job-${job.jobId}`}
-                disabled={busyId !== null}
-                onClick={() => onUndo(job.jobId)}
-              >
-                {busyId === job.jobId ? 'Undoing…' : 'Undo'}
-              </button>
-            )}
-          </div>
-        </div>
-      ))}
+        );
+      })}
     </section>
   );
 }

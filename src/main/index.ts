@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
-import { AppDatabases, openDatabases, resolveAppResource } from './db/database';
+import { AppDatabases, openDatabases, resolveAppResource, resolveModelPath } from './db/database';
 import { ThumbCacheManager } from './cache/thumb-cache';
 import { LocalMediaServer } from './media-server';
 import { registerDrivesIpc } from './ipc/drives-ipc';
@@ -50,8 +50,9 @@ function createWindow(isSmokeTest: boolean): BrowserWindow {
     show: !isSmokeTest,
     title: 'FOTOSK',
     backgroundColor: '#1c1c1e',
-    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
     trafficLightPosition: process.platform === 'darwin' ? { x: 16, y: 17 } : undefined,
+    autoHideMenuBar: process.platform !== 'darwin',
     icon: isSmokeTest ? undefined : resolveAppIconPath(),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
@@ -60,6 +61,10 @@ function createWindow(isSmokeTest: boolean): BrowserWindow {
       sandbox: true,
     },
   });
+
+  if (process.platform !== 'darwin') {
+    win.setMenuBarVisibility(false);
+  }
 
   win.on('enter-full-screen', () => {
     if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
@@ -108,6 +113,18 @@ function registerAppIpc(
   currentMediaServer: LocalMediaServer
 ): void {
   ipcMain.handle('app:is-fullscreen', () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.isFullScreen() : false));
+  ipcMain.handle('app:window-minimize', (ev) => {
+    BrowserWindow.fromWebContents(ev.sender)?.minimize();
+  });
+  ipcMain.handle('app:window-toggle-maximize', (ev) => {
+    const win = BrowserWindow.fromWebContents(ev.sender);
+    if (!win) return;
+    if (win.isMaximized()) win.unmaximize();
+    else win.maximize();
+  });
+  ipcMain.handle('app:window-close', (ev) => {
+    BrowserWindow.fromWebContents(ev.sender)?.close();
+  });
   ipcMain.handle('app:ping-helper', () => currentBridge.ping());
   ipcMain.handle('app:open-external', async (_ev, rawUrl: string) => {
     if (!isAllowedExternalUrl(rawUrl)) {
@@ -134,11 +151,18 @@ function registerAppIpc(
     const vecRow = currentDbs.vectorsDb.pragma('journal_mode', { simple: true }) as string;
     const countRow = currentDbs.libraryDb.prepare('SELECT COUNT(*) AS cnt FROM media_items').get() as { cnt: number };
     const volStats = currentDbs.libraryDb
-      .prepare('SELECT COUNT(*) AS total, SUM(CASE WHEN is_online = 1 THEN 1 ELSE 0 END) AS online FROM volumes')
+      .prepare(
+        'SELECT COUNT(*) AS total, SUM(CASE WHEN is_online = 1 THEN 1 ELSE 0 END) AS online FROM volumes WHERE is_external = 1'
+      )
       .get() as { total: number; online: number | null };
     let helperStatus: PingResult | { error: string };
     try {
-      helperStatus = await currentBridge.ping();
+      helperStatus = await Promise.race([
+        currentBridge.ping(),
+        new Promise<PingResult>((_, reject) =>
+          setTimeout(() => reject(new Error('Helper ping timed out (busy scanning)')), 2500)
+        ),
+      ]);
     } catch (err) {
       helperStatus = { error: err instanceof Error ? err.message : String(err) };
     }
@@ -153,8 +177,8 @@ function registerAppIpc(
       resources: {
         gazetteerReady: fs.existsSync(resolveAppResource(currentDbs.appSupportDir, 'gazetteer.sqlite')),
         basemapReady: fs.existsSync(resolveAppResource(currentDbs.appSupportDir, path.join('assets', 'basemap-z0-6.pmtiles'))),
-        arcFaceReady: fs.existsSync(resolveAppResource(currentDbs.appSupportDir, path.join('models', 'w600k_r50.mlmodelc'))),
-        mobileClipReady: fs.existsSync(resolveAppResource(currentDbs.appSupportDir, path.join('models', 'mobileclip_s2_vision.mlmodelc'))),
+        arcFaceReady: fs.existsSync(resolveModelPath(currentDbs.appSupportDir, 'w600k_r50')),
+        mobileClipReady: fs.existsSync(resolveModelPath(currentDbs.appSupportDir, 'mobileclip_s2_vision')),
       },
       helperStatus,
     };
@@ -163,6 +187,17 @@ function registerAppIpc(
 
 if (app && typeof app.whenReady === 'function') {
   app.setName('FOTOSK');
+  if (
+    process.platform === 'win32' &&
+    (Boolean(process.env.WINELOADERNOEXEC) || fs.existsSync('C:\\windows\\system32\\wineboot.exe'))
+  ) {
+    app.commandLine.appendSwitch('disable-direct-composition');
+    app.commandLine.appendSwitch('use-gl', 'angle');
+    app.commandLine.appendSwitch('use-angle', 'swiftshader');
+    app.commandLine.appendSwitch('enable-webgl');
+    app.commandLine.appendSwitch('enable-unsafe-swiftshader');
+    app.commandLine.appendSwitch('ignore-gpu-blocklist');
+  }
   const isHeadlessBoot =
     process.env.GPHOTOS_SMOKE_TEST === '1' ||
     process.env.GPHOTOS_BENCH_50K === '1' ||
