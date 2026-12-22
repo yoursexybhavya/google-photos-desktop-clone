@@ -2,7 +2,7 @@
 
 use fotosk_lib::{
     cache_manager, commands_ai, commands_drives, commands_people, commands_places,
-    commands_timeline, db, helper, media_server, models,
+    commands_timeline, db, helper, media_server,
 };
 
 use db::{
@@ -11,7 +11,7 @@ use db::{
 };
 use helper::HelperClient;
 use media_server::start_media_server;
-use models::{FaceScanStatus, OfflineCacheStats, RealtimeScanStatus, UpdateStatus};
+use fotosk_lib::models::{DedupeScanStatus, FaceScanStatus, OfflineCacheStats, RealtimeScanStatus, TierAProgress, UpdateStatus};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -103,6 +103,7 @@ fn main() {
             last_scanned_at: None,
             last_error: None,
         }),
+        drives_scan_cancel: Arc::new(AtomicBool::new(false)),
         face_scan_status: Mutex::new(FaceScanStatus {
             running: false,
             total_online_eligible: 0,
@@ -116,8 +117,13 @@ fn main() {
             last_error: None,
         }),
         face_scan_cancel: Arc::new(AtomicBool::new(false)),
+        tier_a_status: Mutex::new(TierAProgress::default()),
         tier_a_cancel: Arc::new(AtomicBool::new(false)),
+        ask_cancel: Arc::new(AtomicBool::new(false)),
+        dedupe_status: Mutex::new(DedupeScanStatus::default()),
+        dedupe_cancel: Arc::new(AtomicBool::new(false)),
         cache_warm_running: Arc::new(AtomicBool::new(false)),
+        cache_warm_cancel: Arc::new(AtomicBool::new(false)),
         offline_cache_stats: Mutex::new(OfflineCacheStats {
             total_eligible: 0,
             cached_grid: 0,
@@ -215,7 +221,9 @@ fn main() {
             commands_ai::app_set_onboarding,
             commands_ai::ai_search,
             commands_ai::ai_index_tier_a,
+            commands_ai::ai_get_tier_a_status,
             commands_ai::ai_stop_tier_a,
+            commands_ai::ai_stop_ask_photos,
             commands_ai::ai_probe_providers,
             commands_ai::ai_update_settings,
             commands_ai::ai_set_api_key,
@@ -293,10 +301,12 @@ fn main() {
             commands_people::people_reset_scan,
             commands_people::drives_get_cache_stats,
             commands_people::drives_warm_offline_cache,
+            commands_people::drives_stop_offline_cache,
             commands_drives::drives_list,
             commands_drives::drives_get_realtime_status,
             commands_drives::drives_set_realtime_settings,
             commands_drives::drives_scan_connected_now,
+            commands_drives::drives_stop_scan,
             commands_drives::drives_pick_folder,
             commands_drives::drives_add_watch_root,
             commands_drives::drives_scan_root,
@@ -314,6 +324,8 @@ fn main() {
             commands_drives::organize_list_jobs,
             commands_drives::organize_undo_job,
             commands_drives::dupes_run_scan,
+            commands_drives::dupes_get_scan_status,
+            commands_drives::dupes_stop_scan,
             commands_drives::dupes_list_groups,
             commands_drives::dupes_keep_pick,
         ]);

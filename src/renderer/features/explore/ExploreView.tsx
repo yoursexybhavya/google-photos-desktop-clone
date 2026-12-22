@@ -38,13 +38,32 @@ export function ExploreView({ onSearchQuery }: ExploreViewProps): React.ReactEle
 
   useEffect(() => {
     void loadSummary();
-    return window.gphotos?.onTierAProgress((p) => {
+    const syncTierA = () => {
+      void window.gphotos?.getTierAStatus?.().then((p) => {
+        if (p) {
+          setTierAProgress(p);
+          setIndexing(Boolean(p.running));
+        }
+      });
+    };
+    syncTierA();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') syncTierA();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('focus', syncTierA);
+    const unsub = window.gphotos?.onTierAProgress((p) => {
       setTierAProgress(p);
       setIndexing(p.running);
       if (p.done) {
         void loadSummary();
       }
     });
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('focus', syncTierA);
+      unsub?.();
+    };
   }, []);
 
   const openCategory = async (key: ExploreCategoryKey, label: string) => {
@@ -75,14 +94,19 @@ export function ExploreView({ onSearchQuery }: ExploreViewProps): React.ReactEle
   const handleRunTierA = async () => {
     if (!window.gphotos) return;
     setIndexing(true);
-    try {
-      await window.gphotos.runTierAIndexing();
+    const initial = await window.gphotos.runTierAIndexing();
+    setTierAProgress(initial);
+    setIndexing(Boolean(initial?.running));
+    if (initial?.done) {
       await loadSummary();
       if (activeCat) await openCategory(activeCat.key, activeCat.label);
-    } finally {
-      setIndexing(false);
     }
   };
+
+  const tierAPct =
+    tierAProgress && tierAProgress.total > 0
+      ? Math.min(100, Math.round((tierAProgress.processed / tierAProgress.total) * 100))
+      : 0;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -104,20 +128,14 @@ export function ExploreView({ onSearchQuery }: ExploreViewProps): React.ReactEle
         ))}
 
         {indexing ? (
-          <div style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-            <span className="muted tnum" style={{ fontSize: 12 }}>
-              {tierAProgress && tierAProgress.total > 0
-                ? `Indexing ${tierAProgress.processed.toLocaleString()} / ${tierAProgress.total.toLocaleString()} (${tierAProgress.embedded.toLocaleString()} CLIP · ${tierAProgress.ocrFound.toLocaleString()} OCR)`
-                : 'Starting on-device AI…'}
-            </span>
-            <button
-              type="button"
-              onClick={() => void window.gphotos?.stopTierAIndexing()}
-              className="btn btn-sm btn-danger"
-            >
-              Pause
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => void window.gphotos?.stopTierAIndexing()}
+            className="btn btn-sm btn-danger"
+            style={{ marginLeft: 'auto' }}
+          >
+            Stop Indexing
+          </button>
         ) : (
           <button
             type="button"
@@ -130,6 +148,37 @@ export function ExploreView({ onSearchQuery }: ExploreViewProps): React.ReactEle
           </button>
         )}
       </div>
+
+      {indexing && (
+        <div className="task-progress-banner" data-testid="tier-a-progress-banner" role="status">
+          <div className="task-progress-head">
+            <span style={{ fontWeight: 600 }}>
+              {tierAProgress && tierAProgress.total > 0
+                ? `Indexing Scenes & Text · ${tierAProgress.processed.toLocaleString()} / ${tierAProgress.total.toLocaleString()} (${tierAProgress.embedded.toLocaleString()} CLIP · ${tierAProgress.ocrFound.toLocaleString()} OCR)`
+                : 'Preparing on-device OCR & MobileCLIP indexing…'}
+            </span>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+              {tierAProgress && tierAProgress.total > 0 && (
+                <span className="tnum muted">{tierAPct}%</span>
+              )}
+              <button
+                type="button"
+                onClick={() => void window.gphotos?.stopTierAIndexing()}
+                className="btn btn-xs btn-danger"
+              >
+                Stop
+              </button>
+            </div>
+          </div>
+          <div className="psc-bar">
+            {tierAProgress && tierAProgress.total > 0 ? (
+              <div className="psc-fill is-active" style={{ width: `${Math.max(3, tierAPct)}%` }} />
+            ) : (
+              <div className="psc-fill is-active is-indeterminate" />
+            )}
+          </div>
+        </div>
+      )}
 
       {albumToast && (
         <div className="note good" data-testid="explore-toast" role="status">

@@ -272,7 +272,7 @@ export interface ContactSheetComposeResult {
   tileCount: number;
 }
 
-export type TierBProviderId = 'codex' | 'claude' | 'ollama';
+export type TierBProviderId = 'codex' | 'claude' | 'antigravity' | 'ollama';
 export type TierCProviderId = 'gemini' | 'openai' | 'anthropic';
 export type FaceSensitivityMode = 'strict' | 'balanced' | 'inclusive';
 export type AskPhotosProviderChoice = 'auto' | 'offline' | TierBProviderId | TierCProviderId;
@@ -292,6 +292,19 @@ export interface TierAProgress {
   total: number;
   embedded: number;
   ocrFound: number;
+  done: boolean;
+  cancelled?: boolean;
+  error?: string | null;
+}
+
+export interface DedupeScanStatus {
+  running: boolean;
+  stage: string;
+  processed: number;
+  total: number;
+  exactGroups: number;
+  nearGroups: number;
+  pngRejectedPairs: number;
   done: boolean;
   cancelled?: boolean;
   error?: string | null;
@@ -956,9 +969,12 @@ export interface DesktopApi {
   onFaceScanProgress(cb: (status: FaceScanStatus) => void): () => void;
   getOfflineCacheStats(rootId?: string): Promise<OfflineCacheStats>;
   warmOfflineCache(rootId?: string): Promise<OfflineCacheStats>;
+  stopOfflineCacheWarm(): Promise<void>;
   onOfflineCacheProgress(cb: (stats: OfflineCacheStats) => void): () => void;
-  runTierAIndexing(): Promise<{ processed: number; embedded: number; ocrFound: number }>;
+  runTierAIndexing(): Promise<TierAProgress>;
+  getTierAStatus(): Promise<TierAProgress>;
   stopTierAIndexing(): Promise<void>;
+  stopAskPhotos(): Promise<void>;
   onTierAProgress(cb: (progress: TierAProgress) => void): () => void;
   searchMedia(query: string): Promise<SearchHit[]>;
   probeAiProviders(): Promise<AiProvidersSnapshot>;
@@ -980,13 +996,17 @@ export interface DesktopApi {
   onOfflineAiInstallProgress(cb: (progress: OfflineAiInstallProgress) => void): () => void;
   getOnboardingCompleted(): Promise<boolean>;
   setOnboardingCompleted(completed: boolean): Promise<boolean>;
-  runDedupeScan(): Promise<{ exactGroups: number; nearGroups: number; pngRejectedPairs: number }>;
+  runDedupeScan(): Promise<DedupeScanStatus>;
+  getDedupeScanStatus(): Promise<DedupeScanStatus>;
+  stopDedupeScan(): Promise<DedupeScanStatus>;
+  onDedupeScanProgress(cb: (status: DedupeScanStatus) => void): () => void;
   listDuplicateGroups(): Promise<DuplicateGroupRecord[]>;
   keepDuplicatePick(stackId: string, keeperId: string): Promise<void>;
   listDrives(): Promise<DrivesSnapshot>;
   getRealtimeScanStatus(): Promise<RealtimeScanStatus>;
   setRealtimeScanSettings(opts: { autoScanConnected?: boolean; autoIndexNewDrives?: boolean }): Promise<RealtimeScanStatus>;
   scanConnectedNow(): Promise<RealtimeScanStatus>;
+  stopRealtimeScan(): Promise<RealtimeScanStatus>;
   onRealtimeScanStatus(cb: (status: RealtimeScanStatus) => void): () => void;
   pickFolder(): Promise<string | null>;
   addWatchRoot(folderPath: string): Promise<ScanSummary>;

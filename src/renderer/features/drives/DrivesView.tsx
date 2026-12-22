@@ -285,23 +285,41 @@ export function DrivesView(): React.ReactElement {
                     : 'Automatically detects and scans connected external drives and phones when FOTOSK opens or whenever a device is plugged in.'}
               </div>
             </div>
-            <button
-              type="button"
-              data-testid="scan-connected-now-btn"
-              disabled={busyId !== null || realtimeStatus.scanning}
-              onClick={async () => {
-                if (!window.gphotos) return;
-                setError(null);
-                const next = await window.gphotos.scanConnectedNow();
-                setRealtimeStatus(next);
-                await refresh();
-              }}
-              className="btn btn-sm btn-primary"
-            >
-              <Icon name="refresh" size={13} />
-              {realtimeStatus.scanning ? 'Scanning…' : 'Scan Connected Now'}
-            </button>
+            {realtimeStatus.scanning ? (
+              <button
+                type="button"
+                data-testid="stop-connected-scan-btn"
+                onClick={async () => {
+                  const next = await window.gphotos?.stopRealtimeScan?.();
+                  if (next) setRealtimeStatus(next);
+                }}
+                className="btn btn-sm btn-danger"
+              >
+                Stop Scan
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="scan-connected-now-btn"
+                disabled={busyId !== null}
+                onClick={async () => {
+                  if (!window.gphotos) return;
+                  setError(null);
+                  const next = await window.gphotos.scanConnectedNow();
+                  setRealtimeStatus(next);
+                }}
+                className="btn btn-sm btn-primary"
+              >
+                <Icon name="refresh" size={13} />
+                Scan Connected Now
+              </button>
+            )}
           </div>
+          {realtimeStatus.scanning && (
+            <div className="psc-bar" style={{ marginTop: 10 }}>
+              <div className="psc-fill is-active is-indeterminate" />
+            </div>
+          )}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, marginTop: 10, fontSize: 12.5, color: 'var(--ink-2)' }}>
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
               <input
@@ -338,23 +356,31 @@ export function DrivesView(): React.ReactElement {
                 {cacheStats.cachedGrid.toLocaleString()} of {cacheStats.totalEligible.toLocaleString()} thumbnails saved on this {window.gphotos?.platform === 'win32' ? 'PC' : 'Mac'} so you can still browse People, Places, and Photos when your drives are unplugged.
               </div>
             </div>
-            <button
-              type="button"
-              data-testid="drives-warm-cache-btn"
-              disabled={
-                cacheStats.warming ||
-                cacheStats.cachedGrid >= cacheStats.totalEligible ||
-                (snapshot.volumes.length > 0 && !snapshot.volumes.some((v) => v.isOnline))
-              }
-              onClick={() => void handleWarmCache()}
-              className="btn btn-sm btn-accent-ghost"
-            >
-              {cacheStats.warming
-                ? `Saving ${cacheStats.warmProcessed}/${cacheStats.warmTotal}…`
-                : cacheStats.cachedGrid >= cacheStats.totalEligible
+            {cacheStats.warming ? (
+              <button
+                type="button"
+                data-testid="drives-stop-cache-btn"
+                onClick={() => void window.gphotos?.stopOfflineCacheWarm?.()}
+                className="btn btn-sm btn-danger"
+              >
+                Stop ({cacheStats.warmProcessed}/{cacheStats.warmTotal})
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="drives-warm-cache-btn"
+                disabled={
+                  cacheStats.cachedGrid >= cacheStats.totalEligible ||
+                  (snapshot.volumes.length > 0 && !snapshot.volumes.some((v) => v.isOnline))
+                }
+                onClick={() => void handleWarmCache()}
+                className="btn btn-sm btn-accent-ghost"
+              >
+                {cacheStats.cachedGrid >= cacheStats.totalEligible
                   ? '100% Offline Ready'
                   : 'Save All Offline'}
-            </button>
+              </button>
+            )}
           </div>
           {cacheStats.warming && cacheStats.warmTotal > 0 && (
             <div className="psc-bar" style={{ marginTop: 10 }}>

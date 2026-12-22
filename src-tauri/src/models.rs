@@ -614,6 +614,34 @@ pub struct OfflineAiStatus {
     pub models: Vec<OfflineAiModelPreset>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TierAProgress {
+    pub running: bool,
+    pub processed: i64,
+    pub total: i64,
+    pub embedded: i64,
+    pub ocr_found: i64,
+    pub done: bool,
+    pub cancelled: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DedupeScanStatus {
+    pub running: bool,
+    pub stage: String,
+    pub processed: i64,
+    pub total: i64,
+    pub exact_groups: i64,
+    pub near_groups: i64,
+    pub png_rejected_pairs: i64,
+    pub done: bool,
+    pub cancelled: bool,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SupportTier {

@@ -25,6 +25,15 @@ export function PeopleGridView(): React.ReactElement {
 
   useEffect(() => {
     void refresh();
+    const syncVis = () => {
+      if (document.visibilityState === 'visible') void refresh();
+    };
+    document.addEventListener('visibilitychange', syncVis);
+    window.addEventListener('focus', syncVis);
+    return () => {
+      document.removeEventListener('visibilitychange', syncVis);
+      window.removeEventListener('focus', syncVis);
+    };
   }, [refresh]);
 
   useEffect(() => {
@@ -151,7 +160,7 @@ export function PeopleGridView(): React.ReactElement {
           )}
           {scanning ? (
             <button type="button" onClick={() => void handleStopScan()} className="btn btn-danger btn-sm">
-              Pause Scan
+              Stop Scan
             </button>
           ) : (
             <button
@@ -170,6 +179,19 @@ export function PeopleGridView(): React.ReactElement {
           )}
         </div>
       </div>
+
+      {(reclustering || resetting) && (
+        <div className="task-progress-banner" role="status">
+          <div className="task-progress-head">
+            <span style={{ fontWeight: 600 }}>
+              {reclustering ? 'Re-clustering people groups from cached embeddings…' : 'Resetting face index…'}
+            </span>
+          </div>
+          <div className="psc-bar">
+            <div className="psc-fill is-active is-indeterminate" />
+          </div>
+        </div>
+      )}
 
       {scanStatus && (scanning || scanStatus.lastError || (scanStatus.unscannedOffline ?? 0) > 0 || (totalOnline > 0 && remainingOnline > 0)) && (
         <div className="people-scan-card">

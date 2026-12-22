@@ -1,9 +1,9 @@
 use crate::commands_timeline::rebuild_fts_row;
-use crate::db::AppState;
+use crate::db::{open_library_db, AppState};
 use crate::media_server::media_url;
 use crate::models::{
-    DrivesSnapshot, DuplicateGroupRecord, DuplicateMember, RealtimeScanStatus, ScanSummary,
-    VolumeRecord, WatchRootRecord,
+    DedupeScanStatus, DrivesSnapshot, DuplicateGroupRecord, DuplicateMember, RealtimeScanStatus,
+    ScanSummary, VolumeRecord, WatchRootRecord,
 };
 use chrono::{TimeZone, Utc};
 use rusqlite::{params, Connection};
@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 fn free_bytes_for_path(p: &str) -> Option<i64> {
     let out = std::process::Command::new("df")
@@ -349,28 +349,85 @@ pub fn drives_set_realtime_settings(
 }
 
 #[tauri::command]
+pub fn drives_stop_scan(app: AppHandle, state: State<'_, AppState>) -> Result<RealtimeScanStatus, String> {
+    state.drives_scan_cancel.store(true, Ordering::Relaxed);
+    let rt = {
+        let mut g = state.realtime_status.lock().map_err(|e| e.to_string())?;
+        g.scanning = false;
+        g.active_label = None;
+        g.queued_count = 0;
+        g.clone()
+    };
+    let _ = app.emit("drives:scan-status", &rt);
+    Ok(rt)
+}
+
+#[tauri::command]
 pub fn drives_scan_connected_now(app: AppHandle, state: State<'_, AppState>) -> Result<RealtimeScanStatus, String> {
     {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        sync_volumes_from_helper(&conn, &state.helper);
-        let root_ids: Vec<String> = conn
-            .prepare("SELECT w.root_id FROM watch_roots w JOIN volumes v ON v.volume_id = w.volume_id WHERE v.is_online = 1")
-            .ok()
-            .and_then(|mut s| s.query_map([], |r| r.get(0)).ok().map(|it| it.filter_map(Result::ok).collect()))
-            .unwrap_or_default();
-        for rid in root_ids {
-            if let Ok(sum) = scan_root_internal(&conn, &state.helper, &rid) {
-                if let Ok(mut rt) = state.realtime_status.lock() {
-                    rt.last_scan_summary = Some(sum);
-                    rt.last_scanned_at = Some(Utc::now().timestamp_millis());
+        let rt = state.realtime_status.lock().map_err(|e| e.to_string())?;
+        if rt.scanning {
+            return Ok(rt.clone());
+        }
+    }
+    state.drives_scan_cancel.store(false, Ordering::Relaxed);
+    let initial = {
+        let mut g = state.realtime_status.lock().map_err(|e| e.to_string())?;
+        g.scanning = true;
+        g.active_label = Some("Connected drives".to_string());
+        g.last_error = None;
+        g.clone()
+    };
+    let _ = app.emit("drives:scan-status", &initial);
+
+    let app_support = state.app_support_dir.clone();
+    let helper = state.helper.clone();
+    let cancel = state.drives_scan_cancel.clone();
+    let app_bg = app.clone();
+
+    std::thread::spawn(move || {
+        if let Ok(conn) = open_library_db(&app_support) {
+            sync_volumes_from_helper(&conn, &helper);
+            let roots: Vec<(String, String)> = conn
+                .prepare("SELECT w.root_id, w.label FROM watch_roots w JOIN volumes v ON v.volume_id = w.volume_id WHERE v.is_online = 1")
+                .ok()
+                .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).ok().map(|it| it.filter_map(Result::ok).collect()))
+                .unwrap_or_default();
+            let total_roots = roots.len();
+            for (idx, (rid, label)) in roots.into_iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                if let Some(app_s) = app_bg.try_state::<AppState>() {
+                    if let Ok(mut rt) = app_s.realtime_status.lock() {
+                        rt.scanning = true;
+                        rt.active_label = Some(label);
+                        rt.queued_count = total_roots.saturating_sub(idx + 1);
+                        let _ = app_bg.emit("drives:scan-status", &*rt);
+                    }
+                }
+                if let Ok(sum) = scan_root_internal(&conn, &helper, &rid) {
+                    if let Some(app_s) = app_bg.try_state::<AppState>() {
+                        if let Ok(mut rt) = app_s.realtime_status.lock() {
+                            rt.last_scan_summary = Some(sum);
+                            rt.last_scanned_at = Some(Utc::now().timestamp_millis());
+                        }
+                    }
                 }
             }
         }
-    }
-    let _ = app.emit("drives:updated", ());
-    let rt = state.realtime_status.lock().map_err(|e| e.to_string())?.clone();
-    let _ = app.emit("drives:scan-status", &rt);
-    Ok(rt)
+        if let Some(app_s) = app_bg.try_state::<AppState>() {
+            if let Ok(mut rt) = app_s.realtime_status.lock() {
+                rt.scanning = false;
+                rt.active_label = None;
+                rt.queued_count = 0;
+                let _ = app_bg.emit("drives:scan-status", &*rt);
+            }
+        }
+        let _ = app_bg.emit("drives:updated", ());
+    });
+
+    Ok(initial)
 }
 
 #[tauri::command]
@@ -431,11 +488,15 @@ pub fn drives_add_watch_root(
 }
 
 #[tauri::command]
-pub fn drives_scan_root(app: AppHandle, state: State<'_, AppState>, root_id: String) -> Result<ScanSummary, String> {
-    let summary = {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        scan_root_internal(&conn, &state.helper, &root_id)?
-    };
+pub async fn drives_scan_root(app: AppHandle, state: State<'_, AppState>, root_id: String) -> Result<ScanSummary, String> {
+    let app_support = state.app_support_dir.clone();
+    let helper = state.helper.clone();
+    let summary = tokio::task::spawn_blocking(move || {
+        let conn = open_library_db(&app_support).map_err(|e| e.to_string())?;
+        scan_root_internal(&conn, &helper, &root_id)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let _ = app.emit("drives:updated", ());
     Ok(summary)
 }
@@ -874,34 +935,149 @@ pub fn organize_undo_job(state: State<'_, AppState>, job_id: String) -> Result<V
 }
 
 #[tauri::command]
-pub fn dupes_run_scan(state: State<'_, AppState>) -> Result<Value, String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let items: Vec<(String, i64, String)> = conn
-        .prepare("SELECT media_id, size_bytes, partial_hash_xxh3 FROM media_items WHERE is_trashed = 0 AND is_hidden_companion = 0")
-        .ok()
-        .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok().map(|it| it.filter_map(Result::ok).collect()))
-        .unwrap_or_default();
-    let mut groups: HashMap<(i64, String), Vec<String>> = HashMap::new();
-    for (mid, sz, ph) in items {
-        groups.entry((sz, ph)).or_default().push(mid);
-    }
-    let mut exact = 0i64;
-    let now = Utc::now().timestamp_millis();
-    for ((_sz, _ph), mids) in groups {
-        if mids.len() > 1 {
-            let sid = uuid::Uuid::new_v4().to_string();
-            let top = mids[0].clone();
-            let _ = conn.execute(
-                "INSERT OR IGNORE INTO media_stacks (stack_id, stack_type, top_pick_media_id, created_at) VALUES (?1, 'exact_dup', ?2, ?3)",
-                params![&sid, &top, now],
-            );
-            for mid in mids {
-                let _ = conn.execute("UPDATE media_items SET stack_id = ?1 WHERE media_id = ?2", params![&sid, mid]);
-            }
-            exact += 1;
+pub fn dupes_get_scan_status(state: State<'_, AppState>) -> Result<DedupeScanStatus, String> {
+    Ok(state.dedupe_status.lock().map_err(|e| e.to_string())?.clone())
+}
+
+#[tauri::command]
+pub fn dupes_stop_scan(app: AppHandle, state: State<'_, AppState>) -> Result<DedupeScanStatus, String> {
+    state.dedupe_cancel.store(true, Ordering::Relaxed);
+    let stopped = {
+        let mut g = state.dedupe_status.lock().map_err(|e| e.to_string())?;
+        g.running = false;
+        g.cancelled = true;
+        g.stage = "stopped".to_string();
+        g.clone()
+    };
+    let _ = app.emit("dupes:scan-progress", &stopped);
+    Ok(stopped)
+}
+
+#[tauri::command]
+pub fn dupes_run_scan(app: AppHandle, state: State<'_, AppState>) -> Result<DedupeScanStatus, String> {
+    {
+        let cur = state.dedupe_status.lock().map_err(|e| e.to_string())?;
+        if cur.running {
+            return Ok(cur.clone());
         }
     }
-    Ok(json!({ "exactGroups": exact, "nearGroups": 0, "pngRejectedPairs": 0 }))
+    state.dedupe_cancel.store(false, Ordering::Relaxed);
+    let app_support = state.app_support_dir.clone();
+    let cancel = state.dedupe_cancel.clone();
+    let app_bg = app.clone();
+
+    let total: i64 = state
+        .db
+        .lock()
+        .map_err(|e| e.to_string())?
+        .query_row(
+            "SELECT COUNT(*) FROM media_items WHERE is_trashed = 0 AND is_hidden_companion = 0",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    let initial = DedupeScanStatus {
+        running: true,
+        stage: "hashing".to_string(),
+        processed: 0,
+        total,
+        exact_groups: 0,
+        near_groups: 0,
+        png_rejected_pairs: 0,
+        done: false,
+        cancelled: false,
+        error: None,
+    };
+    if let Ok(mut g) = state.dedupe_status.lock() {
+        *g = initial.clone();
+    }
+    let _ = app.emit("dupes:scan-progress", &initial);
+
+    std::thread::spawn(move || {
+        let Ok(conn) = open_library_db(&app_support) else {
+            return;
+        };
+        let items: Vec<(String, i64, String)> = conn
+            .prepare("SELECT media_id, size_bytes, partial_hash_xxh3 FROM media_items WHERE is_trashed = 0 AND is_hidden_companion = 0")
+            .ok()
+            .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok().map(|it| it.filter_map(Result::ok).collect()))
+            .unwrap_or_default();
+        let item_total = items.len() as i64;
+        let mut groups: HashMap<(i64, String), Vec<String>> = HashMap::new();
+        let mut scanned = 0i64;
+        let mut was_cancelled = false;
+        for (mid, sz, ph) in items {
+            if cancel.load(Ordering::Relaxed) {
+                was_cancelled = true;
+                break;
+            }
+            groups.entry((sz, ph)).or_default().push(mid);
+            scanned += 1;
+            if scanned % 500 == 0 {
+                let st = DedupeScanStatus {
+                    running: true,
+                    stage: "grouping".to_string(),
+                    processed: scanned / 2,
+                    total: item_total.max(1),
+                    exact_groups: 0,
+                    near_groups: 0,
+                    png_rejected_pairs: 0,
+                    done: false,
+                    cancelled: false,
+                    error: None,
+                };
+                if let Some(app_s) = app_bg.try_state::<AppState>() {
+                    if let Ok(mut g) = app_s.dedupe_status.lock() {
+                        *g = st.clone();
+                    }
+                }
+                let _ = app_bg.emit("dupes:scan-progress", &st);
+            }
+        }
+        let mut exact = 0i64;
+        if !was_cancelled {
+            let now = Utc::now().timestamp_millis();
+            for ((_sz, _ph), mids) in groups {
+                if cancel.load(Ordering::Relaxed) {
+                    was_cancelled = true;
+                    break;
+                }
+                if mids.len() > 1 {
+                    let sid = uuid::Uuid::new_v4().to_string();
+                    let top = mids[0].clone();
+                    let _ = conn.execute(
+                        "INSERT OR IGNORE INTO media_stacks (stack_id, stack_type, top_pick_media_id, created_at) VALUES (?1, 'exact_dup', ?2, ?3)",
+                        params![&sid, &top, now],
+                    );
+                    for mid in mids {
+                        let _ = conn.execute("UPDATE media_items SET stack_id = ?1 WHERE media_id = ?2", params![&sid, mid]);
+                    }
+                    exact += 1;
+                }
+            }
+        }
+        let final_st = DedupeScanStatus {
+            running: false,
+            stage: if was_cancelled { "stopped".to_string() } else { "done".to_string() },
+            processed: if was_cancelled { scanned } else { item_total },
+            total: item_total,
+            exact_groups: exact,
+            near_groups: 0,
+            png_rejected_pairs: 0,
+            done: !was_cancelled,
+            cancelled: was_cancelled,
+            error: None,
+        };
+        if let Some(app_s) = app_bg.try_state::<AppState>() {
+            if let Ok(mut g) = app_s.dedupe_status.lock() {
+                *g = final_st.clone();
+            }
+        }
+        let _ = app_bg.emit("dupes:scan-progress", &final_st);
+    });
+
+    Ok(initial)
 }
 
 #[tauri::command]

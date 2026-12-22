@@ -8,7 +8,7 @@ use crate::models::{
     AiModelSettings, AppStatusSnapshot, AskPhotosResult, ExploreCategoryItem,
     ExploreCategoryItemsResult, ExploreSummary, OfflineAiModelPreset, OfflineAiStatus,
     ResourcesStatus, SearchHit, SuggestedAlbum, SupportConfig, SupportTier, TagCount,
-    TimelineItemDescriptor, UpdateStatus,
+    TierAProgress, TimelineItemDescriptor, UpdateStatus,
 };
 use chrono::Utc;
 use rusqlite::params;
@@ -303,43 +303,94 @@ pub fn ai_search(state: State<'_, AppState>, query: String) -> Result<Vec<Search
 }
 
 #[tauri::command]
-pub fn ai_index_tier_a(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
+pub fn ai_get_tier_a_status(state: State<'_, AppState>) -> Result<TierAProgress, String> {
+    Ok(state.tier_a_status.lock().map_err(|e| e.to_string())?.clone())
+}
+
+#[tauri::command]
+pub fn ai_index_tier_a(app: AppHandle, state: State<'_, AppState>) -> Result<TierAProgress, String> {
+    {
+        let cur = state.tier_a_status.lock().map_err(|e| e.to_string())?;
+        if cur.running {
+            return Ok(cur.clone());
+        }
+    }
     state.tier_a_cancel.store(false, Ordering::Relaxed);
     let app_support = state.app_support_dir.clone();
     let res_dir = state.resources_dir.clone();
     let helper = state.helper.clone();
     let cancel = state.tier_a_cancel.clone();
 
-    let (processed, embedded, ocr_found) = std::thread::spawn(move || {
-        let Ok(conn) = open_library_db(&app_support) else {
-            return (0, 0, 0);
-        };
-        let vision_model = resolve_model_path(&app_support, res_dir.as_deref(), "mobileclip_s2_vision");
-        let rows: Vec<(String, String, String, String)> = conn
-            .prepare(
-                "SELECT m.media_id, m.relative_path, v.last_mount_path, m.sniffed_mime
-                 FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
-                 WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.media_type IN ('photo', 'raw')
-                   AND v.is_online = 1 AND v.last_mount_path IS NOT NULL
-                   AND m.media_id NOT IN (SELECT media_id FROM ai_annotations)
-                 ORDER BY m.capture_ts_utc DESC NULLS LAST LIMIT 500",
-            )
-            .ok()
-            .and_then(|mut s| {
-                s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
-                    .ok()
-                    .map(|it| it.filter_map(Result::ok).collect())
-            })
-            .unwrap_or_default();
+    let rows: Vec<(String, String, String, String)> = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.prepare(
+            "SELECT m.media_id, m.relative_path, v.last_mount_path, m.sniffed_mime
+             FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
+             WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.media_type IN ('photo', 'raw')
+               AND v.is_online = 1 AND v.last_mount_path IS NOT NULL
+               AND m.media_id NOT IN (SELECT media_id FROM ai_annotations)
+             ORDER BY m.capture_ts_utc DESC NULLS LAST LIMIT 500",
+        )
+        .ok()
+        .and_then(|mut s| {
+            s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .ok()
+                .map(|it| it.filter_map(Result::ok).collect())
+        })
+        .unwrap_or_default()
+    };
 
-        let total = rows.len() as i64;
+    let total = rows.len() as i64;
+    let initial = TierAProgress {
+        running: total > 0,
+        processed: 0,
+        total,
+        embedded: 0,
+        ocr_found: 0,
+        done: total == 0,
+        cancelled: false,
+        error: None,
+    };
+    if let Ok(mut guard) = state.tier_a_status.lock() {
+        *guard = initial.clone();
+    }
+    let _ = app.emit("ai:tier-a-progress", &initial);
+    if total == 0 {
+        return Ok(initial);
+    }
+
+    let app_bg = app.clone();
+    std::thread::spawn(move || {
+        let Ok(conn) = open_library_db(&app_support) else {
+            let err_st = TierAProgress {
+                running: false,
+                processed: 0,
+                total,
+                embedded: 0,
+                ocr_found: 0,
+                done: false,
+                cancelled: false,
+                error: Some("Failed to open library.sqlite for AI indexing".to_string()),
+            };
+            if let Some(st) = app_bg.try_state::<AppState>() {
+                if let Ok(mut g) = st.tier_a_status.lock() {
+                    *g = err_st.clone();
+                }
+            }
+            let _ = app_bg.emit("ai:tier-a-progress", &err_st);
+            return;
+        };
+
+        let vision_model = resolve_model_path(&app_support, res_dir.as_deref(), "mobileclip_s2_vision");
         let mut proc_n = 0i64;
         let mut emb_n = 0i64;
         let mut ocr_n = 0i64;
+        let mut was_cancelled = false;
         let now = Utc::now().timestamp_millis();
 
         for (mid, rel, mp, mime) in rows {
             if cancel.load(Ordering::Relaxed) {
+                was_cancelled = true;
                 break;
             }
             let src = if mp == "/" { PathBuf::from(format!("/{rel}")) } else { PathBuf::from(&mp).join(&rel) };
@@ -354,6 +405,10 @@ pub fn ai_index_tier_a(app: AppHandle, state: State<'_, AppState>) -> Result<Val
                     .unwrap_or_default();
                 if !ocr_txt.trim().is_empty() {
                     ocr_n += 1;
+                }
+                if cancel.load(Ordering::Relaxed) {
+                    was_cancelled = true;
+                    break;
                 }
                 let cls = helper
                     .block_on_call("classify", json!({ "sourcePath": &pstr, "sniffedMime": &mime }))
@@ -378,6 +433,7 @@ pub fn ai_index_tier_a(app: AppHandle, state: State<'_, AppState>) -> Result<Val
                     params![&mid, ocr_txt, labels_json, doc_type, now],
                 );
                 if vision_model.exists()
+                    && !cancel.load(Ordering::Relaxed)
                     && helper
                         .block_on_call(
                             "embedImage",
@@ -390,31 +446,63 @@ pub fn ai_index_tier_a(app: AppHandle, state: State<'_, AppState>) -> Result<Val
                 rebuild_fts_row(&conn, &mid);
             }
             proc_n += 1;
-            if proc_n % 10 == 0 || proc_n == total {
-                let _ = app.emit(
-                    "ai:tier-a-progress",
-                    json!({
-                        "running": proc_n < total,
-                        "processed": proc_n,
-                        "total": total,
-                        "embedded": emb_n,
-                        "ocrFound": ocr_n,
-                        "done": proc_n == total
-                    }),
-                );
+            if proc_n == 1 || proc_n % 3 == 0 || proc_n == total {
+                let p = TierAProgress {
+                    running: !was_cancelled && proc_n < total,
+                    processed: proc_n,
+                    total,
+                    embedded: emb_n,
+                    ocr_found: ocr_n,
+                    done: !was_cancelled && proc_n >= total,
+                    cancelled: was_cancelled,
+                    error: None,
+                };
+                if let Some(st) = app_bg.try_state::<AppState>() {
+                    if let Ok(mut g) = st.tier_a_status.lock() {
+                        *g = p.clone();
+                    }
+                }
+                let _ = app_bg.emit("ai:tier-a-progress", &p);
             }
         }
-        (proc_n, emb_n, ocr_n)
-    })
-    .join()
-    .unwrap_or((0, 0, 0));
 
-    Ok(json!({ "processed": processed, "embedded": embedded, "ocrFound": ocr_found }))
+        let final_st = TierAProgress {
+            running: false,
+            processed: proc_n,
+            total,
+            embedded: emb_n,
+            ocr_found: ocr_n,
+            done: !was_cancelled,
+            cancelled: was_cancelled,
+            error: None,
+        };
+        if let Some(st) = app_bg.try_state::<AppState>() {
+            if let Ok(mut g) = st.tier_a_status.lock() {
+                *g = final_st.clone();
+            }
+        }
+        let _ = app_bg.emit("ai:tier-a-progress", &final_st);
+    });
+
+    Ok(initial)
 }
 
 #[tauri::command]
-pub fn ai_stop_tier_a(state: State<'_, AppState>) -> Result<(), String> {
+pub fn ai_stop_tier_a(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state.tier_a_cancel.store(true, Ordering::Relaxed);
+    let stopped = {
+        let mut g = state.tier_a_status.lock().map_err(|e| e.to_string())?;
+        g.running = false;
+        g.cancelled = true;
+        g.clone()
+    };
+    let _ = app.emit("ai:tier-a-progress", &stopped);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn ai_stop_ask_photos(state: State<'_, AppState>) -> Result<(), String> {
+    state.ask_cancel.store(true, Ordering::Relaxed);
     Ok(())
 }
 
@@ -441,15 +529,25 @@ fn has_paid_key(provider: &str) -> bool {
 }
 
 fn which_exists(bin: &str) -> Option<String> {
-    let mut paths = vec![
+    let mut paths = Vec::new();
+    if let Ok(path_env) = std::env::var("PATH") {
+        for dir in path_env.split(':') {
+            if !dir.trim().is_empty() {
+                paths.push(format!("{dir}/{bin}"));
+            }
+        }
+    }
+    paths.extend([
         format!("/opt/homebrew/bin/{bin}"),
         format!("/usr/local/bin/{bin}"),
         format!("/usr/bin/{bin}"),
-    ];
+    ]);
     if let Ok(home) = std::env::var("HOME") {
         paths.push(format!("{home}/.local/bin/{bin}"));
+        paths.push(format!("{home}/.npm-global/bin/{bin}"));
+        paths.push(format!("{home}/.antigravity/bin/{bin}"));
     }
-    paths.into_iter().find(|p| PathBuf::from(p).exists())
+    paths.into_iter().find(|p| PathBuf::from(p).is_file())
 }
 
 #[tauri::command]
@@ -464,6 +562,8 @@ pub fn ai_probe_providers(state: State<'_, AppState>) -> Result<Value, String> {
     let ollama_ok = which_exists("ollama").is_some();
     let codex_ok = which_exists("codex").is_some();
     let claude_ok = which_exists("claude").is_some();
+    let agy_bin = which_exists("agy").or_else(|| which_exists("antigravity"));
+    let agy_ok = agy_bin.is_some();
 
     Ok(json!({
         "tierA": {
@@ -475,6 +575,7 @@ pub fn ai_probe_providers(state: State<'_, AppState>) -> Result<Value, String> {
         "tierB": [
             { "id": "codex", "label": "Codex CLI", "available": codex_ok, "authenticated": codex_ok, "detail": if codex_ok { "Installed" } else { "Not installed" }, "latencyMs": 1 },
             { "id": "claude", "label": "Claude CLI", "available": claude_ok, "authenticated": claude_ok, "detail": if claude_ok { "Installed" } else { "Not installed" }, "latencyMs": 1 },
+            { "id": "antigravity", "label": "Antigravity CLI (agy)", "available": agy_ok, "authenticated": agy_ok, "detail": if agy_ok { "Installed" } else { "Install `agy` CLI to enable" }, "latencyMs": 1 },
             { "id": "ollama", "label": "Private Offline AI (Ollama)", "available": ollama_ok, "authenticated": ollama_ok, "detail": if ollama_ok { "Ready locally" } else { "1-click install available" }, "latencyMs": 1 }
         ],
         "tierC": [
@@ -767,12 +868,139 @@ pub async fn ai_ask_photos(
     question: String,
     preferred_provider: Option<String>,
 ) -> Result<AskPhotosResult, String> {
+    state.ask_cancel.store(false, Ordering::Relaxed);
+    let cancel = state.ask_cancel.clone();
     let hits = hybrid_search_internal(&state, &question, 30)?;
     let pref = preferred_provider.unwrap_or_else(|| "auto".to_string());
     let summary_names: Vec<String> = hits.iter().take(6).map(|h| h.id.clone()).collect();
     let count = hits.len();
+    let prompt = format!(
+        "You are FOTOSK's photo archive assistant. User asked: \"{question}\". Found {count} matching photos locally. Answer concisely in 2 sentences."
+    );
 
-    if pref == "gemini" {
+    let run_cli = |bin_path: String, args: Vec<String>| async move {
+        tokio::task::spawn_blocking(move || {
+            let out = std::process::Command::new(bin_path).args(&args).output().ok()?;
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Some(s);
+                }
+            }
+            None
+        })
+        .await
+        .ok()
+        .flatten()
+    };
+
+    if !cancel.load(Ordering::Relaxed) && pref == "antigravity" {
+        if let Some(bin) = which_exists("agy").or_else(|| which_exists("antigravity")) {
+            if let Some(ans) = run_cli(
+                bin,
+                vec![
+                    "-p".to_string(),
+                    prompt.clone(),
+                    "--output-format".to_string(),
+                    "text".to_string(),
+                    "--print-timeout".to_string(),
+                    "45s".to_string(),
+                ],
+            )
+            .await
+            {
+                if !cancel.load(Ordering::Relaxed) {
+                    return Ok(AskPhotosResult {
+                        question,
+                        answer: ans,
+                        mode: "antigravity".to_string(),
+                        model_used: Some("agy".to_string()),
+                        fallback_note: None,
+                        citations: hits,
+                    });
+                }
+            }
+        }
+    }
+
+    if !cancel.load(Ordering::Relaxed) && pref == "codex" {
+        if let Some(bin) = which_exists("codex") {
+            if let Some(ans) = run_cli(bin, vec!["exec".to_string(), prompt.clone()]).await {
+                if !cancel.load(Ordering::Relaxed) {
+                    return Ok(AskPhotosResult {
+                        question,
+                        answer: ans,
+                        mode: "codex".to_string(),
+                        model_used: Some("codex".to_string()),
+                        fallback_note: None,
+                        citations: hits,
+                    });
+                }
+            }
+        }
+    }
+
+    if !cancel.load(Ordering::Relaxed) && pref == "claude" {
+        if let Some(bin) = which_exists("claude") {
+            if let Some(ans) = run_cli(
+                bin,
+                vec!["-p".to_string(), "--output-format".to_string(), "text".to_string(), prompt.clone()],
+            )
+            .await
+            {
+                if !cancel.load(Ordering::Relaxed) {
+                    return Ok(AskPhotosResult {
+                        question,
+                        answer: ans,
+                        mode: "claude".to_string(),
+                        model_used: Some("claude".to_string()),
+                        fallback_note: None,
+                        citations: hits,
+                    });
+                }
+            }
+        }
+    }
+
+    if !cancel.load(Ordering::Relaxed) && (pref == "ollama" || pref == "auto") {
+        let sel_model = state
+            .ai_settings
+            .lock()
+            .ok()
+            .and_then(|s| s.selected_ollama_model.clone())
+            .unwrap_or_else(|| "llama3.2:3b".to_string());
+        if which_exists("ollama").is_some() {
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(20))
+                .build()
+                .ok();
+            if let Some(cli) = client {
+                if let Ok(resp) = cli
+                    .post("http://127.0.0.1:11434/api/generate")
+                    .json(&json!({ "model": sel_model, "prompt": prompt, "stream": false }))
+                    .send()
+                    .await
+                {
+                    if let Ok(v) = resp.json::<Value>().await {
+                        if let Some(txt) = v.get("response").and_then(|t| t.as_str()) {
+                            if !txt.trim().is_empty() && !cancel.load(Ordering::Relaxed) {
+                                return Ok(AskPhotosResult {
+                                    question,
+                                    answer: txt.trim().to_string(),
+                                    mode: "ollama".to_string(),
+                                    model_used: Some(sel_model),
+                                    fallback_note: None,
+                                    citations: hits,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !cancel.load(Ordering::Relaxed) && pref == "gemini" {
         if let Some(key) = read_keychain_secret("com.local.fotosk.ai.gemini") {
             let model = state
                 .ai_settings
@@ -780,9 +1008,6 @@ pub async fn ai_ask_photos(
                 .map(|s| s.selected_gemini_model.clone())
                 .unwrap_or_else(|_| "gemini-2.5-flash".to_string());
             let client = reqwest::Client::new();
-            let prompt = format!(
-                "You are FOTOSK's photo archive assistant. User asked: \"{question}\". Found {count} matching photos locally. Summarize helpfully in 2 sentences."
-            );
             if let Ok(resp) = client
                 .post(format!(
                     "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
@@ -815,7 +1040,92 @@ pub async fn ai_ask_photos(
         }
     }
 
-    let answer = if count == 0 {
+    if !cancel.load(Ordering::Relaxed) && pref == "openai" {
+        if let Some(key) = read_keychain_secret("com.local.fotosk.ai.openai") {
+            let model = state
+                .ai_settings
+                .lock()
+                .map(|s| s.selected_openai_model.clone())
+                .unwrap_or_else(|_| "gpt-4o-mini".to_string());
+            let client = reqwest::Client::new();
+            if let Ok(resp) = client
+                .post("https://api.openai.com/v1/chat/completions")
+                .bearer_auth(&key)
+                .json(&json!({
+                    "model": model,
+                    "messages": [{ "role": "user", "content": prompt }],
+                    "max_tokens": 180
+                }))
+                .send()
+                .await
+            {
+                if let Ok(v) = resp.json::<Value>().await {
+                    if let Some(txt) = v
+                        .get("choices")
+                        .and_then(|c| c.get(0))
+                        .and_then(|c| c.get("message"))
+                        .and_then(|m| m.get("content"))
+                        .and_then(|t| t.as_str())
+                    {
+                        return Ok(AskPhotosResult {
+                            question,
+                            answer: txt.trim().to_string(),
+                            mode: "openai".to_string(),
+                            model_used: Some(model),
+                            fallback_note: None,
+                            citations: hits,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if !cancel.load(Ordering::Relaxed) && pref == "anthropic" {
+        if let Some(key) = read_keychain_secret("com.local.fotosk.ai.anthropic") {
+            let model = state
+                .ai_settings
+                .lock()
+                .map(|s| s.selected_anthropic_model.clone())
+                .unwrap_or_else(|_| "claude-3-5-haiku-latest".to_string());
+            let client = reqwest::Client::new();
+            if let Ok(resp) = client
+                .post("https://api.anthropic.com/v1/messages")
+                .header("x-api-key", &key)
+                .header("anthropic-version", "2023-06-01")
+                .json(&json!({
+                    "model": model,
+                    "max_tokens": 180,
+                    "messages": [{ "role": "user", "content": prompt }]
+                }))
+                .send()
+                .await
+            {
+                if let Ok(v) = resp.json::<Value>().await {
+                    if let Some(txt) = v
+                        .get("content")
+                        .and_then(|c| c.get(0))
+                        .and_then(|c| c.get("text"))
+                        .and_then(|t| t.as_str())
+                    {
+                        return Ok(AskPhotosResult {
+                            question,
+                            answer: txt.trim().to_string(),
+                            mode: "anthropic".to_string(),
+                            model_used: Some(model),
+                            fallback_note: None,
+                            citations: hits,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let cancelled = cancel.load(Ordering::Relaxed);
+    let answer = if cancelled {
+        "Cancelled AI request.".to_string()
+    } else if count == 0 {
         format!("No matching items found locally for \"{question}\". Try indexing Offline OCR & CLIP or searching by place/year.")
     } else {
         format!(
@@ -823,16 +1133,21 @@ pub async fn ai_ask_photos(
             summary_names.len()
         )
     };
+    let fb_note = if cancelled {
+        Some("Stopped by user".to_string())
+    } else if pref == "antigravity" {
+        Some("Antigravity CLI (agy) not installed or timed out — showing Offline Smart Match results".to_string())
+    } else if pref != "auto" && pref != "offline" {
+        Some("Selected CLI/API not configured or unreachable — showing Offline Smart Match results".to_string())
+    } else {
+        None
+    };
     Ok(AskPhotosResult {
         question,
         answer,
         mode: "offline_rag".to_string(),
         model_used: None,
-        fallback_note: if pref != "auto" && pref != "offline" {
-            Some("Key missing or unreachable — showing Offline search results".to_string())
-        } else {
-            None
-        },
+        fallback_note: fb_note,
         citations: hits,
     })
 }
@@ -904,10 +1219,16 @@ pub async fn ai_install_offline_model(app: AppHandle, model_id: Option<String>) 
         "ai:offline-install-progress",
         json!({ "stage": "pulling-model", "percent": 50, "model": target, "message": format!("Pulling {target}…") }),
     );
-    let st = std::process::Command::new(&bin)
-        .args(["pull", &target])
-        .status()
-        .map_err(|e| e.to_string())?;
+    let target_clone = target.clone();
+    let bin_clone = bin.clone();
+    let st = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(&bin_clone)
+            .args(["pull", &target_clone])
+            .status()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
     if !st.success() {
         return Ok(json!({ "ok": false, "model": target, "error": "ollama pull failed" }));
     }

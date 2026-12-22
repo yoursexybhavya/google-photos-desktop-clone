@@ -31,21 +31,61 @@ function formatModeLabel(mode: AskPhotosResult['mode'], modelUsed?: string | nul
       return 'Codex CLI';
     case 'claude':
       return 'Claude Code CLI';
+    case 'antigravity':
+      return 'Antigravity CLI (agy)';
     default:
       return String(mode);
   }
 }
 
+interface AskPersistentState {
+  question: string;
+  provider: AskPhotosProviderChoice;
+  loading: boolean;
+  result: AskPhotosResult | null;
+}
+const persistentAsk: AskPersistentState = {
+  question: '',
+  provider: 'auto',
+  loading: false,
+  result: null,
+};
+const askListeners = new Set<() => void>();
+function notifyAskListeners(): void {
+  askListeners.forEach((fn) => fn());
+}
+
 export function AskPhotosView({ onMutatedSummary }: { onMutatedSummary?: () => void } = {}): React.ReactElement {
-  const [question, setQuestion] = useState('');
-  const [provider, setProvider] = useState<AskPhotosProviderChoice>('auto');
-  const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<AskPhotosResult | null>(null);
+  const [, setTick] = useState(0);
+  const question = persistentAsk.question;
+  const provider = persistentAsk.provider;
+  const loading = persistentAsk.loading;
+  const result = persistentAsk.result;
+  const setQuestion = (v: string) => {
+    persistentAsk.question = v;
+    notifyAskListeners();
+  };
+  const setProvider = (v: AskPhotosProviderChoice) => {
+    persistentAsk.provider = v;
+    notifyAskListeners();
+  };
+  const setResult = (r: AskPhotosResult | null) => {
+    persistentAsk.result = r;
+    notifyAskListeners();
+  };
   const [lightboxId, setLightboxId] = useState<string | null>(null);
   const [snap, setSnap] = useState<AiProvidersSnapshot | null>(null);
   const [inlineKeyInput, setInlineKeyInput] = useState('');
   const [savingKey, setSavingKey] = useState(false);
   const [showOfflineInstaller, setShowOfflineInstaller] = useState(false);
+
+  useEffect(() => {
+    const fn = () => setTick((t) => t + 1);
+    askListeners.add(fn);
+    return () => {
+      askListeners.delete(fn);
+    };
+  }, []);
 
   const refreshProviders = async () => {
     if (!window.gphotos?.probeAiProviders) return;
@@ -59,13 +99,21 @@ export function AskPhotosView({ onMutatedSummary }: { onMutatedSummary?: () => v
 
   const submitWithProvider = async (q: string, chosen: AskPhotosProviderChoice) => {
     if (!window.gphotos || !q.trim()) return;
-    setLoading(true);
+    persistentAsk.loading = true;
+    notifyAskListeners();
     try {
       const res = await window.gphotos.askPhotos(q.trim(), chosen);
-      setResult(res);
+      persistentAsk.result = res;
     } finally {
-      setLoading(false);
+      persistentAsk.loading = false;
+      notifyAskListeners();
     }
+  };
+
+  const handleStopAsk = async () => {
+    await window.gphotos?.stopAskPhotos?.();
+    persistentAsk.loading = false;
+    notifyAskListeners();
   };
 
   const submitQuestion = async (e: React.FormEvent) => {
@@ -138,25 +186,47 @@ export function AskPhotosView({ onMutatedSummary }: { onMutatedSummary?: () => v
           </option>
           <option value="codex">Codex CLI</option>
           <option value="claude">Claude Code CLI</option>
+          <option value="antigravity">
+            Antigravity CLI ({snap?.tierB.find((p) => p.id === 'antigravity')?.authenticated ? 'agy Ready' : 'agy'})
+          </option>
         </select>
-        <button
-          type="submit"
-          data-testid="ask-photos-submit"
-          disabled={loading}
-          className="btn btn-primary"
-        >
-          {loading ? (
-            <>
-              <span className="loading-spin" /> Searching…
-            </>
-          ) : (
-            <>
-              <Icon name="send" size={15} />
-              Ask Photos
-            </>
-          )}
-        </button>
+        {loading ? (
+          <button
+            type="button"
+            data-testid="ask-photos-stop"
+            onClick={() => void handleStopAsk()}
+            className="btn btn-danger"
+          >
+            Stop
+          </button>
+        ) : (
+          <button
+            type="submit"
+            data-testid="ask-photos-submit"
+            className="btn btn-primary"
+          >
+            <Icon name="send" size={15} />
+            Ask Photos
+          </button>
+        )}
       </form>
+
+      {loading && (
+        <div className="task-progress-banner" data-testid="ask-photos-progress" role="status">
+          <div className="task-progress-head">
+            <span style={{ fontWeight: 600 }}>
+              Analyzing your library &amp; running{' '}
+              {provider === 'auto' ? 'Auto AI' : formatModeLabel(provider === 'offline' ? 'offline_rag' : provider)}…
+            </span>
+            <button type="button" onClick={() => void handleStopAsk()} className="btn btn-xs btn-danger">
+              Stop
+            </button>
+          </div>
+          <div className="psc-bar">
+            <div className="psc-fill is-active is-indeterminate" />
+          </div>
+        </div>
+      )}
 
       {selectedCloudMissingKey && (
         <form

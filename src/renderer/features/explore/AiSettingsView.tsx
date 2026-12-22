@@ -245,6 +245,7 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
                     <option value="ollama">Local Private AI (Ollama)</option>
                     <option value="codex">Codex CLI</option>
                     <option value="claude">Claude Code CLI</option>
+                    <option value="antigravity">Antigravity CLI (agy)</option>
                     <option value="gemini">Gemini API</option>
                     <option value="openai">OpenAI API</option>
                     <option value="anthropic">Anthropic API</option>
@@ -260,8 +261,22 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
               className="btn btn-primary"
               style={{ alignSelf: 'flex-start' }}
             >
-              {busy ? 'Running Batch…' : 'Tag 30 Photos with Selected Local AI'}
+              {busy ? 'Analyzing Batch…' : 'Tag 30 Photos with Selected Local AI'}
             </button>
+
+            {busy && (
+              <div className="task-progress-banner" role="status" style={{ marginTop: 8 }}>
+                <div className="task-progress-head">
+                  <span style={{ fontWeight: 600 }}>Analyzing photos with AI runtime…</span>
+                  <button type="button" onClick={() => void window.gphotos?.stopAskPhotos?.()} className="btn btn-xs btn-danger">
+                    Stop
+                  </button>
+                </div>
+                <div className="psc-bar">
+                  <div className="psc-fill is-active is-indeterminate" />
+                </div>
+              </div>
+            )}
           </section>
 
           <section className="ai-section">

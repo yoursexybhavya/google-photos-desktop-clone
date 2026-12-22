@@ -3,8 +3,15 @@ import { createRoot } from 'react-dom/client';
 import './tauri-bridge';
 import type {
   AppStatusSnapshot,
+  DedupeScanStatus,
   DesktopApi,
+  FaceScanStatus,
   NavSection,
+  OfflineAiInstallProgress,
+  OfflineCacheStats,
+  OrganizeJobProgress,
+  RealtimeScanStatus,
+  TierAProgress,
   TimelineFilter,
   UpdateStatus,
 } from '../shared/platform-bridge';
@@ -135,6 +142,15 @@ export function App(): React.ReactElement {
   const [mapJumpTarget, setMapJumpTarget] = useState<MapJumpTarget | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
+  // Persistent background activity state across tab & app switches --------
+  const [bgTierA, setBgTierA] = useState<TierAProgress | null>(null);
+  const [bgFaces, setBgFaces] = useState<FaceScanStatus | null>(null);
+  const [bgDupes, setBgDupes] = useState<DedupeScanStatus | null>(null);
+  const [bgDrives, setBgDrives] = useState<RealtimeScanStatus | null>(null);
+  const [bgCache, setBgCache] = useState<OfflineCacheStats | null>(null);
+  const [bgOrganize, setBgOrganize] = useState<OrganizeJobProgress | null>(null);
+  const [bgAiInstall, setBgAiInstall] = useState<OfflineAiInstallProgress | null>(null);
+
   // Apple Photos shell state ------------------------------------------------
   /** Library media filter driven by the sidebar's Media Types / Utilities rows. */
   const [photosFilter, setPhotosFilter] = useState<TimelineFilter>('library');
@@ -209,6 +225,42 @@ export function App(): React.ReactElement {
   useEffect(() => {
     void window.gphotos?.getUpdateStatus().then(setUpdateStatus).catch(() => undefined);
     return window.gphotos?.onUpdateStatus(setUpdateStatus);
+  }, []);
+
+  useEffect(() => {
+    const syncAllTasks = () => {
+      void window.gphotos?.getTierAStatus?.().then(setBgTierA).catch(() => undefined);
+      void window.gphotos?.getFaceScanStatus?.().then(setBgFaces).catch(() => undefined);
+      void window.gphotos?.getDedupeScanStatus?.().then(setBgDupes).catch(() => undefined);
+      void window.gphotos?.getRealtimeScanStatus?.().then(setBgDrives).catch(() => undefined);
+      void window.gphotos?.getOfflineCacheStats?.().then(setBgCache).catch(() => undefined);
+    };
+    syncAllTasks();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') syncAllTasks();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('focus', syncAllTasks);
+    const u1 = window.gphotos?.onTierAProgress?.(setBgTierA);
+    const u2 = window.gphotos?.onFaceScanProgress?.(setBgFaces);
+    const u3 = window.gphotos?.onDedupeScanProgress?.(setBgDupes);
+    const u4 = window.gphotos?.onRealtimeScanStatus?.(setBgDrives);
+    const u5 = window.gphotos?.onOfflineCacheProgress?.(setBgCache);
+    const u6 = window.gphotos?.onOrganizeProgress?.((p) => setBgOrganize(p.done || p.cancelled ? null : p));
+    const u7 = window.gphotos?.onOfflineAiInstallProgress?.((p) =>
+      setBgAiInstall(p.stage === 'ready' || p.stage === 'error' ? null : p)
+    );
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('focus', syncAllTasks);
+      u1?.();
+      u2?.();
+      u3?.();
+      u4?.();
+      u5?.();
+      u6?.();
+      u7?.();
+    };
   }, []);
 
   useEffect(() => {
@@ -522,6 +574,180 @@ export function App(): React.ReactElement {
           onClose={() => setSetupGuideStep(null)}
           onGoToDrives={() => setSection('drives')}
         />
+      )}
+
+      {(bgTierA?.running ||
+        bgFaces?.running ||
+        bgDupes?.running ||
+        bgDrives?.scanning ||
+        bgCache?.warming ||
+        bgOrganize ||
+        bgAiInstall) && (
+        <aside className="bg-task-dock" aria-label="Background progress">
+          {bgTierA?.running && (
+            <div className="bg-task-item" data-testid="dock-tier-a">
+              <div className="bg-task-row">
+                <span className="bg-task-title">Indexing Scenes &amp; Text</span>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-danger"
+                  onClick={() => void window.gphotos?.stopTierAIndexing()}
+                >
+                  Stop
+                </button>
+              </div>
+              <div className="bg-task-meta tnum">
+                {bgTierA.total > 0
+                  ? `${bgTierA.processed.toLocaleString()} / ${bgTierA.total.toLocaleString()} (${Math.round((bgTierA.processed / bgTierA.total) * 100)}%)`
+                  : 'Preparing…'}
+              </div>
+              <div className="psc-bar">
+                {bgTierA.total > 0 ? (
+                  <div
+                    className="psc-fill is-active"
+                    style={{ width: `${Math.max(3, Math.round((bgTierA.processed / bgTierA.total) * 100))}%` }}
+                  />
+                ) : (
+                  <div className="psc-fill is-active is-indeterminate" />
+                )}
+              </div>
+            </div>
+          )}
+
+          {bgFaces?.running && (
+            <div className="bg-task-item" data-testid="dock-faces">
+              <div className="bg-task-row">
+                <span className="bg-task-title">Scanning People &amp; Faces</span>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-danger"
+                  onClick={() => void window.gphotos?.stopFaceScan()}
+                >
+                  Stop
+                </button>
+              </div>
+              <div className="bg-task-meta tnum">
+                {bgFaces.scannedOnline.toLocaleString()} / {bgFaces.totalOnlineEligible.toLocaleString()} photos
+              </div>
+              <div className="psc-bar">
+                <div
+                  className="psc-fill is-active"
+                  style={{
+                    width: `${bgFaces.totalOnlineEligible > 0 ? Math.max(3, Math.round((bgFaces.scannedOnline / bgFaces.totalOnlineEligible) * 100)) : 5}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {bgDupes?.running && (
+            <div className="bg-task-item" data-testid="dock-dupes">
+              <div className="bg-task-row">
+                <span className="bg-task-title">Scanning Duplicates</span>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-danger"
+                  onClick={() => void window.gphotos?.stopDedupeScan?.()}
+                >
+                  Stop
+                </button>
+              </div>
+              <div className="bg-task-meta tnum">
+                {bgDupes.processed.toLocaleString()} / {bgDupes.total.toLocaleString()}
+              </div>
+              <div className="psc-bar">
+                <div
+                  className="psc-fill is-active"
+                  style={{
+                    width: `${bgDupes.total > 0 ? Math.max(3, Math.round((bgDupes.processed / bgDupes.total) * 100)) : 10}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {bgDrives?.scanning && (
+            <div className="bg-task-item" data-testid="dock-drives">
+              <div className="bg-task-row">
+                <span className="bg-task-title">Scanning {bgDrives.activeLabel ?? 'Drives'}</span>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-danger"
+                  onClick={() => void window.gphotos?.stopRealtimeScan?.()}
+                >
+                  Stop
+                </button>
+              </div>
+              <div className="psc-bar">
+                <div className="psc-fill is-active is-indeterminate" />
+              </div>
+            </div>
+          )}
+
+          {bgCache?.warming && (
+            <div className="bg-task-item" data-testid="dock-offline-cache">
+              <div className="bg-task-row">
+                <span className="bg-task-title">Saving Offline Thumbnails</span>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-danger"
+                  onClick={() => void window.gphotos?.stopOfflineCacheWarm?.()}
+                >
+                  Stop
+                </button>
+              </div>
+              <div className="bg-task-meta tnum">
+                {bgCache.warmProcessed.toLocaleString()} / {bgCache.warmTotal.toLocaleString()}
+              </div>
+              <div className="psc-bar">
+                <div
+                  className="psc-fill is-active"
+                  style={{
+                    width: `${bgCache.warmTotal > 0 ? Math.max(3, Math.round((bgCache.warmProcessed / bgCache.warmTotal) * 100)) : 5}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {bgOrganize && (
+            <div className="bg-task-item" data-testid="dock-organize">
+              <div className="bg-task-row">
+                <span className="bg-task-title">Copying / Organizing Files</span>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-danger"
+                  onClick={() => void window.gphotos?.cancelOrganizeJob()}
+                >
+                  Stop
+                </button>
+              </div>
+              <div className="bg-task-meta tnum">
+                {bgOrganize.processed.toLocaleString()} / {bgOrganize.total.toLocaleString()}
+              </div>
+              <div className="psc-bar">
+                <div
+                  className="psc-fill is-active"
+                  style={{
+                    width: `${bgOrganize.total > 0 ? Math.max(3, Math.round((bgOrganize.processed / bgOrganize.total) * 100)) : 5}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {bgAiInstall && (
+            <div className="bg-task-item" data-testid="dock-ai-install">
+              <div className="bg-task-row">
+                <span className="bg-task-title">Setting up {bgAiInstall.model}</span>
+              </div>
+              <div className="bg-task-meta">{bgAiInstall.message}</div>
+              <div className="psc-bar">
+                <div className="psc-fill is-active" style={{ width: `${Math.max(5, bgAiInstall.percent)}%` }} />
+              </div>
+            </div>
+          )}
+        </aside>
       )}
     </div>
   );

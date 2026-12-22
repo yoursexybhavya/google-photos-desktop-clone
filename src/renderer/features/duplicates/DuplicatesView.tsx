@@ -1,16 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import type { DuplicateGroupRecord } from '../../../shared/platform-bridge';
+import type { DedupeScanStatus, DuplicateGroupRecord } from '../../../shared/platform-bridge';
 import { LightboxModal } from '../lightbox/LightboxModal';
 import { Icon } from '../../icons';
 
 export function DuplicatesView(): React.ReactElement {
   const [groups, setGroups] = useState<DuplicateGroupRecord[]>([]);
   const [loading, setLoading] = useState(true);
-  const [scanning, setScanning] = useState(false);
+  const [scanStatus, setScanStatus] = useState<DedupeScanStatus | null>(null);
   const [busyStackId, setBusyStackId] = useState<string | null>(null);
   const [summary, setSummary] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lightboxId, setLightboxId] = useState<string | null>(null);
+
+  const scanning = Boolean(scanStatus?.running);
 
   const refresh = useCallback(async () => {
     if (!window.gphotos) {
@@ -19,8 +21,12 @@ export function DuplicatesView(): React.ReactElement {
     }
     setError(null);
     try {
-      const g = await window.gphotos.listDuplicateGroups();
+      const [g, st] = await Promise.all([
+        window.gphotos.listDuplicateGroups(),
+        window.gphotos.getDedupeScanStatus?.() ?? Promise.resolve(null),
+      ]);
       setGroups(g);
+      if (st) setScanStatus(st);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load duplicate groups');
     } finally {
@@ -30,6 +36,32 @@ export function DuplicatesView(): React.ReactElement {
 
   useEffect(() => {
     void refresh();
+    const syncSt = () => {
+      void window.gphotos?.getDedupeScanStatus?.().then((st) => {
+        if (st) setScanStatus(st);
+      });
+    };
+    const onVis = () => {
+      if (document.visibilityState === 'visible') syncSt();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('focus', syncSt);
+    const unsub = window.gphotos?.onDedupeScanProgress?.((st) => {
+      setScanStatus(st);
+      if (!st.running && st.done) {
+        setSummary(
+          `Scan complete: ${st.exactGroups} exact groups · ${st.nearGroups} visually similar groups · ${st.pngRejectedPairs} distinct PNG pairs preserved`
+        );
+        void refresh();
+      } else if (st.cancelled) {
+        setSummary('Duplicate scan stopped.');
+      }
+    });
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('focus', syncSt);
+      unsub?.();
+    };
   }, [refresh]);
 
   const flatMemberIds = useMemo(
@@ -39,19 +71,20 @@ export function DuplicatesView(): React.ReactElement {
 
   const handleScan = async () => {
     if (!window.gphotos) return;
-    setScanning(true);
     setError(null);
+    setSummary(null);
     try {
-      const res = await window.gphotos.runDedupeScan();
-      setSummary(
-        `Scan complete: ${res.exactGroups} exact groups · ${res.nearGroups} visually similar groups · ${res.pngRejectedPairs} distinct PNG pairs preserved`
-      );
-      await refresh();
+      const st = await window.gphotos.runDedupeScan();
+      setScanStatus(st);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Duplicate scan failed');
-    } finally {
-      setScanning(false);
     }
+  };
+
+  const handleStopScan = async () => {
+    if (!window.gphotos?.stopDedupeScan) return;
+    const st = await window.gphotos.stopDedupeScan();
+    setScanStatus(st);
   };
 
   const handleSetKeeper = async (stackId: string, keeperId: string) => {
@@ -68,30 +101,68 @@ export function DuplicatesView(): React.ReactElement {
     }
   };
 
+  const dupPct =
+    scanStatus && scanStatus.total > 0
+      ? Math.min(100, Math.round((scanStatus.processed / scanStatus.total) * 100))
+      : 0;
+
   return (
     <div data-testid="duplicates-view" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
         <div style={{ fontSize: 13, color: 'var(--ink-3)' }}>
           Multi-core exact &amp; visual similarity duplicate scan with pixel-level safety check.
         </div>
-        <button
-          type="button"
-          disabled={scanning}
-          onClick={() => void handleScan()}
-          className="btn btn-accent-ghost"
-        >
-          <Icon name="scan" size={15} />
-          {scanning ? 'Scanning Duplicates…' : 'Scan Duplicates & Bursts'}
-        </button>
+        {scanning ? (
+          <button type="button" onClick={() => void handleStopScan()} className="btn btn-danger btn-sm">
+            Stop Scan
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void handleScan()}
+            className="btn btn-accent-ghost"
+          >
+            <Icon name="scan" size={15} />
+            Scan Duplicates &amp; Bursts
+          </button>
+        )}
       </div>
+
+      {scanning && (
+        <div className="task-progress-banner" data-testid="dedupe-progress-banner" role="status">
+          <div className="task-progress-head">
+            <span style={{ fontWeight: 600 }}>
+              Scanning Duplicates ({scanStatus?.stage ?? 'hashing'}) ·{' '}
+              {(scanStatus?.processed ?? 0).toLocaleString()} / {(scanStatus?.total ?? 0).toLocaleString()}
+            </span>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+              <span className="tnum muted">{dupPct}%</span>
+              <button type="button" onClick={() => void handleStopScan()} className="btn btn-xs btn-danger">
+                Stop
+              </button>
+            </div>
+          </div>
+          <div className="psc-bar">
+            {scanStatus && scanStatus.total > 0 ? (
+              <div className="psc-fill is-active" style={{ width: `${Math.max(3, dupPct)}%` }} />
+            ) : (
+              <div className="psc-fill is-active is-indeterminate" />
+            )}
+          </div>
+        </div>
+      )}
 
       {error && <div className="note error" role="alert">{error}</div>}
       {summary && <div className="note good">{summary}</div>}
 
       {loading && groups.length === 0 ? (
-        <div className="empty-state" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span className="loading-spin" />
-          <span>Loading duplicate groups…</span>
+        <div className="task-progress-banner" role="status">
+          <div className="task-progress-head">
+            <span>Loading duplicate groups…</span>
+          </div>
+          <div className="psc-bar">
+            <div className="psc-fill is-active is-indeterminate" />
+          </div>
         </div>
       ) : groups.length === 0 ? (
         <div className="empty-state">

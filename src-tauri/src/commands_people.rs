@@ -10,7 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 fn blob_to_f32_vec(blob: &[u8]) -> Vec<f32> {
     blob.chunks_exact(4)
@@ -250,9 +250,20 @@ pub fn people_get_merge_candidates(
 }
 
 #[tauri::command]
-pub fn people_recluster(state: State<'_, AppState>) -> Result<Value, String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let (clusters, faces) = recluster_all_conn(&conn);
+pub async fn people_recluster(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
+    let app_support = state.app_support_dir.clone();
+    let app_bg = app.clone();
+    let (clusters, faces) = tokio::task::spawn_blocking(move || {
+        let Ok(conn) = open_library_db(&app_support) else {
+            return (0, 0);
+        };
+        let res = recluster_all_conn(&conn);
+        let st = build_face_scan_status(&conn, false, 0, 0, None);
+        let _ = app_bg.emit("people:scan-progress", &st);
+        res
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(json!({ "clustersCount": clusters, "facesAssigned": faces }))
 }
 
@@ -532,6 +543,10 @@ pub fn people_start_scan(
         return people_get_scan_status(state);
     }
 
+    if let Ok(mut g) = state.face_scan_status.lock() {
+        g.running = true;
+        g.last_error = None;
+    }
     let app_support = state.app_support_dir.clone();
     let res_dir = state.resources_dir.clone();
     let helper = state.helper.clone();
@@ -614,14 +629,26 @@ pub fn people_start_scan(
             }
             let _ = conn.execute("UPDATE media_items SET face_scanned_at = ?1 WHERE media_id = ?2", params![now, &mid]);
             proc_cnt += 1;
-            if proc_cnt % 15 == 0 {
-                recluster_all_conn(&conn);
+            if proc_cnt == 1 || proc_cnt % 3 == 0 {
+                if proc_cnt % 15 == 0 {
+                    recluster_all_conn(&conn);
+                }
                 let st = build_face_scan_status(&conn, true, proc_cnt, faces_cnt, None);
+                if let Some(app_s) = app_clone.try_state::<AppState>() {
+                    if let Ok(mut g) = app_s.face_scan_status.lock() {
+                        *g = st.clone();
+                    }
+                }
                 let _ = app_clone.emit("people:scan-progress", &st);
             }
         }
         recluster_all_conn(&conn);
         let final_st = build_face_scan_status(&conn, false, proc_cnt, faces_cnt, None);
+        if let Some(app_s) = app_clone.try_state::<AppState>() {
+            if let Ok(mut g) = app_s.face_scan_status.lock() {
+                *g = final_st.clone();
+            }
+        }
         let _ = app_clone.emit("people:scan-progress", &final_st);
     });
 
@@ -686,19 +713,31 @@ pub fn drives_get_cache_stats(state: State<'_, AppState>, root_id: Option<String
 }
 
 #[tauri::command]
+pub fn drives_stop_offline_cache(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.cache_warm_cancel.store(true, Ordering::Relaxed);
+    state.cache_warm_running.store(false, Ordering::Relaxed);
+    if let Ok(mut cur) = state.offline_cache_stats.lock() {
+        cur.warming = false;
+        let _ = app.emit("drives:cache-progress", cur.clone());
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub fn drives_warm_offline_cache(
     app: AppHandle,
     state: State<'_, AppState>,
     root_id: Option<String>,
 ) -> Result<OfflineCacheStats, String> {
+    state.cache_warm_cancel.store(false, Ordering::Relaxed);
     if state.cache_warm_running.swap(true, Ordering::Relaxed) {
         return drives_get_cache_stats(state, root_id);
     }
     let app_support = state.app_support_dir.clone();
     let helper = state.helper.clone();
     let running = state.cache_warm_running.clone();
-    let stats_lock = std::sync::Arc::new(std::sync::Mutex::new(()));
-    let _ = stats_lock;
+    let cancel = state.cache_warm_cancel.clone();
+    let app_bg = app.clone();
 
     let root_id_bg = root_id.clone();
     std::thread::spawn(move || {
@@ -725,6 +764,9 @@ pub fn drives_warm_offline_cache(
             let total = items.len() as i64;
             let mut proc_n = 0i64;
             for (mid, rel, mtype, orient, mime, mp) in items {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
                 let dst = thumb_cache_path(&app_support, &mid, "grid");
                 if !dst.exists() {
                     let src = if mp == "/" { PathBuf::from(format!("/{rel}")) } else { PathBuf::from(&mp).join(&rel) };
@@ -747,23 +789,32 @@ pub fn drives_warm_offline_cache(
                     }
                 }
                 proc_n += 1;
-                if proc_n % 25 == 0 || proc_n == total {
-                    let _ = app.emit(
-                        "drives:cache-progress",
-                        OfflineCacheStats {
-                            total_eligible: total,
-                            cached_grid: proc_n,
-                            faces_cached: 0,
-                            ai_annotated: 0,
-                            warming: proc_n < total,
-                            warm_processed: proc_n,
-                            warm_total: total,
-                        },
-                    );
+                if proc_n == 1 || proc_n % 5 == 0 || proc_n == total {
+                    let st = OfflineCacheStats {
+                        total_eligible: total,
+                        cached_grid: proc_n,
+                        faces_cached: 0,
+                        ai_annotated: 0,
+                        warming: !cancel.load(Ordering::Relaxed) && proc_n < total,
+                        warm_processed: proc_n,
+                        warm_total: total,
+                    };
+                    if let Some(app_s) = app_bg.try_state::<AppState>() {
+                        if let Ok(mut cur) = app_s.offline_cache_stats.lock() {
+                            *cur = st.clone();
+                        }
+                    }
+                    let _ = app_bg.emit("drives:cache-progress", &st);
                 }
             }
         }
         running.store(false, Ordering::Relaxed);
+        if let Some(app_s) = app_bg.try_state::<AppState>() {
+            if let Ok(mut cur) = app_s.offline_cache_stats.lock() {
+                cur.warming = false;
+                let _ = app_bg.emit("drives:cache-progress", cur.clone());
+            }
+        }
     });
 
     drives_get_cache_stats(state, root_id)
