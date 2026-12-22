@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { ipcMain } from 'electron';
+import { BrowserWindow, ipcMain } from 'electron';
 import type Database from 'better-sqlite3';
 import type {
   AiModelSettings,
@@ -24,6 +24,7 @@ import { resolveModelPath } from '../db/database';
 import type { LocalMediaServer } from '../media-server';
 import { buildContactSheets } from '../ai/contact-sheets';
 import { pickPreferredOllamaModel, probeCliProviders, runTierBEnrichment } from '../ai/cli-adapters';
+import { getOfflineAiStatus, installOfflineAiModel } from '../ai/local-ai-installer';
 import {
   deleteKeychainApiKey,
   estimateEnrichmentCost,
@@ -510,7 +511,7 @@ export async function answerAskPhotos(
   let fallbackNote: string | null = null;
 
   if (effectiveProvider === 'ollama' || effectiveProvider === 'auto' || effectiveProvider === 'codex' || effectiveProvider === 'claude') {
-    const probes = await probeCliProviders();
+    const probes = await probeCliProviders(appSupportDir);
     if (effectiveProvider === 'ollama' || effectiveProvider === 'auto') {
       const ollama = probes.find((p) => p.id === 'ollama');
       const ollamaModel = pickPreferredOllamaModel(ollama?.models, settings.selectedOllamaModel);
@@ -528,14 +529,16 @@ export async function answerAskPhotos(
               return { question, answer: data.response.trim(), mode: 'ollama', modelUsed: ollamaModel, citations };
             }
           }
-          if (effectiveProvider === 'ollama') fallbackNote = `Ollama (${ollamaModel}) returned an empty response; showing Offline RAG.`;
+          if (effectiveProvider === 'ollama') {
+            fallbackNote = `Local AI (${ollamaModel}) returned an empty response — showing On-Device Smart Match instead.`;
+          }
         } catch (err) {
           if (effectiveProvider === 'ollama') {
-            fallbackNote = `Ollama unreachable (${err instanceof Error ? err.message : 'timeout'}); showing Offline RAG.`;
+            fallbackNote = `Local AI is offline (${err instanceof Error ? err.message : 'timeout'}) — showing On-Device Smart Match instead.`;
           }
         }
       } else if (effectiveProvider === 'ollama') {
-        fallbackNote = ollama?.detail || 'Ollama has no model running; showing Offline RAG.';
+        fallbackNote = 'No Offline AI model installed yet — showing On-Device Smart Match instead. Click Set Up Offline AI to install.';
       }
     }
 
@@ -573,8 +576,9 @@ export async function answerAskPhotos(
 
   if (effectiveProvider === 'gemini' || effectiveProvider === 'openai' || effectiveProvider === 'anthropic') {
     const key = getKeychainApiKey(effectiveProvider);
+    const providerTitle = effectiveProvider === 'gemini' ? 'Gemini' : effectiveProvider === 'openai' ? 'OpenAI' : 'Anthropic';
     if (!key) {
-      fallbackNote = `No ${effectiveProvider} API key saved in Keychain; showing Offline RAG.`;
+      fallbackNote = `${providerTitle} API key not added yet — showing On-Device Smart Match instead. Add your key above to generate ${providerTitle} answers.`;
     } else if (effectiveProvider === 'gemini') {
       const model = settings.selectedGeminiModel || 'gemini-2.5-flash';
       try {
@@ -659,7 +663,7 @@ export function registerAiOrgIpc(
 ): void {
   ipcMain.handle('ai:probe-providers', async (): Promise<AiProvidersSnapshot> => {
     const annotatedCount = (libraryDb.prepare('SELECT COUNT(*) AS c FROM ai_annotations').get() as { c: number }).c;
-    const [tierB, tierC] = await Promise.all([probeCliProviders(), Promise.resolve(listPaidApiStatuses())]);
+    const [tierB, tierC] = await Promise.all([probeCliProviders(appSupportDir), Promise.resolve(listPaidApiStatuses())]);
     return {
       tierA: {
         visionAvailable: process.platform === 'darwin' || process.platform === 'win32',
@@ -672,6 +676,51 @@ export function registerAiOrgIpc(
       settings: loadAiModelSettings(libraryDb),
       modelOptions: TIER_C_MODEL_OPTIONS,
     };
+  });
+
+  ipcMain.handle('ai:offline-status', () => getOfflineAiStatus(appSupportDir));
+
+  ipcMain.handle('ai:install-offline-model', async (_ev, modelId?: string) => {
+    const status = await getOfflineAiStatus(appSupportDir);
+    const targetModel = modelId?.trim() || status.recommendedModelId;
+    const result = await installOfflineAiModel(appSupportDir, targetModel, (progress) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+          win.webContents.send('ai:offline-install-progress', progress);
+        }
+      }
+    });
+    if (result.ok) {
+      saveAiModelSettings(libraryDb, {
+        selectedOllamaModel: result.model,
+        defaultAskProvider: 'ollama',
+      });
+    }
+    return result;
+  });
+
+  ipcMain.handle('app:get-onboarding', () => {
+    try {
+      const row = libraryDb.prepare("SELECT value FROM app_settings WHERE key = 'onboarding_completed'").get() as
+        | { value: string }
+        | undefined;
+      return row?.value === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  ipcMain.handle('app:set-onboarding', (_ev, completed: boolean) => {
+    try {
+      libraryDb
+        .prepare(
+          "INSERT INTO app_settings (key, value) VALUES ('onboarding_completed', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+        )
+        .run(completed ? '1' : '0');
+    } catch {
+      // Ignore settings write failure
+    }
+    return completed;
   });
 
   ipcMain.handle('ai:update-settings', (_ev, patch: Partial<AiModelSettings>) =>

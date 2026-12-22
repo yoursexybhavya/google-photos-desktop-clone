@@ -144,7 +144,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "fotosk-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "jwalk",
  "rayon",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "fotosk-napi"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "fotosk-core",
  "napi",

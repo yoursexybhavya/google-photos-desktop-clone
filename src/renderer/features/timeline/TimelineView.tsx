@@ -20,11 +20,13 @@ import {
 import { InfoPanel } from '../lightbox/InfoPanel';
 import { LightboxModal } from '../lightbox/LightboxModal';
 import { AddToAlbumModal } from '../albums/AddToAlbumModal';
+import { HairlineLensFigure } from '../../components/HairlineLensFigure';
 import { Icon } from '../../icons';
 
 interface TimelineViewProps {
   filter?: TimelineFilter;
   onGoToDrives?: () => void;
+  onOpenSetup?: (step?: 1 | 2 | 3) => void;
   /** Header DOM slots the floating glass chrome portals into (owned by App). */
   metaSlot?: HTMLElement | null;
   toolsSlot?: HTMLElement | null;
@@ -73,6 +75,7 @@ function formatDuration(ms: number | null): string {
 export function TimelineView({
   filter = 'library',
   onGoToDrives,
+  onOpenSetup,
   metaSlot = null,
   toolsSlot = null,
   onChromeReady,
@@ -878,17 +881,38 @@ export function TimelineView({
             </button>
           </div>
         ) : (
-          <div className="empty-state">
-            <div className="es-title">No photos in this view yet</div>
-            <div style={{ marginBottom: 14 }}>
-              Add a photo folder or external drive in the Drives tab to index your collection in-place.
+          <div className="empty-state welcome-empty-state" data-testid="timeline-empty">
+            <HairlineLensFigure />
+            <div className="es-title" style={{ marginTop: 6 }}>
+              {filter === 'library' ? 'Welcome to FOTOSK' : 'No photos in this view yet'}
             </div>
-            {onGoToDrives && (
-              <button type="button" className="btn btn-accent-ghost" onClick={onGoToDrives}>
-                <Icon name="usb" size={15} />
-                Go to Drives
-              </button>
-            )}
+            <div style={{ marginBottom: 16, maxWidth: 480, marginLeft: 'auto', marginRight: 'auto' }}>
+              No photos in this view yet. Add a Mac photo folder, external hard drive, or iPhone import in Drives — your originals stay untouched on disk.
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'center', gap: 10, flexWrap: 'wrap' }}>
+              {onGoToDrives && (
+                <button
+                  type="button"
+                  data-testid="timeline-empty-drives-btn"
+                  className="btn btn-primary"
+                  onClick={onGoToDrives}
+                >
+                  <Icon name="usb" size={15} />
+                  Open Drives
+                </button>
+              )}
+              {onOpenSetup && filter === 'library' && (
+                <button
+                  type="button"
+                  data-testid="timeline-empty-setup-btn"
+                  className="btn btn-accent-ghost"
+                  onClick={() => onOpenSetup(2)}
+                >
+                  <Icon name="sparkles" size={15} />
+                  Set Up Offline AI
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>

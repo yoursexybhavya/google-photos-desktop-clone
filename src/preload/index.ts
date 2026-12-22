@@ -8,6 +8,7 @@ import type {
   ExploreCategoryKey,
   FaceScanStatus,
   MapBounds,
+  OfflineAiInstallProgress,
   OfflineCacheStats,
   OrganizeJobProgress,
   OrganizeMode,
@@ -150,6 +151,17 @@ const api: DesktopApi = {
     ipcRenderer.invoke('ai:get-category-items', categoryKey, limit, offset),
   askPhotos: (question: string, preferredProvider: AskPhotosProviderChoice = 'auto') =>
     ipcRenderer.invoke('ai:ask-photos', question, preferredProvider),
+  getOfflineAiStatus: () => ipcRenderer.invoke('ai:offline-status'),
+  installOfflineAiModel: (modelId?: string) => ipcRenderer.invoke('ai:install-offline-model', modelId),
+  onOfflineAiInstallProgress: (cb: (progress: OfflineAiInstallProgress) => void) => {
+    const listener = (_ev: Electron.IpcRendererEvent, progress: OfflineAiInstallProgress) => cb(progress);
+    ipcRenderer.on('ai:offline-install-progress', listener);
+    return () => {
+      ipcRenderer.removeListener('ai:offline-install-progress', listener);
+    };
+  },
+  getOnboardingCompleted: () => ipcRenderer.invoke('app:get-onboarding'),
+  setOnboardingCompleted: (completed: boolean) => ipcRenderer.invoke('app:set-onboarding', completed),
   runDedupeScan: () => ipcRenderer.invoke('dupes:run-scan'),
   listDuplicateGroups: () => ipcRenderer.invoke('dupes:list-groups'),
   keepDuplicatePick: (stackId: string, keeperId: string) => ipcRenderer.invoke('dupes:keep-pick', stackId, keeperId),

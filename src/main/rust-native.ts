@@ -62,6 +62,8 @@ export interface RustFaceClusterGroup {
 }
 
 export interface FotoskNativeAddon {
+  scanCachedThumbIdsFast?(rootDir: string): string[];
+  filterExistingFilesFast?(paths: string[]): boolean[];
   xxh3TextHex(text: string): string;
   walkWatchRootFast(rootPath: string, volumeMountPath: string): RustWalkedEntry[];
   hashFilesPartialFast(paths: string[]): RustPartialHashEntry[];

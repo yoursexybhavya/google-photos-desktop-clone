@@ -2,7 +2,13 @@ import React, { useEffect, useState } from 'react';
 import type { AppStatusSnapshot, UpdateStatus } from '../../shared/platform-bridge';
 import { Icon } from '../icons';
 
-export function DiagnosticsModal({ onClose }: { onClose: () => void }): React.ReactElement {
+export function DiagnosticsModal({
+  onClose,
+  onOpenSetup,
+}: {
+  onClose: () => void;
+  onOpenSetup?: () => void;
+}): React.ReactElement {
   const [status, setStatus] = useState<AppStatusSnapshot | null>(null);
   const [update, setUpdate] = useState<UpdateStatus | null>(null);
 
@@ -60,7 +66,7 @@ export function DiagnosticsModal({ onClose }: { onClose: () => void }): React.Re
                 <span className="k">Rust Native Engine</span>
                 <span className="v">
                   {status.rustCoreReady ? (
-                    <span className="dx-ok">Active (fotosk-core v0.2.0 · Multi-Core Rayon)</span>
+                    <span className="dx-ok">Active (fotosk-core v0.3.0 · Multi-Core Rayon)</span>
                   ) : (
                     <span>Fallback (JS)</span>
                   )}
@@ -95,6 +101,17 @@ export function DiagnosticsModal({ onClose }: { onClose: () => void }): React.Re
             >
               Check for Updates
             </button>
+            {onOpenSetup && (
+              <button
+                type="button"
+                data-testid="open-setup-guide-btn"
+                className="btn btn-sm"
+                onClick={onOpenSetup}
+              >
+                <Icon name="sparkles" size={14} />
+                Setup Guide &amp; Offline AI
+              </button>
+            )}
             {update?.state === 'ready_to_install' && (
               <button
                 type="button"

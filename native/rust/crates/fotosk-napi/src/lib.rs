@@ -45,6 +45,16 @@ pub struct JsCopyVerifyResult {
 }
 
 #[napi]
+pub fn scan_cached_thumb_ids_fast(root_dir: String) -> Vec<String> {
+    fotosk_core::scan_cached_thumb_ids(&root_dir)
+}
+
+#[napi]
+pub fn filter_existing_files_fast(paths: Vec<String>) -> Vec<bool> {
+    fotosk_core::filter_existing_files_batch(&paths)
+}
+
+#[napi]
 pub fn xxh3_text_hex(text: String) -> String {
     fotosk_core::xxh3_128_hex_str(text.as_bytes())
 }

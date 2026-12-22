@@ -1,3 +1,4 @@
+pub mod cache_scan;
 pub mod cluster;
 pub mod copy;
 pub mod dedupe;
@@ -5,6 +6,7 @@ pub mod hash;
 pub mod vectors;
 pub mod walk;
 
+pub use cache_scan::{filter_existing_files_batch, scan_cached_thumb_ids};
 pub use cluster::{cluster_large_faces_centroid, FaceClusterGroup, FaceInput};
 pub use copy::{copy_and_verify_sha256, CopyVerifyResult};
 pub use dedupe::{find_phash_pairs, PhashItem, PhashPair};

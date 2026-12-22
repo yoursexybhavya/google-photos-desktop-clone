@@ -256,26 +256,44 @@ export function getTimelineLevelSummaries(
                 ) AS rn
          FROM dated
        )
-       SELECT ym, cnt, media_id AS cover_media_id
+       SELECT ym, cnt, media_id AS cover_media_id, rn
        FROM ranked
-       WHERE rn = 1
-       ORDER BY ym DESC`
+       WHERE rn <= 8
+       ORDER BY ym DESC, rn ASC`
     )
     .all(...datedParams) as Array<{
     ym: string | null;
     cnt: number;
     cover_media_id: string | null;
+    rn: number;
   }>;
 
+  const picker = mediaServer as Pick<LocalMediaServer, 'getMediaUrl'> & {
+    pickCachedCoverId?: (ids: string[]) => string | null;
+  };
+  const groupedYm = new Map<string, { cnt: number; candidates: string[] }>();
   for (const r of datedRows) {
+    const k = r.ym ?? 'unknown-date';
+    let entry = groupedYm.get(k);
+    if (!entry) {
+      entry = { cnt: r.cnt, candidates: [] };
+      groupedYm.set(k, entry);
+    }
+    if (r.cover_media_id) entry.candidates.push(r.cover_media_id);
+  }
+
+  for (const [key, entry] of groupedYm) {
+    const chosenCover = picker.pickCachedCoverId
+      ? picker.pickCachedCoverId(entry.candidates)
+      : entry.candidates[0] ?? null;
     monthEntries.push({
-      key: r.ym ?? 'unknown-date',
-      label: formatMonthLabel(r.ym),
-      count: r.cnt,
+      key,
+      label: formatMonthLabel(key === 'unknown-date' ? null : key),
+      count: entry.cnt,
       startOffset: offset,
-      coverMediaId: r.cover_media_id,
+      coverMediaId: chosenCover,
     });
-    offset += r.cnt;
+    offset += entry.cnt;
   }
 
   const outOfRangeRow = db
@@ -703,6 +721,9 @@ export function saveMediaEdit(
     'UPDATE media_items SET edit_adjustments_json = ?, edited_preview_path = ?, last_edited_at = ? WHERE media_id = ?'
   ).run(editStateJson, outPath, now, mediaId);
 
+  const serverExt = mediaServer as { markEditedMedia?: (id: string, edited: boolean) => void };
+  serverExt.markEditedMedia?.(mediaId, true);
+
   notifyLocationMutated();
   return getMediaDetail(db, mediaServer, mediaId);
 }
@@ -725,6 +746,9 @@ export function revertMediaEdit(
   db.prepare(
     'UPDATE media_items SET edit_adjustments_json = NULL, edited_preview_path = NULL, last_edited_at = NULL WHERE media_id = ?'
   ).run(mediaId);
+
+  const serverExt = mediaServer as { markEditedMedia?: (id: string, edited: boolean) => void };
+  serverExt.markEditedMedia?.(mediaId, false);
 
   notifyLocationMutated();
   return getMediaDetail(db, mediaServer, mediaId);

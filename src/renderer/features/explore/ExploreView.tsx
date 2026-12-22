@@ -11,8 +11,8 @@ interface ExploreViewProps {
 
 const TABS: Array<{ id: 'categories' | 'ask' | 'settings'; label: string; icon: 'grid' | 'sparkles' | 'sliders' }> = [
   { id: 'categories', label: 'Categories & Tags', icon: 'grid' },
-  { id: 'ask', label: 'Ask Photos (RAG)', icon: 'sparkles' },
-  { id: 'settings', label: 'AI Tiers & Keys', icon: 'sliders' },
+  { id: 'ask', label: 'Ask Photos', icon: 'sparkles' },
+  { id: 'settings', label: 'AI & Offline Models', icon: 'sliders' },
 ];
 
 export function ExploreView({ onSearchQuery }: ExploreViewProps): React.ReactElement {
@@ -126,7 +126,7 @@ export function ExploreView({ onSearchQuery }: ExploreViewProps): React.ReactEle
             style={{ marginLeft: 'auto' }}
           >
             <Icon name="sparkles" size={15} />
-            Index Offline OCR &amp; CLIP
+            Index Scenes &amp; Text
           </button>
         )}
       </div>

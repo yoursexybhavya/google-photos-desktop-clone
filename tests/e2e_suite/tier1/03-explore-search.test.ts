@@ -880,15 +880,15 @@ export const suite: TestSuite = {
           await app.cdp.click('[data-testid="explore-tab-settings"]');
 
           await app.cdp.waitForCondition(
-            `document.body.textContent?.includes('Tier A — On-Device Neural Engine Models')`,
+            `document.body.textContent?.includes('Built-in On-Device Intelligence')`,
             8_000,
-            'Tier A section rendered'
+            'On-device intelligence section rendered'
           );
           const bodyText = await app.cdp.getText('.app-main');
-          assertIncludes(bodyText, 'Tier A — On-Device Neural Engine Models', 'Tier A heading must render');
-          assertIncludes(bodyText, 'Indexed: 2', 'Tier A annotated count should match seeded 2');
-          assertIncludes(bodyText, 'Tier B — Local AI Subscriptions', 'Tier B section must render');
-          assertIncludes(bodyText, 'Tier C — Optional API Key', 'Tier C Keychain section must render');
+          assertIncludes(bodyText, 'Built-in On-Device Intelligence', 'Built-in intelligence heading must render');
+          assertIncludes(bodyText, '2 indexed photos', 'On-device annotated count should match seeded 2');
+          assertIncludes(bodyText, 'Connected Local AI Runtimes', 'Local AI runtimes section must render');
+          assertIncludes(bodyText, 'Optional Cloud API Keys', 'Cloud API Keychain section must render');
 
           app.assertNoUncaughtErrors();
         } finally {

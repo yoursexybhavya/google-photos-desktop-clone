@@ -9,6 +9,7 @@ import type {
   TierCProviderId,
   TierEnrichmentResult,
 } from '../../../shared/platform-bridge';
+import { OfflineAiInstallerCard } from '../../components/OfflineAiInstallerCard';
 import { Icon } from '../../icons';
 
 export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React.ReactElement {
@@ -46,7 +47,7 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
     try {
       const res = await window.gphotos.reclusterFaces();
       setRunStatus(
-        `Re-clustered ${res.facesAssigned.toLocaleString()} faces into ${res.clustersCount.toLocaleString()} people groups using "${settings?.faceSensitivity ?? 'balanced'}" sensitivity.`
+        `Regrouped ${res.facesAssigned.toLocaleString()} faces into ${res.clustersCount.toLocaleString()} people groups using "${settings?.faceSensitivity ?? 'balanced'}" sensitivity.`
       );
       onChanged?.();
     } finally {
@@ -63,8 +64,8 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
       const res: TierEnrichmentResult = await window.gphotos.runTierBEnrichment(selectedTierB, 30, chosenModel);
       setRunStatus(
         res.ok
-          ? `Tier B (${res.provider}): enriched ${res.updated}/${res.processed} photos${res.suggestedAlbums.length ? ` · Suggested albums: ${res.suggestedAlbums.join(', ')}` : ''}`
-          : res.error ?? 'Tier B run did not complete'
+          ? `${res.provider}: tagged ${res.updated}/${res.processed} photos${res.suggestedAlbums.length ? ` · Suggested albums: ${res.suggestedAlbums.join(', ')}` : ''}`
+          : res.error ?? 'Local AI batch did not complete'
       );
       await refresh();
       onChanged?.();
@@ -77,7 +78,7 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
     if (!window.gphotos || !apiKeyInput.trim()) return;
     await window.gphotos.setPaidApiKey(selectedTierC, apiKeyInput.trim());
     setApiKeyInput('');
-    setRunStatus(`Saved ${selectedTierC} key securely in macOS Keychain`);
+    setRunStatus(`Saved ${selectedTierC} key securely in macOS Keychain.`);
     await refresh();
   };
 
@@ -102,8 +103,8 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
       setEstimate(null);
       setRunStatus(
         res.ok
-          ? `Tier C (${res.provider}): enriched ${res.updated}/${res.processed} photos`
-          : res.error ?? 'Tier C API call failed'
+          ? `${res.provider}: tagged ${res.updated}/${res.processed} photos`
+          : res.error ?? 'Cloud API call failed'
       );
       await refresh();
       onChanged?.();
@@ -117,35 +118,34 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
   const tierCOptions = snap?.modelOptions?.[selectedTierC] ?? [activeTierCModel];
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 800 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 820 }}>
+      <OfflineAiInstallerCard onReady={() => void refresh()} />
+
       {snap && (
         <>
           <section className="ai-section" data-testid="ai-tier-a-card">
-            <div className="sec-h">Tier A — On-Device Neural Engine Models (Zero Cloud / Zero Key)</div>
+            <div className="sec-h">Built-in On-Device Intelligence (Always Free · Zero Internet)</div>
             <div style={{ display: 'grid', gap: 6, fontSize: 12.8, color: 'var(--ink-2)', lineHeight: 1.55 }}>
               <div>
-                • <b>Faces &amp; People:</b> Apple Vision (Rev 3 + 5-Point Landmarks) + InsightFace{' '}
-                <span className="code">ArcFace ResNet-50 (w600k_r50 CoreML, 512-d)</span>
+                • <b>People &amp; Faces:</b> Apple Neural Engine face recognition &amp; 5-point landmark matching
               </div>
               <div>
-                • <b>Pet Grouping:</b> Apple <span className="code">VNRecognizeAnimalsRequest</span> +{' '}
-                <span className="code">MobileCLIP-S2</span> visual similarity
+                • <b>Pets &amp; Animals:</b> On-device pet detection &amp; visual similarity grouping
               </div>
               <div>
-                • <b>Explore OCR &amp; Scene Tags:</b> Apple Vision <span className="code">VNRecognizeTextRequest</span> ({snap.tierA.visionAvailable ? 'Ready' : 'Unavailable'}) &amp; <span className="code">VNClassifyImageRequest</span>
+                • <b>Text Inside Photos (Documents &amp; Receipts):</b>{' '}
+                {snap.tierA.visionAvailable ? 'Ready on this Mac' : 'Unavailable'}
               </div>
               <div>
-                • <b>Semantic Search &amp; Ask Photos:</b> Apple{' '}
-                <span className="code">MobileCLIP-S2 CoreML</span> (Vision:{' '}
-                <b>{snap.tierA.mobileClipVisionReady ? 'CoreML Ready' : 'Missing'}</b> · Text:{' '}
-                <b>{snap.tierA.mobileClipTextReady ? 'CoreML Ready' : 'Missing'}</b> · Indexed:{' '}
-                <b className="tnum">{snap.tierA.annotatedCount.toLocaleString()}</b>)
+                • <b>Smart Photo Search:</b>{' '}
+                {snap.tierA.mobileClipVisionReady && snap.tierA.mobileClipTextReady ? 'On-Device Models Ready' : 'Not loaded'} ·{' '}
+                <b className="tnum">{snap.tierA.annotatedCount.toLocaleString()}</b> indexed photos
               </div>
             </div>
 
             {settings && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
-                <span className="muted" style={{ fontSize: 12.5 }}>Face Grouping Sensitivity:</span>
+                <span className="muted" style={{ fontSize: 12.5 }}>Face Grouping Strictness:</span>
                 <select
                   data-testid="face-sensitivity-select"
                   className="input"
@@ -154,13 +154,13 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
                   onChange={(e) =>
                     void handleUpdateSettings(
                       { faceSensitivity: e.target.value as FaceSensitivityMode },
-                      `Saved face clustering sensitivity (${e.target.value}). Click Re-cluster Faces to regroup existing faces.`
+                      `Saved face grouping strictness (${e.target.value}). Click Regroup Faces to apply.`
                     )
                   }
                 >
-                  <option value="strict">Strict (fewer false merges, 0.64)</option>
-                  <option value="balanced">Balanced (recommended, 0.58)</option>
-                  <option value="inclusive">Inclusive (age &amp; side-angle tolerance, 0.50)</option>
+                  <option value="strict">Strict (fewer false merges)</option>
+                  <option value="balanced">Balanced (recommended)</option>
+                  <option value="inclusive">Inclusive (age &amp; side angles)</option>
                 </select>
                 <button
                   type="button"
@@ -169,7 +169,7 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
                   className="btn btn-sm"
                 >
                   <Icon name="people" size={14} />
-                  Re-cluster Faces Now
+                  Regroup Faces Now
                 </button>
               </div>
             )}
@@ -177,10 +177,10 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
 
           <section className="ai-section">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div className="sec-h">Tier B — Local AI Subscriptions &amp; Ollama ($0 API Cost)</div>
+              <div className="sec-h">Connected Local AI Runtimes ($0 API Cost)</div>
               <button type="button" onClick={() => void refresh()} className="btn btn-sm btn-ghost">
                 <Icon name="refresh" size={14} />
-                Re-check Auth
+                Refresh Status
               </button>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -196,7 +196,7 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
                     <strong>{p.label}</strong>
                   </span>
                   <span className={`pr-auth ${p.authenticated ? '' : 'no'}`}>
-                    {p.authenticated ? 'Authenticated' : 'Not logged in'} ({p.detail}, {p.latencyMs}ms)
+                    {p.authenticated ? 'Ready' : 'Not connected'} ({p.detail}, {p.latencyMs}ms)
                   </span>
                 </label>
               ))}
@@ -206,7 +206,7 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
               <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
                 {ollamaModels.length > 0 && (
                   <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
-                    <span className="muted">Ollama Model:</span>
+                    <span className="muted">Offline Model:</span>
                     <select
                       data-testid="ollama-model-select"
                       className="input"
@@ -215,7 +215,7 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
                       onChange={(e) =>
                         void handleUpdateSettings(
                           { selectedOllamaModel: e.target.value },
-                          `Default Ollama model set to ${e.target.value}.`
+                          `Default offline AI model set to ${e.target.value}.`
                         )
                       }
                     >
@@ -227,7 +227,7 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
                 )}
 
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
-                  <span className="muted">Ask Photos Default Engine:</span>
+                  <span className="muted">Ask Photos Default:</span>
                   <select
                     data-testid="default-ask-provider-select"
                     className="input"
@@ -240,9 +240,9 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
                       )
                     }
                   >
-                    <option value="auto">Auto (Ollama → Offline RAG)</option>
-                    <option value="offline">100% Offline RAG</option>
-                    <option value="ollama">Ollama Local LLM</option>
+                    <option value="auto">Auto (Local AI → Smart Match)</option>
+                    <option value="offline">On-Device Smart Match (100% Offline)</option>
+                    <option value="ollama">Local Private AI (Ollama)</option>
                     <option value="codex">Codex CLI</option>
                     <option value="claude">Claude Code CLI</option>
                     <option value="gemini">Gemini API</option>
@@ -260,12 +260,12 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
               className="btn btn-primary"
               style={{ alignSelf: 'flex-start' }}
             >
-              {busy ? 'Running Batch…' : 'Enrich 30 Photos via 6×5 Contact Sheet'}
+              {busy ? 'Running Batch…' : 'Tag 30 Photos with Selected Local AI'}
             </button>
           </section>
 
           <section className="ai-section">
-            <div className="sec-h">Tier C — Optional API Key (macOS Keychain + Cost Gate)</div>
+            <div className="sec-h">Optional Cloud API Keys (Stored Safely in macOS Keychain)</div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <select
                 value={selectedTierC}
@@ -278,7 +278,7 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
               >
                 {snap.tierC.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.label} ({p.hasKey ? 'Key in Keychain' : 'No key'})
+                    {p.label} ({p.hasKey ? 'Key Saved' : 'No Key'})
                   </option>
                 ))}
               </select>
@@ -309,12 +309,12 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
                 type="password"
                 value={apiKeyInput}
                 onChange={(e) => setApiKeyInput(e.target.value)}
-                placeholder="Paste API key (stored in Keychain, never SQLite)"
+                placeholder="Paste API key (saved in macOS Keychain)"
                 className="input"
                 style={{ flex: 1, minWidth: 220 }}
               />
               <button type="button" onClick={() => void handleSaveKey()} className="btn btn-sm">
-                Save to Keychain
+                Save Key
               </button>
               <button type="button" onClick={() => void window.gphotos?.deletePaidApiKey(selectedTierC).then(refresh)} className="btn btn-sm btn-ghost">
                 Remove Key
@@ -327,7 +327,7 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
               className="btn btn-sm"
               style={{ alignSelf: 'flex-start' }}
             >
-              Estimate Cost for Next 30 Photos ({activeTierCModel})
+              Preview Cost for 30 Photos ({activeTierCModel})
             </button>
 
             {estimate && (
@@ -337,7 +337,7 @@ export function AiSettingsView({ onChanged }: { onChanged?: () => void }): React
                 </div>
                 <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
                   <button type="button" disabled={busy} onClick={() => void handleConfirmTierC()} className="btn btn-primary btn-sm">
-                    Confirm &amp; Run Tier C
+                    Confirm &amp; Run
                   </button>
                   <button type="button" onClick={() => setEstimate(null)} className="btn btn-sm btn-ghost">
                     Cancel

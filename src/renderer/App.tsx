@@ -19,6 +19,7 @@ import { SupportView } from './features/support/SupportView';
 import { TimelineView } from './features/timeline/TimelineView';
 import { AppleSidebar } from './features/shell/AppleSidebar';
 import { DiagnosticsModal } from './components/DiagnosticsModal';
+import { SetupGuideModal } from './components/SetupGuideModal';
 import type { MapJumpTarget } from './features/places/PlacesMapView';
 import { Icon, type IconName } from './icons';
 import { WindowTrafficLights } from './components/WindowTrafficLights';
@@ -102,13 +103,13 @@ if (typeof document !== 'undefined') {
 }
 
 const NAV_ITEMS: Array<{ id: NavSection; label: string; hint: string; icon: IconName }> = [
-  { id: 'photos', label: 'Photos', hint: 'Date-wise timeline grid & stacks', icon: 'photos' },
-  { id: 'explore', label: 'Explore', hint: 'Categories, documents & semantic discoveries', icon: 'explore' },
-  { id: 'places', label: 'Places', hint: 'Offline world map, heatmap & cities', icon: 'places' },
-  { id: 'people', label: 'People', hint: 'On-device face & pet clustering', icon: 'people' },
-  { id: 'albums', label: 'Albums', hint: 'Zero-copy virtual collections', icon: 'albums' },
-  { id: 'utilities', label: 'Utilities', hint: 'Duplicates, Screenshots, Archive & Trash', icon: 'utilities' },
-  { id: 'drives', label: 'Drives', hint: 'External volumes & fast-reconnect status', icon: 'drives' },
+  { id: 'photos', label: 'Photos', hint: 'Date-wise photo & video timeline', icon: 'photos' },
+  { id: 'explore', label: 'Explore', hint: 'Categories, documents & private AI answers', icon: 'explore' },
+  { id: 'places', label: 'Places', hint: 'Interactive satellite globe & city directory', icon: 'places' },
+  { id: 'people', label: 'People', hint: 'Automatic on-device face & pet groups', icon: 'people' },
+  { id: 'albums', label: 'Albums', hint: 'Virtual collections without duplicating files', icon: 'albums' },
+  { id: 'utilities', label: 'Utilities', hint: 'Duplicates, screenshots, archive & trash', icon: 'utilities' },
+  { id: 'drives', label: 'Drives', hint: 'External drives, phone import & folders', icon: 'drives' },
   { id: 'bugs', label: 'Bug Reports', hint: 'Browse known bugs & upload screenshots or videos', icon: 'bug' },
   { id: 'support', label: 'Buy Me a Coffee', hint: 'Support FOTOSK development & upcoming releases', icon: 'coffee' },
 ];
@@ -128,6 +129,7 @@ export function App(): React.ReactElement {
   const [status, setStatus] = useState<AppStatusSnapshot | null>(null);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [setupGuideStep, setSetupGuideStep] = useState<1 | 2 | 3 | null>(null);
   const [searchFocused, setSearchFocused] = useState(false);
   const [mapJumpTarget, setMapJumpTarget] = useState<MapJumpTarget | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -284,7 +286,7 @@ export function App(): React.ReactElement {
       : current?.label ?? (section === 'search' ? 'Search' : 'FOTOSK');
   const pageHint =
     current?.hint ??
-    (section === 'search' ? 'Hybrid OCR + Places + People + MobileCLIP-S2 semantic search' : '');
+    (section === 'search' ? 'Instant offline search across photos, people, places & text' : '');
   /** Apple Photos shows the big "Library" title + date range over Library, and the active collection title when filtered. */
   const headerTitle = section === 'photos' ? (FILTER_LABELS[photosFilter] ?? 'Library') : pageTitle;
 
@@ -395,6 +397,7 @@ export function App(): React.ReactElement {
               <TimelineView
                 filter={photosFilter}
                 onGoToDrives={() => setSection('drives')}
+                onOpenSetup={(step = 1) => setSetupGuideStep(step)}
                 metaSlot={headerSlots.meta}
                 toolsSlot={headerSlots.tools}
               />
@@ -475,7 +478,22 @@ export function App(): React.ReactElement {
         </main>
       </div>
 
-      {showDiagnostics && <DiagnosticsModal onClose={() => setShowDiagnostics(false)} />}
+      {showDiagnostics && (
+        <DiagnosticsModal
+          onClose={() => setShowDiagnostics(false)}
+          onOpenSetup={() => {
+            setShowDiagnostics(false);
+            setSetupGuideStep(1);
+          }}
+        />
+      )}
+      {setupGuideStep !== null && (
+        <SetupGuideModal
+          initialStep={setupGuideStep}
+          onClose={() => setSetupGuideStep(null)}
+          onGoToDrives={() => setSection('drives')}
+        />
+      )}
     </div>
   );
 }

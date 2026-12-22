@@ -11,6 +11,7 @@ import type {
 } from '../../shared/platform-bridge';
 import { rebuildFtsRow } from '../db/fts-sync';
 import type { BuiltContactSheet } from './contact-sheets';
+import { resolveOllamaBinary } from './local-ai-installer';
 
 const execFileAsync = promisify(execFile);
 
@@ -57,7 +58,7 @@ async function execQuiet(cmd: string, args: string[], timeoutMs = 1500): Promise
 }
 
 /** Runs parallel auth health probes (<200ms hot, capped <=1.5s cold) across Codex, Claude, and Ollama. */
-export async function probeCliProviders(): Promise<CliProviderStatus[]> {
+export async function probeCliProviders(appSupportDir?: string): Promise<CliProviderStatus[]> {
   const probeCodex = async (): Promise<CliProviderStatus> => {
     const t0 = performance.now();
     const res = await execQuiet('codex', ['login', 'status'], 1200);
@@ -116,7 +117,8 @@ export async function probeCliProviders(): Promise<CliProviderStatus[]> {
     } catch {
       // Fallback to CLI list only when daemon isn't listening
     }
-    const cli = await execQuiet('ollama', ['list'], 600);
+    const appBinary = resolveOllamaBinary(appSupportDir);
+    const cli = await execQuiet(appBinary ?? 'ollama', ['list'], 600);
     const models = cli.ok
       ? cli.stdout
           .split('\n')
@@ -126,10 +128,10 @@ export async function probeCliProviders(): Promise<CliProviderStatus[]> {
       : [];
     return {
       id: 'ollama',
-      label: 'Ollama Local Server',
-      available: cli.ok,
+      label: 'Private Offline AI (Ollama)',
+      available: cli.ok || Boolean(appBinary),
       authenticated: models.length > 0,
-      detail: models.length > 0 ? `${models.length} model(s) installed (start daemon to run)` : 'Ollama not running or empty',
+      detail: models.length > 0 ? `${models.length} model(s) installed (ready to start)` : 'Not installed yet — click Install Offline AI below',
       models,
       latencyMs: Math.round(performance.now() - t0),
     };

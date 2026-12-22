@@ -6,6 +6,7 @@ import type Database from 'better-sqlite3';
 import { MediaType, PlatformBridge } from '../shared/platform-bridge';
 import { ThumbCacheManager } from './cache/thumb-cache';
 import { resolvePlayableVideo } from './cache/video-transcoder';
+import { getRustNative } from './rust-native';
 
 interface MediaServeRow {
   media_id: string;
@@ -150,6 +151,9 @@ export class LocalMediaServer {
   private readonly token: string;
   private readonly tileInFlight = new Map<string, Promise<Buffer | null>>();
   private readonly appleMapKit = new AppleMapKitTileClient();
+  private readonly cachedGridIds = new Set<string>();
+  private readonly editedMediaIds = new Set<string>();
+  private editedIndexLoaded = false;
   private port = 0;
 
   constructor(
@@ -162,6 +166,50 @@ export class LocalMediaServer {
     this.server = http.createServer((req, res) => {
       void this.handleRequest(req, res);
     });
+  }
+
+  private ensureEditedIndexLoaded(): void {
+    if (this.editedIndexLoaded) return;
+    this.editedIndexLoaded = true;
+    try {
+      const editedRows = this.db
+        .prepare('SELECT media_id FROM media_items WHERE edited_preview_path IS NOT NULL')
+        .all() as Array<{ media_id: string }>;
+      for (const r of editedRows) this.editedMediaIds.add(r.media_id);
+    } catch {
+      this.editedIndexLoaded = false;
+    }
+  }
+
+  markEditedMedia(mediaId: string, edited: boolean): void {
+    this.ensureEditedIndexLoaded();
+    if (edited) this.editedMediaIds.add(mediaId);
+    else this.editedMediaIds.delete(mediaId);
+  }
+
+  pickCachedCoverId(candidateIds: string[]): string | null {
+    if (candidateIds.length === 0) return null;
+    for (const id of candidateIds) {
+      if (this.cachedGridIds.has(id) || this.editedMediaIds.has(id)) return id;
+    }
+    const paths = candidateIds.map((id) => this.thumbCache.getCachedPath(id, 'grid'));
+    const rust = getRustNative();
+    if (rust?.filterExistingFilesFast) {
+      const exists = rust.filterExistingFilesFast(paths);
+      const idx = exists.findIndex(Boolean);
+      if (idx >= 0) {
+        this.cachedGridIds.add(candidateIds[idx]);
+        return candidateIds[idx];
+      }
+    } else {
+      for (let i = 0; i < paths.length; i++) {
+        if (fs.existsSync(paths[i])) {
+          this.cachedGridIds.add(candidateIds[i]);
+          return candidateIds[i];
+        }
+      }
+    }
+    return candidateIds[0] ?? null;
   }
 
   async start(): Promise<{ port: number; token: string }> {
@@ -297,16 +345,32 @@ export class LocalMediaServer {
 
       if (tierParam === 'grid' || tierParam === 'preview') {
         try {
+          this.ensureEditedIndexLoaded();
+          if (
+            tierParam === 'grid' &&
+            !uneditedParam &&
+            !this.editedMediaIds.has(mediaId) &&
+            this.cachedGridIds.has(mediaId)
+          ) {
+            const fastPath = this.thumbCache.getCachedPath(mediaId, 'grid');
+            if (fs.existsSync(fastPath)) {
+              this.streamFile(req, res, fastPath, 'image/jpeg', 'private, max-age=86400');
+              return;
+            }
+            this.cachedGridIds.delete(mediaId);
+          }
           if (!uneditedParam) {
             const editRow = this.db
               .prepare('SELECT edited_preview_path FROM media_items WHERE media_id = ?')
               .get(mediaId) as { edited_preview_path: string | null } | undefined;
             if (editRow?.edited_preview_path && fs.existsSync(editRow.edited_preview_path)) {
+              this.editedMediaIds.add(mediaId);
               this.streamFile(req, res, editRow.edited_preview_path, 'image/jpeg', 'private, no-cache');
               return;
             }
           }
           const thumbPath = await this.thumbCache.ensureThumbnail(mediaId, tierParam);
+          if (tierParam === 'grid') this.cachedGridIds.add(mediaId);
           this.streamFile(req, res, thumbPath, 'image/jpeg', 'private, max-age=86400');
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);

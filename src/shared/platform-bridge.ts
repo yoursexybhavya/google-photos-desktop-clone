@@ -314,6 +314,37 @@ export interface PaidApiStatus {
   defaultModel: string;
 }
 
+export interface OfflineAiModelPreset {
+  id: string;
+  label: string;
+  summary: string;
+  downloadLabel: string;
+  minRamGb: number;
+  recommended: boolean;
+  installed: boolean;
+}
+
+export interface OfflineAiStatus {
+  platform: string;
+  totalRamGb: number;
+  isAppleSilicon: boolean;
+  freeDiskGb: number;
+  cpuLabel: string;
+  engineInstalled: boolean;
+  daemonRunning: boolean;
+  binaryPath: string | null;
+  recommendedModelId: string;
+  installedModels: string[];
+  models: OfflineAiModelPreset[];
+}
+
+export interface OfflineAiInstallProgress {
+  stage: 'checking' | 'downloading-engine' | 'starting-engine' | 'pulling-model' | 'ready' | 'error';
+  percent: number;
+  model: string;
+  message: string;
+}
+
 export interface AiProvidersSnapshot {
   tierA: {
     visionAvailable: boolean;
@@ -943,6 +974,11 @@ export interface DesktopApi {
     offset?: number
   ): Promise<ExploreCategoryItemsResult>;
   askPhotos(question: string, preferredProvider?: AskPhotosProviderChoice): Promise<AskPhotosResult>;
+  getOfflineAiStatus(): Promise<OfflineAiStatus>;
+  installOfflineAiModel(modelId?: string): Promise<{ ok: boolean; model: string; error?: string }>;
+  onOfflineAiInstallProgress(cb: (progress: OfflineAiInstallProgress) => void): () => void;
+  getOnboardingCompleted(): Promise<boolean>;
+  setOnboardingCompleted(completed: boolean): Promise<boolean>;
   runDedupeScan(): Promise<{ exactGroups: number; nearGroups: number; pngRejectedPairs: number }>;
   listDuplicateGroups(): Promise<DuplicateGroupRecord[]>;
   keepDuplicatePick(stackId: string, keeperId: string): Promise<void>;
