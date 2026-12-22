@@ -40,13 +40,16 @@ pub use phash::{
     compute_dct_phash64_gray32, compute_dct_phash64_rgba, compute_image_phash64, pixels_differ_files,
 };
 pub use query::{
-    is_point_visible_on_globe, normalize_email, parse_structured_search_query,
-    spherical_center_dot, validate_email_precheck, EmailCheckResult, ParsedSearchQuery,
+    build_fts_match_queries, is_point_visible_on_globe, normalize_email,
+    parse_structured_search_query, spherical_center_dot, validate_email_precheck, EmailCheckResult,
+    ParsedSearchQuery,
 };
 pub use rank::{fuse_hybrid_ranks, FusedRankEntry};
 pub use thumb::{
     apply_exif_orientation, generate_fast_thumbnail, generate_fast_thumbnails_batch,
     supports_fast_rust_thumb, FastThumbResult,
 };
-pub use vectors::{cosine_sim_slice, search_top_k_f32_bytes, VectorScore};
+pub use vectors::{
+    cosine_sim_slice, search_top_k_f32_bytes, search_top_k_filtered_f32_bytes, VectorScore,
+};
 pub use walk::{classify_media_type, sniff_mime, walk_watch_root, WalkedMediaEntry};

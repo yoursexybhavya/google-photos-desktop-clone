@@ -1,7 +1,7 @@
 use crate::commands_timeline::rebuild_fts_row;
 use crate::db::{
-    load_ai_settings, open_library_db, resolve_model_path, resolve_resource, save_ai_settings,
-    AppState,
+    load_ai_settings, open_library_db, open_readonly_library_db, open_vectors_db,
+    resolve_model_path, resolve_resource, save_ai_settings, AppState,
 };
 use crate::media_server::{media_url, thumb_cache_path};
 use crate::models::{
@@ -59,36 +59,9 @@ pub async fn app_ping_helper(state: State<'_, AppState>) -> Result<Value, String
 }
 
 #[tauri::command]
-pub fn app_get_status(state: State<'_, AppState>) -> Result<AppStatusSnapshot, String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let media_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM media_items WHERE is_trashed = 0 AND is_hidden_companion = 0 AND presence_state != 'missing'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    let volumes_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM volumes WHERE is_external = 1", [], |r| r.get(0))
-        .unwrap_or(0);
-    let online_volumes_count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM volumes WHERE is_external = 1 AND is_online = 1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    let lib_mode: String = conn
-        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
-        .unwrap_or_else(|_| "wal".to_string());
-
-    let res = state.resources_dir.as_deref();
-    let app_dir = &state.app_support_dir;
-    let gazetteer_ready = resolve_resource(app_dir, res, "gazetteer.sqlite").exists();
-    let basemap_ready = resolve_resource(app_dir, res, "assets/basemap-z0-6.pmtiles").exists();
-    let arc_face_ready = resolve_model_path(app_dir, res, "w600k_r50").exists();
-    let mobile_clip_ready = resolve_model_path(app_dir, res, "mobileclip_s2_vision").exists();
-
+pub async fn app_get_status(state: State<'_, AppState>) -> Result<AppStatusSnapshot, String> {
+    let app_dir = state.app_support_dir.clone();
+    let res_dir = state.resources_dir.clone();
     let vec_mode = state
         .vectors_db
         .lock()
@@ -100,31 +73,62 @@ pub fn app_get_status(state: State<'_, AppState>) -> Result<AppStatusSnapshot, S
         })
         .unwrap_or_else(|| "wal".to_string());
 
-    let xxh3 = fotosk_core::xxh3_128_hex_str(b"hello fotosk");
+    tokio::task::spawn_blocking(move || {
+        let conn = open_readonly_library_db(&app_dir).map_err(|e| e.to_string())?;
+        let media_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM media_items WHERE is_trashed = 0 AND is_hidden_companion = 0 AND presence_state != 'missing'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let volumes_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM volumes WHERE is_external = 1", [], |r| r.get(0))
+            .unwrap_or(0);
+        let online_volumes_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM volumes WHERE is_external = 1 AND is_online = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let lib_mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap_or_else(|_| "wal".to_string());
 
-    Ok(AppStatusSnapshot {
-        platform: if cfg!(target_os = "macos") {
-            "darwin".to_string()
-        } else if cfg!(target_os = "windows") {
-            "win32".to_string()
-        } else {
-            "linux".to_string()
-        },
-        app_support_dir: app_dir.to_string_lossy().to_string(),
-        library_journal_mode: lib_mode,
-        vectors_journal_mode: vec_mode,
-        media_count,
-        volumes_count,
-        online_volumes_count,
-        resources: ResourcesStatus {
-            gazetteer_ready,
-            basemap_ready,
-            arc_face_ready,
-            mobile_clip_ready,
-        },
-        helper_status: json!({ "pong": true, "xxh3Selfcheck": xxh3 }),
-        rust_core_ready: true,
+        let res = res_dir.as_deref();
+        let gazetteer_ready = resolve_resource(&app_dir, res, "gazetteer.sqlite").exists();
+        let basemap_ready = resolve_resource(&app_dir, res, "assets/basemap-z0-6.pmtiles").exists();
+        let arc_face_ready = resolve_model_path(&app_dir, res, "w600k_r50").exists();
+        let mobile_clip_ready = resolve_model_path(&app_dir, res, "mobileclip_s2_vision").exists();
+        let xxh3 = fotosk_core::xxh3_128_hex_str(b"hello fotosk");
+
+        Ok(AppStatusSnapshot {
+            platform: if cfg!(target_os = "macos") {
+                "darwin".to_string()
+            } else if cfg!(target_os = "windows") {
+                "win32".to_string()
+            } else {
+                "linux".to_string()
+            },
+            app_support_dir: app_dir.to_string_lossy().to_string(),
+            library_journal_mode: lib_mode,
+            vectors_journal_mode: vec_mode,
+            media_count,
+            volumes_count,
+            online_volumes_count,
+            resources: ResourcesStatus {
+                gazetteer_ready,
+                basemap_ready,
+                arc_face_ready,
+                mobile_clip_ready,
+            },
+            helper_status: json!({ "pong": true, "xxh3Selfcheck": xxh3 }),
+            rust_core_ready: true,
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -170,146 +174,167 @@ pub fn app_set_onboarding(state: State<'_, AppState>, completed: bool) -> Result
     Ok(completed)
 }
 
-fn sanitize_fts_query(raw: &str) -> String {
-    let mut terms = Vec::new();
-    for tok in raw.split_whitespace() {
-        let clean: String = tok
-            .chars()
-            .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
-            .collect();
-        if !clean.is_empty() {
-            terms.push(format!("\"{clean}\"*"));
+fn run_fts_query(conn: &rusqlite::Connection, fts_q: &str) -> (Vec<i64>, HashMap<i64, Option<String>>) {
+    let mut rowids = Vec::new();
+    let mut snippets = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT m.rowid, snippet(media_fts, -1, '', '', '…', 10)
+         FROM media_fts f JOIN media_items m ON m.media_id = f.media_id
+         WHERE media_fts MATCH ?1 AND m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing'
+         ORDER BY bm25(media_fts) ASC LIMIT 120",
+    ) {
+        if let Ok(rows) = stmt.query_map([fts_q], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))) {
+            for (rid, sn) in rows.flatten() {
+                snippets.insert(rid, sn);
+                rowids.push(rid);
+            }
         }
     }
-    terms.join(" OR ")
+    (rowids, snippets)
 }
 
-fn hybrid_search_internal(state: &AppState, raw_query: &str, limit: usize) -> Result<Vec<SearchHit>, String> {
-    let q = raw_query.trim();
+async fn hybrid_search_async(state: &AppState, raw_query: &str, limit: usize) -> Result<Vec<SearchHit>, String> {
+    let q = raw_query.trim().to_string();
     if q.is_empty() {
         return Ok(Vec::new());
     }
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let app_support = state.app_support_dir.clone();
+    let res_dir = state.resources_dir.clone();
     let port = state.media_port;
-    let tok = &state.media_token;
+    let tok = state.media_token.clone();
 
-    // 1. FTS5 search
-    let fts_q = sanitize_fts_query(q);
-    let mut fts_rowids: Vec<i64> = Vec::new();
-    let mut snippets: HashMap<i64, Option<String>> = HashMap::new();
-    if !fts_q.is_empty() {
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT m.rowid, snippet(media_fts, -1, '', '', '…', 10)
-             FROM media_fts f JOIN media_items m ON m.media_id = f.media_id
-             WHERE media_fts MATCH ?1 AND m.is_trashed = 0 AND m.is_hidden_companion = 0
-             ORDER BY bm25(media_fts) ASC LIMIT 120",
-        ) {
-            if let Ok(rows) = stmt.query_map([&fts_q], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))) {
-                for (rid, sn) in rows.flatten() {
-                    snippets.insert(rid, sn);
-                    fts_rowids.push(rid);
-                }
-            }
-        }
-    }
+    // 1. MobileCLIP text embedding via Swift CoreML helper (uses exact snake_case `"text_embed"`).
+    let text_model = resolve_model_path(&app_support, res_dir.as_deref(), "mobileclip_s2_text");
+    let tok_path = resolve_resource(&app_support, res_dir.as_deref(), "models/tokenizer.json");
+    let query_vec: Vec<f32> = if text_model.exists() && tok_path.exists() {
+        state
+            .helper
+            .call(
+                "text_embed",
+                json!({
+                    "text": &q,
+                    "modelPath": text_model.to_string_lossy(),
+                    "tokenizerPath": tok_path.to_string_lossy()
+                }),
+            )
+            .await
+            .ok()
+            .and_then(|val| {
+                val.get("embedding")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_f64().map(|n| n as f32)).collect())
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
 
-    // 2. Semantic MobileCLIP cosine similarity via pure Rust fotosk_core
-    let mut sem_rowids: Vec<i64> = Vec::new();
-    let text_model = resolve_model_path(&state.app_support_dir, state.resources_dir.as_deref(), "mobileclip_s2_text");
-    let tok_path = resolve_resource(&state.app_support_dir, state.resources_dir.as_deref(), "models/tokenizer.json");
-    if text_model.exists() && tok_path.exists() {
-        if let Ok(val) = state.helper.block_on_call(
-            "textEmbed",
-            json!({
-                "text": q,
-                "modelPath": text_model.to_string_lossy(),
-                "tokenizerPath": tok_path.to_string_lossy()
-            }),
-        ) {
-            let query_vec: Vec<f32> = val
-                .get("embedding")
-                .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_f64().map(|n| n as f32)).collect())
-                .unwrap_or_default();
-            if query_vec.len() == 512 {
-                if let Ok(vec_guard) = state.vectors_db.lock() {
-                    if let Some(ref vconn) = *vec_guard {
-                        let mut v_stmt = vconn.prepare("SELECT media_rowid, embedding FROM vec_media").ok();
-                        if let Some(ref mut vs) = v_stmt {
-                            let all_vecs: Vec<(i64, Vec<u8>)> = vs
-                                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-                                .ok()
-                                .map(|it| it.filter_map(Result::ok).collect())
-                                .unwrap_or_default();
-                            let dim_bytes = 512 * 4;
-                            let mut packed = Vec::with_capacity(all_vecs.len() * dim_bytes);
-                            let mut idx_to_rowid = Vec::with_capacity(all_vecs.len());
-                            for (rid, b) in &all_vecs {
-                                if b.len() == dim_bytes {
-                                    packed.extend_from_slice(b);
-                                    idx_to_rowid.push(*rid);
-                                }
-                            }
-                            let top = fotosk_core::search_top_k_f32_bytes(&query_vec, &packed, 120);
-                            for t in top {
-                                if let Some(&rid) = idx_to_rowid.get(t.index as usize) {
-                                    sem_rowids.push(rid);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let fused = fotosk_core::fuse_hybrid_ranks(&fts_rowids, &sem_rowids, limit);
-
-    let mut out = Vec::new();
-    for entry in fused.into_iter().take(limit) {
-        let kind = match (entry.has_fts, entry.has_semantic) {
-            (true, true) => "hybrid",
-            (false, true) => "semantic",
-            _ => "fts",
-        };
-        if let Ok(hit) = conn.query_row(
-            "SELECT m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.aspect_ratio, m.media_type,
-                    m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms, m.last_edited_at,
-                    CASE WHEN m.stack_id IS NOT NULL THEN (SELECT COUNT(*) FROM media_items s WHERE s.stack_id = m.stack_id AND s.is_trashed = 0) ELSE 1 END
-             FROM media_items m WHERE m.rowid = ?1 AND m.is_trashed = 0 AND m.is_hidden_companion = 0",
-            [entry.rowid],
-            |r| {
-                let id: String = r.get(0)?;
-                let ar: f64 = r.get::<_, f64>(3).unwrap_or(1.0);
-                let ed: Option<i64> = r.get(10)?;
-                Ok(SearchHit {
-                    thumb_url: media_url(port, tok, &id, "grid", false, ed),
-                    snippet: snippets.get(&entry.rowid).cloned().flatten(),
-                    score: entry.rrf,
-                    match_kind: kind.to_string(),
-                    id,
-                    ts: r.get(1)?,
-                    tz_offset_sec: r.get(2)?,
-                    ar: if ar > 0.0 { ar } else { 1.0 },
-                    media_type: r.get(4)?,
-                    stack_id: r.get(5)?,
-                    live_companion_id: r.get(6)?,
-                    is_fav: r.get::<_, i64>(7)? != 0,
-                    is_offline: r.get::<_, String>(8)? != "online",
-                    duration_ms: r.get(9)?,
-                    stack_count: r.get::<_, i64>(11)?.max(1),
+    // 2. Semantic top-K scan in Rust + strict AND FTS5 lookup on readonly SQLite connections.
+    let all_vecs: Vec<(i64, Vec<u8>)> = if query_vec.len() == 512 {
+        let app_s = app_support.clone();
+        let r_dir = res_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            let Some(vconn) = open_vectors_db(&app_s, r_dir.as_deref()) else {
+                return Vec::new();
+            };
+            let mut v_stmt = vconn.prepare("SELECT media_rowid, embedding FROM vec_media").ok();
+            v_stmt
+                .as_mut()
+                .and_then(|vs| {
+                    vs.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .ok()
+                        .map(|it| it.filter_map(Result::ok).collect())
                 })
-            },
-        ) {
-            out.push(hit);
+                .unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    tokio::task::spawn_blocking(move || {
+        let conn = open_readonly_library_db(&app_support).map_err(|e| e.to_string())?;
+        let (exact_q, prefix_q) = fotosk_core::build_fts_match_queries(&q);
+        let (mut fts_rowids, mut snippets) = exact_q
+            .as_deref()
+            .map(|eq| run_fts_query(&conn, eq))
+            .unwrap_or_default();
+        if fts_rowids.is_empty() {
+            if let Some(ref pq) = prefix_q {
+                (fts_rowids, snippets) = run_fts_query(&conn, pq);
+            }
         }
-    }
-    Ok(out)
+
+        let mut sem_rowids: Vec<i64> = Vec::new();
+        if query_vec.len() == 512 && !all_vecs.is_empty() {
+            let dim_bytes = 512 * 4;
+            let mut packed = Vec::with_capacity(all_vecs.len() * dim_bytes);
+            let mut idx_to_rowid = Vec::with_capacity(all_vecs.len());
+            for (rid, b) in &all_vecs {
+                if b.len() == dim_bytes {
+                    packed.extend_from_slice(b);
+                    idx_to_rowid.push(*rid);
+                }
+            }
+            // Calibrated MobileCLIP-S2 thresholds: reject uniform noise (0.20..0.238) like "good morning" / random strings.
+            let top = fotosk_core::search_top_k_filtered_f32_bytes(&query_vec, &packed, 120, 0.243, 0.14);
+            for t in top {
+                if let Some(&rid) = idx_to_rowid.get(t.index as usize) {
+                    sem_rowids.push(rid);
+                }
+            }
+        }
+
+        let fused = fotosk_core::fuse_hybrid_ranks(&fts_rowids, &sem_rowids, limit);
+        let mut out = Vec::new();
+        for entry in fused.into_iter().take(limit) {
+            let kind = match (entry.has_fts, entry.has_semantic) {
+                (true, true) => "hybrid",
+                (false, true) => "semantic",
+                _ => "fts",
+            };
+            if let Ok(hit) = conn.query_row(
+                "SELECT m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.aspect_ratio, m.media_type,
+                        m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms, m.last_edited_at,
+                        CASE WHEN m.stack_id IS NOT NULL THEN (SELECT COUNT(*) FROM media_items s WHERE s.stack_id = m.stack_id AND s.is_trashed = 0) ELSE 1 END
+                 FROM media_items m WHERE m.rowid = ?1 AND m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing'",
+                [entry.rowid],
+                |r| {
+                    let id: String = r.get(0)?;
+                    let ar: f64 = r.get::<_, f64>(3).unwrap_or(1.0);
+                    let ed: Option<i64> = r.get(10)?;
+                    Ok(SearchHit {
+                        thumb_url: media_url(port, &tok, &id, "grid", false, ed),
+                        snippet: snippets.get(&entry.rowid).cloned().flatten(),
+                        score: entry.rrf,
+                        match_kind: kind.to_string(),
+                        id,
+                        ts: r.get(1)?,
+                        tz_offset_sec: r.get(2)?,
+                        ar: if ar > 0.0 { ar } else { 1.0 },
+                        media_type: r.get(4)?,
+                        stack_id: r.get(5)?,
+                        live_companion_id: r.get(6)?,
+                        is_fav: r.get::<_, i64>(7)? != 0,
+                        is_offline: r.get::<_, String>(8)? != "online",
+                        duration_ms: r.get(9)?,
+                        stack_count: r.get::<_, i64>(11)?.max(1),
+                    })
+                },
+            ) {
+                out.push(hit);
+            }
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn ai_search(state: State<'_, AppState>, query: String) -> Result<Vec<SearchHit>, String> {
-    hybrid_search_internal(&state, &query, 120)
+pub async fn ai_search(state: State<'_, AppState>, query: String) -> Result<Vec<SearchHit>, String> {
+    hybrid_search_async(&state, &query, 120).await
 }
 
 #[tauri::command]
@@ -318,7 +343,7 @@ pub fn ai_get_tier_a_status(state: State<'_, AppState>) -> Result<TierAProgress,
 }
 
 #[tauri::command]
-pub fn ai_index_tier_a(app: AppHandle, state: State<'_, AppState>) -> Result<TierAProgress, String> {
+pub async fn ai_index_tier_a(app: AppHandle, state: State<'_, AppState>) -> Result<TierAProgress, String> {
     {
         let cur = state.tier_a_status.lock().map_err(|e| e.to_string())?;
         if cur.running {
@@ -331,24 +356,60 @@ pub fn ai_index_tier_a(app: AppHandle, state: State<'_, AppState>) -> Result<Tie
     let helper = state.helper.clone();
     let cancel = state.tier_a_cancel.clone();
 
-    let rows: Vec<(String, String, String, String)> = {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        conn.prepare(
-            "SELECT m.media_id, m.relative_path, v.last_mount_path, m.sniffed_mime
-             FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
-             WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.media_type IN ('photo', 'raw')
-               AND v.is_online = 1 AND v.last_mount_path IS NOT NULL
-               AND m.media_id NOT IN (SELECT media_id FROM ai_annotations)
-             ORDER BY m.capture_ts_utc DESC NULLS LAST LIMIT 500",
-        )
-        .ok()
-        .and_then(|mut s| {
-            s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+    let rows: Vec<(i64, String, String, String, String, bool, bool)> = tokio::task::spawn_blocking({
+        let app_s = app_support.clone();
+        let res_d = res_dir.clone();
+        move || {
+            let Ok(conn) = open_readonly_library_db(&app_s) else {
+                return Vec::new();
+            };
+            let vision_ready = resolve_model_path(&app_s, res_d.as_deref(), "mobileclip_s2_vision").exists();
+            let vec_info: Option<std::collections::HashSet<i64>> = if vision_ready {
+                open_vectors_db(&app_s, res_d.as_deref()).map(|vc| {
+                    vc.prepare("SELECT media_rowid FROM vec_media")
+                        .ok()
+                        .and_then(|mut s| {
+                            s.query_map([], |r| r.get::<_, i64>(0))
+                                .ok()
+                                .map(|it| it.filter_map(Result::ok).collect())
+                        })
+                        .unwrap_or_default()
+                })
+            } else {
+                None
+            };
+            conn.prepare(
+                "SELECT m.rowid, m.media_id, m.relative_path, v.last_mount_path, m.sniffed_mime,
+                        EXISTS(SELECT 1 FROM ai_annotations a WHERE a.media_id = m.media_id) AS has_ann
+                 FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
+                 WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.media_type IN ('photo', 'raw')
+                   AND v.is_online = 1 AND v.last_mount_path IS NOT NULL
+                 ORDER BY m.capture_ts_utc DESC NULLS LAST",
+            )
+            .ok()
+            .and_then(|mut s| {
+                s.query_map([], |r| {
+                    let rowid: i64 = r.get(0)?;
+                    let mid: String = r.get(1)?;
+                    let rel: String = r.get(2)?;
+                    let mp: String = r.get(3)?;
+                    let mime: String = r.get(4)?;
+                    let has_ann: bool = r.get::<_, i64>(5)? != 0;
+                    let has_vec = vec_info.as_ref().map(|set| set.contains(&rowid)).unwrap_or(true);
+                    Ok((rowid, mid, rel, mp, mime, has_ann, has_vec))
+                })
                 .ok()
-                .map(|it| it.filter_map(Result::ok).collect())
-        })
-        .unwrap_or_default()
-    };
+                .map(|it| {
+                    it.filter_map(Result::ok)
+                        .filter(|(_, _, _, _, _, has_ann, has_vec)| !*has_ann || !*has_vec)
+                        .collect()
+                })
+            })
+            .unwrap_or_default()
+        }
+    })
+    .await
+    .unwrap_or_default();
 
     let total = rows.len() as i64;
     let initial = TierAProgress {
@@ -390,7 +451,7 @@ pub fn ai_index_tier_a(app: AppHandle, state: State<'_, AppState>) -> Result<Tie
             let _ = app_bg.emit("ai:tier-a-progress", &err_st);
             return;
         };
-
+        let vconn = open_vectors_db(&app_support, res_dir.as_deref());
         let vision_model = resolve_model_path(&app_support, res_dir.as_deref(), "mobileclip_s2_vision");
         let mut proc_n = 0i64;
         let mut emb_n = 0i64;
@@ -398,7 +459,7 @@ pub fn ai_index_tier_a(app: AppHandle, state: State<'_, AppState>) -> Result<Tie
         let mut was_cancelled = false;
         let now = Utc::now().timestamp_millis();
 
-        for (mid, rel, mp, mime) in rows {
+        for (rowid, mid, rel, mp, mime, has_ann, has_vec) in rows {
             if cancel.load(Ordering::Relaxed) {
                 was_cancelled = true;
                 break;
@@ -408,52 +469,69 @@ pub fn ai_index_tier_a(app: AppHandle, state: State<'_, AppState>) -> Result<Tie
             let infer_path = if grid.exists() { grid } else { src };
             if infer_path.exists() {
                 let pstr = infer_path.to_string_lossy().to_string();
-                let ocr_txt = helper
-                    .block_on_call("ocr", json!({ "sourcePath": &pstr, "sniffedMime": &mime }))
-                    .ok()
-                    .and_then(|v| v.get("ocrText").and_then(|x| x.as_str()).map(String::from))
-                    .unwrap_or_default();
-                if !ocr_txt.trim().is_empty() {
-                    ocr_n += 1;
+                if !has_ann {
+                    let ocr_txt = helper
+                        .block_on_call("ocr", json!({ "sourcePath": &pstr, "sniffedMime": &mime }))
+                        .ok()
+                        .and_then(|v| v.get("ocrText").and_then(|x| x.as_str()).map(String::from))
+                        .unwrap_or_default();
+                    if !ocr_txt.trim().is_empty() {
+                        ocr_n += 1;
+                    }
+                    if cancel.load(Ordering::Relaxed) {
+                        was_cancelled = true;
+                        break;
+                    }
+                    let cls = helper
+                        .block_on_call("classify", json!({ "sourcePath": &pstr, "sniffedMime": &mime }))
+                        .ok();
+                    let labels: Vec<String> = cls
+                        .as_ref()
+                        .and_then(|v| v.get("labels").and_then(|x| x.as_array()))
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|i| i.get("label").and_then(|s| s.as_str()).map(String::from))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let labels_json = serde_json::to_string(&labels).unwrap_or_else(|_| "[]".to_string());
+                    let doc_type = cls
+                        .as_ref()
+                        .and_then(|v| v.get("docType").and_then(|x| x.as_str()).map(String::from));
+                    let _ = conn.execute(
+                        "INSERT INTO ai_annotations (media_id, provider_tier, ocr_text, labels_json, doc_type, updated_at)
+                         VALUES (?1, 'tier_a_vision', ?2, ?3, ?4, ?5)
+                         ON CONFLICT(media_id) DO UPDATE SET ocr_text = excluded.ocr_text, labels_json = excluded.labels_json, doc_type = excluded.doc_type, updated_at = excluded.updated_at",
+                        params![&mid, ocr_txt, labels_json, doc_type, now],
+                    );
+                    rebuild_fts_row(&conn, &mid);
                 }
-                if cancel.load(Ordering::Relaxed) {
-                    was_cancelled = true;
-                    break;
+                if !has_vec && vision_model.exists() && !cancel.load(Ordering::Relaxed) {
+                    // Use exact HelperMain method `"embed"` and persist float[512] bytes into vec_media.
+                    if let Ok(val) = helper.block_on_call(
+                        "embed",
+                        json!({ "sourcePath": &pstr, "modelPath": vision_model.to_string_lossy(), "sniffedMime": &mime }),
+                    ) {
+                        let emb_floats: Vec<f32> = val
+                            .get("embedding")
+                            .and_then(|v| v.as_array())
+                            .map(|a| a.iter().filter_map(|x| x.as_f64().map(|n| n as f32)).collect())
+                            .unwrap_or_default();
+                        if emb_floats.len() == 512 {
+                            if let Some(ref vc) = vconn {
+                                let mut bytes = Vec::with_capacity(512 * 4);
+                                for f in &emb_floats {
+                                    bytes.extend_from_slice(&f.to_le_bytes());
+                                }
+                                let _ = vc.execute(
+                                    "INSERT OR REPLACE INTO vec_media (media_rowid, embedding) VALUES (?1, ?2)",
+                                    params![rowid, bytes],
+                                );
+                            }
+                            emb_n += 1;
+                        }
+                    }
                 }
-                let cls = helper
-                    .block_on_call("classify", json!({ "sourcePath": &pstr, "sniffedMime": &mime }))
-                    .ok();
-                let labels: Vec<String> = cls
-                    .as_ref()
-                    .and_then(|v| v.get("labels").and_then(|x| x.as_array()))
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|i| i.get("label").and_then(|s| s.as_str()).map(String::from))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let labels_json = serde_json::to_string(&labels).unwrap_or_else(|_| "[]".to_string());
-                let doc_type = cls
-                    .as_ref()
-                    .and_then(|v| v.get("docType").and_then(|x| x.as_str()).map(String::from));
-                let _ = conn.execute(
-                    "INSERT INTO ai_annotations (media_id, provider_tier, ocr_text, labels_json, doc_type, updated_at)
-                     VALUES (?1, 'tier_a_vision', ?2, ?3, ?4, ?5)
-                     ON CONFLICT(media_id) DO UPDATE SET ocr_text = excluded.ocr_text, labels_json = excluded.labels_json, doc_type = excluded.doc_type, updated_at = excluded.updated_at",
-                    params![&mid, ocr_txt, labels_json, doc_type, now],
-                );
-                if vision_model.exists()
-                    && !cancel.load(Ordering::Relaxed)
-                    && helper
-                        .block_on_call(
-                            "embedImage",
-                            json!({ "sourcePath": &pstr, "modelPath": vision_model.to_string_lossy(), "sniffedMime": &mime }),
-                        )
-                        .is_ok()
-                {
-                    emb_n += 1;
-                }
-                rebuild_fts_row(&conn, &mid);
             }
             proc_n += 1;
             if proc_n == 1 || proc_n % 3 == 0 || proc_n == total {
@@ -538,8 +616,43 @@ fn has_paid_key(provider: &str) -> bool {
     read_keychain_secret(&svc).is_some()
 }
 
+fn enriched_path_env() -> String {
+    let mut parts = vec![
+        "/opt/homebrew/bin".to_string(),
+        "/usr/local/bin".to_string(),
+        "/usr/bin".to_string(),
+        "/bin".to_string(),
+        "/opt/local/bin".to_string(),
+    ];
+    if let Ok(home) = std::env::var("HOME") {
+        parts.insert(0, format!("{home}/.gemini/antigravity/bin"));
+        parts.insert(1, format!("{home}/.antigravity/bin"));
+        parts.insert(2, format!("{home}/.local/bin"));
+        parts.insert(3, format!("{home}/.npm-global/bin"));
+    }
+    if let Ok(cur) = std::env::var("PATH") {
+        for p in cur.split(':') {
+            if !p.trim().is_empty() && !parts.iter().any(|x| x == p) {
+                parts.push(p.to_string());
+            }
+        }
+    }
+    parts.join(":")
+}
+
 fn which_exists(bin: &str) -> Option<String> {
     let mut paths = Vec::new();
+    if let Ok(home) = std::env::var("HOME") {
+        paths.push(format!("{home}/.gemini/antigravity/bin/{bin}"));
+        paths.push(format!("{home}/.antigravity/bin/{bin}"));
+        paths.push(format!("{home}/.local/bin/{bin}"));
+        paths.push(format!("{home}/.npm-global/bin/{bin}"));
+    }
+    paths.extend([
+        format!("/opt/homebrew/bin/{bin}"),
+        format!("/usr/local/bin/{bin}"),
+        format!("/usr/bin/{bin}"),
+    ]);
     if let Ok(path_env) = std::env::var("PATH") {
         for dir in path_env.split(':') {
             if !dir.trim().is_empty() {
@@ -547,59 +660,212 @@ fn which_exists(bin: &str) -> Option<String> {
             }
         }
     }
-    paths.extend([
-        format!("/opt/homebrew/bin/{bin}"),
-        format!("/usr/local/bin/{bin}"),
-        format!("/usr/bin/{bin}"),
-    ]);
-    if let Ok(home) = std::env::var("HOME") {
-        paths.push(format!("{home}/.local/bin/{bin}"));
-        paths.push(format!("{home}/.npm-global/bin/{bin}"));
-        paths.push(format!("{home}/.antigravity/bin/{bin}"));
-    }
     paths.into_iter().find(|p| PathBuf::from(p).is_file())
 }
 
-#[tauri::command]
-pub fn ai_probe_providers(state: State<'_, AppState>) -> Result<Value, String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let annotated: i64 = conn
-        .query_row("SELECT COUNT(*) FROM ai_annotations", [], |r| r.get(0))
-        .unwrap_or(0);
-    let settings = load_ai_settings(&conn);
-    let res = state.resources_dir.as_deref();
-    let app_dir = &state.app_support_dir;
-    let ollama_ok = which_exists("ollama").is_some();
-    let codex_ok = which_exists("codex").is_some();
-    let claude_ok = which_exists("claude").is_some();
-    let agy_bin = which_exists("agy").or_else(|| which_exists("antigravity"));
-    let agy_ok = agy_bin.is_some();
-
-    Ok(json!({
-        "tierA": {
-            "visionAvailable": cfg!(target_os = "macos"),
-            "mobileClipVisionReady": resolve_model_path(app_dir, res, "mobileclip_s2_vision").exists(),
-            "mobileClipTextReady": resolve_model_path(app_dir, res, "mobileclip_s2_text").exists(),
-            "annotatedCount": annotated
-        },
-        "tierB": [
-            { "id": "codex", "label": "Codex CLI", "available": codex_ok, "authenticated": codex_ok, "detail": if codex_ok { "Installed" } else { "Not installed" }, "latencyMs": 1 },
-            { "id": "claude", "label": "Claude CLI", "available": claude_ok, "authenticated": claude_ok, "detail": if claude_ok { "Installed" } else { "Not installed" }, "latencyMs": 1 },
-            { "id": "antigravity", "label": "Antigravity CLI (agy)", "available": agy_ok, "authenticated": agy_ok, "detail": if agy_ok { "Installed" } else { "Install `agy` CLI to enable" }, "latencyMs": 1 },
-            { "id": "ollama", "label": "Private Offline AI (Ollama)", "available": ollama_ok, "authenticated": ollama_ok, "detail": if ollama_ok { "Ready locally" } else { "1-click install available" }, "latencyMs": 1 }
-        ],
-        "tierC": [
-            { "id": "gemini", "label": "Google Gemini API", "hasKey": has_paid_key("gemini"), "defaultModel": settings.selected_gemini_model },
-            { "id": "openai", "label": "OpenAI API", "hasKey": has_paid_key("openai"), "defaultModel": settings.selected_openai_model },
-            { "id": "anthropic", "label": "Anthropic Claude API", "hasKey": has_paid_key("anthropic"), "defaultModel": settings.selected_anthropic_model }
-        ],
-        "settings": settings,
-        "modelOptions": {
-            "gemini": ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
-            "openai": ["gpt-4o-mini", "gpt-4o"],
-            "anthropic": ["claude-3-5-haiku-latest", "claude-3-7-sonnet-latest"]
+fn read_codex_configured_model(home: &str) -> Option<String> {
+    let raw = std::fs::read_to_string(PathBuf::from(home).join(".codex/config.toml")).ok()?;
+    for line in raw.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if let Some(rest) = trimmed.strip_prefix("model") {
+            if let Some(rhs) = rest.trim_start().strip_prefix('=') {
+                let val = rhs.trim().trim_matches('"').trim_matches('\'').trim();
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
+            }
         }
-    }))
+    }
+    None
+}
+
+fn read_codex_fallback_models() -> Vec<String> {
+    let Ok(home) = std::env::var("HOME") else {
+        return Vec::new();
+    };
+    let Ok(raw) = std::fs::read_to_string(PathBuf::from(home).join(".codex/models_cache.json")) else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return Vec::new();
+    };
+    val.get("models")
+        .and_then(|m| m.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| m.get("slug").and_then(|s| s.as_str()))
+                .filter(|s| !s.contains("auto-review"))
+                .take(4)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn extract_cli_err(stderr: &str) -> String {
+    for line in stderr.lines().rev() {
+        let t = line.trim();
+        if t.contains("ERROR:") || t.contains("not found") || t.contains("capacity") || t.contains("Auth") {
+            return t.chars().take(180).collect();
+        }
+    }
+    stderr
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("CLI exited with error")
+        .trim()
+        .chars()
+        .take(180)
+        .collect()
+}
+
+fn run_cli_prompt(provider: &str, bin: &str, prompt: &str, image_path: Option<&str>) -> Result<String, String> {
+    let path_env = enriched_path_env();
+    let tmp = std::env::temp_dir();
+    let run_one = |args: &[String]| -> Result<String, String> {
+        let out = std::process::Command::new(bin)
+            .args(args)
+            .env("PATH", &path_env)
+            .current_dir(&tmp)
+            .output()
+            .map_err(|e| format!("Failed to spawn {bin}: {e}"))?;
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if out.status.success() && !stdout.is_empty() {
+            return Ok(stdout);
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        Err(extract_cli_err(&stderr))
+    };
+
+    match provider {
+        "claude" => {
+            let full = match image_path {
+                Some(p) => format!("Inspect image at {p} and {prompt}"),
+                None => prompt.to_string(),
+            };
+            let args = vec![
+                "-p".to_string(),
+                "--no-session-persistence".to_string(),
+                "--tools".to_string(),
+                String::new(),
+                "--output-format".to_string(),
+                "text".to_string(),
+                full,
+            ];
+            run_one(&args)
+        }
+        "codex" => {
+            let tmp_str = tmp.to_string_lossy().into_owned();
+            let build_args = |mdl: Option<&str>| -> Vec<String> {
+                let mut a = vec![
+                    "exec".to_string(),
+                    "--skip-git-repo-check".to_string(),
+                    "-C".to_string(),
+                    tmp_str.clone(),
+                ];
+                if let Some(m) = mdl {
+                    a.push("-m".to_string());
+                    a.push(m.to_string());
+                }
+                if let Some(ip) = image_path {
+                    a.push("-i".to_string());
+                    a.push(ip.to_string());
+                }
+                a.push(prompt.to_string());
+                a
+            };
+            let fallbacks = read_codex_fallback_models();
+            let configured = std::env::var("HOME")
+                .ok()
+                .and_then(|h| read_codex_configured_model(&h));
+            let skip_default = configured
+                .as_deref()
+                .is_some_and(|c| !fallbacks.is_empty() && !fallbacks.iter().any(|f| f == c));
+
+            if !skip_default {
+                match run_one(&build_args(None)) {
+                    Ok(s) => return Ok(s),
+                    Err(first_err) => {
+                        for slug in &fallbacks {
+                            if let Ok(s) = run_one(&build_args(Some(slug))) {
+                                return Ok(s);
+                            }
+                        }
+                        return Err(first_err);
+                    }
+                }
+            }
+            let mut last_err = "Codex CLI returned no output".to_string();
+            for slug in &fallbacks {
+                match run_one(&build_args(Some(slug))) {
+                    Ok(s) => return Ok(s),
+                    Err(e) => last_err = e,
+                }
+            }
+            Err(last_err)
+        }
+        _ => {
+            let full = match image_path {
+                Some(p) => format!("Inspect image at {p} and {prompt}"),
+                None => prompt.to_string(),
+            };
+            let args = vec![
+                "-p".to_string(),
+                full,
+                "--output-format".to_string(),
+                "text".to_string(),
+            ];
+            run_one(&args)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn ai_probe_providers(state: State<'_, AppState>) -> Result<Value, String> {
+    let app_dir = state.app_support_dir.clone();
+    let res_dir = state.resources_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = open_readonly_library_db(&app_dir).map_err(|e| e.to_string())?;
+        let annotated: i64 = conn
+            .query_row("SELECT COUNT(*) FROM ai_annotations", [], |r| r.get(0))
+            .unwrap_or(0);
+        let settings = load_ai_settings(&conn);
+        let res = res_dir.as_deref();
+        let ollama_ok = which_exists("ollama").is_some();
+        let codex_ok = which_exists("codex").is_some();
+        let claude_ok = which_exists("claude").is_some();
+        let agy_bin = which_exists("agy").or_else(|| which_exists("antigravity"));
+        let agy_ok = agy_bin.is_some();
+
+        Ok(json!({
+            "tierA": {
+                "visionAvailable": cfg!(target_os = "macos"),
+                "mobileClipVisionReady": resolve_model_path(&app_dir, res, "mobileclip_s2_vision").exists(),
+                "mobileClipTextReady": resolve_model_path(&app_dir, res, "mobileclip_s2_text").exists(),
+                "annotatedCount": annotated
+            },
+            "tierB": [
+                { "id": "codex", "label": "Codex CLI", "available": codex_ok, "authenticated": codex_ok, "detail": if codex_ok { "Installed" } else { "Not installed" }, "latencyMs": 1 },
+                { "id": "claude", "label": "Claude CLI", "available": claude_ok, "authenticated": claude_ok, "detail": if claude_ok { "Installed" } else { "Not installed" }, "latencyMs": 1 },
+                { "id": "antigravity", "label": "Antigravity CLI (agy)", "available": agy_ok, "authenticated": agy_ok, "detail": if agy_ok { "Installed" } else { "Open Antigravity > Install `agy` CLI" }, "latencyMs": 1 },
+                { "id": "ollama", "label": "Private Offline AI (Ollama)", "available": ollama_ok, "authenticated": ollama_ok, "detail": if ollama_ok { "Ready locally" } else { "1-click install available" }, "latencyMs": 1 }
+            ],
+            "tierC": [
+                { "id": "gemini", "label": "Google Gemini API", "hasKey": has_paid_key("gemini"), "defaultModel": settings.selected_gemini_model },
+                { "id": "openai", "label": "OpenAI API", "hasKey": has_paid_key("openai"), "defaultModel": settings.selected_openai_model },
+                { "id": "anthropic", "label": "Anthropic Claude API", "hasKey": has_paid_key("anthropic"), "defaultModel": settings.selected_anthropic_model }
+            ],
+            "settings": settings,
+            "modelOptions": {
+                "gemini": ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
+                "openai": ["gpt-4o-mini", "gpt-4o"],
+                "anthropic": ["claude-3-5-haiku-latest", "claude-3-7-sonnet-latest"]
+            }
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -859,41 +1125,26 @@ pub async fn ai_run_tier_b(
         let v = resp.json::<Value>().await.map_err(|e| e.to_string())?;
         v.get("response").and_then(|x| x.as_str()).unwrap_or("").to_string()
     } else if provider == "antigravity" {
-        let bin = which_exists("agy").or_else(|| which_exists("antigravity")).ok_or("Antigravity CLI (agy) not found")?;
-        let prompt_full = format!("Inspect image at {} and {prompt}", sheet_path.display());
-        tokio::task::spawn_blocking(move || {
-            let out = std::process::Command::new(bin)
-                .args(["-p", &prompt_full, "--output-format", "text"])
-                .output()
-                .map_err(|e| e.to_string())?;
-            Ok::<_, String>(String::from_utf8_lossy(&out.stdout).to_string())
-        })
-        .await
-        .map_err(|e| e.to_string())??
+        let bin = which_exists("agy").or_else(|| which_exists("antigravity")).ok_or("Antigravity CLI (agy) not installed — run Antigravity Command Palette > Install `agy` CLI")?;
+        let sp = sheet_path.to_string_lossy().into_owned();
+        let pr = prompt.clone();
+        tokio::task::spawn_blocking(move || run_cli_prompt("antigravity", &bin, &pr, Some(&sp)))
+            .await
+            .map_err(|e| e.to_string())??
     } else if provider == "codex" {
         let bin = which_exists("codex").ok_or("codex CLI not found")?;
         let sp = sheet_path.to_string_lossy().into_owned();
-        tokio::task::spawn_blocking(move || {
-            let out = std::process::Command::new(bin)
-                .args(["exec", "-i", &sp, &prompt])
-                .output()
-                .map_err(|e| e.to_string())?;
-            Ok::<_, String>(String::from_utf8_lossy(&out.stdout).to_string())
-        })
-        .await
-        .map_err(|e| e.to_string())??
+        let pr = prompt.clone();
+        tokio::task::spawn_blocking(move || run_cli_prompt("codex", &bin, &pr, Some(&sp)))
+            .await
+            .map_err(|e| e.to_string())??
     } else {
         let bin = which_exists("claude").ok_or("claude CLI not found")?;
-        let prompt_full = format!("Inspect {} and {prompt}", sheet_path.display());
-        tokio::task::spawn_blocking(move || {
-            let out = std::process::Command::new(bin)
-                .args(["-p", "--output-format", "json", &prompt_full])
-                .output()
-                .map_err(|e| e.to_string())?;
-            Ok::<_, String>(String::from_utf8_lossy(&out.stdout).to_string())
-        })
-        .await
-        .map_err(|e| e.to_string())??
+        let sp = sheet_path.to_string_lossy().into_owned();
+        let pr = prompt.clone();
+        tokio::task::spawn_blocking(move || run_cli_prompt("claude", &bin, &pr, Some(&sp)))
+            .await
+            .map_err(|e| e.to_string())??
     };
 
     let parsed = parse_contact_sheet_json(&raw_out);
@@ -1065,150 +1316,160 @@ fn category_sql(key: &str) -> (&'static str, &'static str) {
 }
 
 #[tauri::command]
-pub fn ai_get_explore_summary(state: State<'_, AppState>) -> Result<ExploreSummary, String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
+pub async fn ai_get_explore_summary(state: State<'_, AppState>) -> Result<ExploreSummary, String> {
+    let app_dir = state.app_support_dir.clone();
     let port = state.media_port;
-    let tok = &state.media_token;
-    let defs = [
-        ("documents", "Documents & Text", "document"),
-        ("receipts", "Receipts & Invoices", "receipt"),
-        ("screenshots", "Screenshots", "screenshot"),
-        ("videos", "Videos", "type:video"),
-        ("places", "Mapped Places", "india"),
-        ("favorites", "Favorites", "favorite"),
-    ];
-    let mut cats = Vec::new();
-    for (k, lbl, q) in defs {
-        let (_, w) = category_sql(k);
-        let cnt: i64 = conn
-            .query_row(
-                &format!("SELECT COUNT(*) FROM media_items m WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND {w}"),
-                [],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
-        let cov: Option<String> = conn
-            .query_row(
-                &format!("SELECT m.media_id FROM media_items m WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND {w} ORDER BY m.capture_ts_utc DESC LIMIT 1"),
-                [],
-                |r| r.get(0),
-            )
-            .ok();
-        cats.push(ExploreCategoryItem {
-            key: k.to_string(),
-            label: lbl.to_string(),
-            count: cnt,
-            cover_thumb_url: cov.map(|id| media_url(port, tok, &id, "grid", false, None)),
-            query: q.to_string(),
-        });
-    }
+    let tok = state.media_token.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = open_readonly_library_db(&app_dir).map_err(|e| e.to_string())?;
+        let defs = [
+            ("documents", "Documents & Text", "document"),
+            ("receipts", "Receipts & Invoices", "receipt"),
+            ("screenshots", "Screenshots", "screenshot"),
+            ("videos", "Videos", "type:video"),
+            ("places", "Mapped Places", "india"),
+            ("favorites", "Favorites", "favorite"),
+        ];
+        let mut cats = Vec::new();
+        for (k, lbl, q) in defs {
+            let (_, w) = category_sql(k);
+            let cnt: i64 = conn
+                .query_row(
+                    &format!("SELECT COUNT(*) FROM media_items m WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND {w}"),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            let cov: Option<String> = conn
+                .query_row(
+                    &format!("SELECT m.media_id FROM media_items m WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND {w} ORDER BY m.capture_ts_utc DESC LIMIT 1"),
+                    [],
+                    |r| r.get(0),
+                )
+                .ok();
+            cats.push(ExploreCategoryItem {
+                key: k.to_string(),
+                label: lbl.to_string(),
+                count: cnt,
+                cover_thumb_url: cov.map(|id| media_url(port, &tok, &id, "grid", false, None)),
+                query: q.to_string(),
+            });
+        }
 
-    let mut tag_counts: BTreeMap<String, i64> = BTreeMap::new();
-    let mut tag_media: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    if let Ok(mut stmt) = conn.prepare("SELECT media_id, labels_json FROM ai_annotations WHERE labels_json IS NOT NULL") {
-        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
-            for (mid, raw) in rows.flatten() {
-                if let Ok(arr) = serde_json::from_str::<Vec<String>>(&raw) {
-                    for l in arr {
-                        let k = l.to_lowercase();
-                        *tag_counts.entry(k.clone()).or_insert(0) += 1;
-                        tag_media.entry(k).or_default().push(mid.clone());
+        let mut tag_counts: BTreeMap<String, i64> = BTreeMap::new();
+        let mut tag_media: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        if let Ok(mut stmt) = conn.prepare("SELECT media_id, labels_json FROM ai_annotations WHERE labels_json IS NOT NULL") {
+            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+                for (mid, raw) in rows.flatten() {
+                    if let Ok(arr) = serde_json::from_str::<Vec<String>>(&raw) {
+                        for l in arr {
+                            let k = l.to_lowercase();
+                            *tag_counts.entry(k.clone()).or_insert(0) += 1;
+                            tag_media.entry(k).or_default().push(mid.clone());
+                        }
                     }
                 }
             }
         }
-    }
-    let mut top_tags: Vec<TagCount> = tag_counts
-        .into_iter()
-        .map(|(tag, count)| TagCount { tag, count })
-        .collect();
-    top_tags.sort_by(|a, b| b.count.cmp(&a.count));
-    top_tags.truncate(20);
+        let mut top_tags: Vec<TagCount> = tag_counts
+            .into_iter()
+            .map(|(tag, count)| TagCount { tag, count })
+            .collect();
+        top_tags.sort_by(|a, b| b.count.cmp(&a.count));
+        top_tags.truncate(20);
 
-    let suggested_albums: Vec<SuggestedAlbum> = top_tags
-        .iter()
-        .take(5)
-        .filter_map(|t| {
-            let ids = tag_media.get(&t.tag)?.clone();
-            if ids.len() < 2 {
-                return None;
-            }
-            let mut chars = t.tag.chars();
-            let title = match chars.next() {
-                Some(f) => format!("{}{}", f.to_uppercase(), chars.as_str()),
-                None => t.tag.clone(),
-            };
-            Some(SuggestedAlbum {
-                title,
-                count: ids.len() as i64,
-                media_ids: ids,
+        let suggested_albums: Vec<SuggestedAlbum> = top_tags
+            .iter()
+            .take(5)
+            .filter_map(|t| {
+                let ids = tag_media.get(&t.tag)?.clone();
+                if ids.len() < 2 {
+                    return None;
+                }
+                let mut chars = t.tag.chars();
+                let title = match chars.next() {
+                    Some(f) => format!("{}{}", f.to_uppercase(), chars.as_str()),
+                    None => t.tag.clone(),
+                };
+                Some(SuggestedAlbum {
+                    title,
+                    count: ids.len() as i64,
+                    media_ids: ids,
+                })
             })
-        })
-        .collect();
+            .collect();
 
-    Ok(ExploreSummary {
-        categories: cats,
-        top_tags,
-        suggested_albums,
+        Ok(ExploreSummary {
+            categories: cats,
+            top_tags,
+            suggested_albums,
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn ai_get_category_items(
+pub async fn ai_get_category_items(
     state: State<'_, AppState>,
     category_key: String,
     limit: Option<i64>,
     offset: Option<i64>,
 ) -> Result<ExploreCategoryItemsResult, String> {
-    let (label, where_sql) = category_sql(&category_key);
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let app_dir = state.app_support_dir.clone();
     let port = state.media_port;
-    let tok = &state.media_token;
-    let total_count: i64 = conn
-        .query_row(
-            &format!("SELECT COUNT(*) FROM media_items m WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND {where_sql}"),
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    let sql = format!(
-        "SELECT m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.aspect_ratio, m.media_type,
-                m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms, m.last_edited_at,
-                CASE WHEN m.stack_id IS NOT NULL THEN (SELECT COUNT(*) FROM media_items s WHERE s.stack_id = m.stack_id AND s.is_trashed = 0) ELSE 1 END
-         FROM media_items m WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND {where_sql}
-         ORDER BY m.capture_ts_utc IS NULL ASC, m.capture_ts_utc DESC LIMIT ?1 OFFSET ?2"
-    );
-    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-    let items = stmt
-        .query_map(params![limit.unwrap_or(200), offset.unwrap_or(0)], |r| {
-            let id: String = r.get(0)?;
-            let ar: f64 = r.get::<_, f64>(3).unwrap_or(1.0);
-            let ed: Option<i64> = r.get(10)?;
-            Ok(TimelineItemDescriptor {
-                thumb_url: media_url(port, tok, &id, "grid", false, ed),
-                id,
-                ts: r.get(1)?,
-                tz_offset_sec: r.get(2)?,
-                ar: if ar > 0.0 { ar } else { 1.0 },
-                media_type: r.get(4)?,
-                stack_id: r.get(5)?,
-                live_companion_id: r.get(6)?,
-                is_fav: r.get::<_, i64>(7)? != 0,
-                is_offline: r.get::<_, String>(8)? != "online",
-                duration_ms: r.get(9)?,
-                stack_count: r.get::<_, i64>(11)?.max(1),
+    let tok = state.media_token.clone();
+    tokio::task::spawn_blocking(move || {
+        let (label, where_sql) = category_sql(&category_key);
+        let conn = open_readonly_library_db(&app_dir).map_err(|e| e.to_string())?;
+        let total_count: i64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM media_items m WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND {where_sql}"),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let sql = format!(
+            "SELECT m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.aspect_ratio, m.media_type,
+                    m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms, m.last_edited_at,
+                    CASE WHEN m.stack_id IS NOT NULL THEN (SELECT COUNT(*) FROM media_items s WHERE s.stack_id = m.stack_id AND s.is_trashed = 0) ELSE 1 END
+             FROM media_items m WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND {where_sql}
+             ORDER BY m.capture_ts_utc IS NULL ASC, m.capture_ts_utc DESC LIMIT ?1 OFFSET ?2"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let items = stmt
+            .query_map(params![limit.unwrap_or(200), offset.unwrap_or(0)], |r| {
+                let id: String = r.get(0)?;
+                let ar: f64 = r.get::<_, f64>(3).unwrap_or(1.0);
+                let ed: Option<i64> = r.get(10)?;
+                Ok(TimelineItemDescriptor {
+                    thumb_url: media_url(port, &tok, &id, "grid", false, ed),
+                    id,
+                    ts: r.get(1)?,
+                    tz_offset_sec: r.get(2)?,
+                    ar: if ar > 0.0 { ar } else { 1.0 },
+                    media_type: r.get(4)?,
+                    stack_id: r.get(5)?,
+                    live_companion_id: r.get(6)?,
+                    is_fav: r.get::<_, i64>(7)? != 0,
+                    is_offline: r.get::<_, String>(8)? != "online",
+                    duration_ms: r.get(9)?,
+                    stack_count: r.get::<_, i64>(11)?.max(1),
+                })
             })
-        })
-        .map_err(|e| e.to_string())?
-        .filter_map(Result::ok)
-        .collect();
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .collect();
 
-    Ok(ExploreCategoryItemsResult {
-        key: category_key,
-        label: label.to_string(),
-        total_count,
-        items,
+        Ok(ExploreCategoryItemsResult {
+            key: category_key,
+            label: label.to_string(),
+            total_count,
+            items,
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1219,46 +1480,40 @@ pub async fn ai_ask_photos(
 ) -> Result<AskPhotosResult, String> {
     state.ask_cancel.store(false, Ordering::Relaxed);
     let cancel = state.ask_cancel.clone();
-    let hits = hybrid_search_internal(&state, &question, 30)?;
+    let hits = hybrid_search_async(&state, &question, 30).await?;
     let pref = preferred_provider.unwrap_or_else(|| "auto".to_string());
-    let summary_names: Vec<String> = hits.iter().take(6).map(|h| h.id.clone()).collect();
     let count = hits.len();
+    let ctx_lines: Vec<String> = hits
+        .iter()
+        .take(8)
+        .map(|h| {
+            let sn = h.snippet.as_deref().unwrap_or("").trim();
+            if sn.is_empty() {
+                format!("- {} ({})", h.id, h.match_kind)
+            } else {
+                format!("- {} ({}): {}", h.id, h.match_kind, sn)
+            }
+        })
+        .collect();
     let prompt = format!(
-        "You are FOTOSK's photo archive assistant. User asked: \"{question}\". Found {count} matching photos locally. Answer concisely in 2 sentences."
+        "You are FOTOSK's photo archive assistant. User asked: \"{question}\". Found {count} matching items locally.\nMatches:\n{}\nAnswer concisely in 2 sentences based on these local matches.",
+        if ctx_lines.is_empty() { "None".to_string() } else { ctx_lines.join("\n") }
     );
 
-    let run_cli = |bin_path: String, args: Vec<String>| async move {
-        tokio::task::spawn_blocking(move || {
-            let out = std::process::Command::new(bin_path).args(&args).output().ok()?;
-            if out.status.success() {
-                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !s.is_empty() {
-                    return Some(s);
-                }
-            }
-            None
-        })
-        .await
-        .ok()
-        .flatten()
+    let mut cli_err: Option<String> = None;
+    let run_cli = |prov: &'static str, bin_path: String, pr: String| async move {
+        let fut = tokio::task::spawn_blocking(move || run_cli_prompt(prov, &bin_path, &pr, None));
+        match tokio::time::timeout(std::time::Duration::from_secs(45), fut).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err(format!("{prov} CLI timed out after 45s")),
+        }
     };
 
     if !cancel.load(Ordering::Relaxed) && pref == "antigravity" {
         if let Some(bin) = which_exists("agy").or_else(|| which_exists("antigravity")) {
-            if let Some(ans) = run_cli(
-                bin,
-                vec![
-                    "-p".to_string(),
-                    prompt.clone(),
-                    "--output-format".to_string(),
-                    "text".to_string(),
-                    "--print-timeout".to_string(),
-                    "45s".to_string(),
-                ],
-            )
-            .await
-            {
-                if !cancel.load(Ordering::Relaxed) {
+            match run_cli("antigravity", bin, prompt.clone()).await {
+                Ok(ans) if !cancel.load(Ordering::Relaxed) => {
                     return Ok(AskPhotosResult {
                         question,
                         answer: ans,
@@ -1268,14 +1523,18 @@ pub async fn ai_ask_photos(
                         citations: hits,
                     });
                 }
+                Err(e) => cli_err = Some(e),
+                _ => {}
             }
+        } else {
+            cli_err = Some("Antigravity CLI (`agy`) is not installed (open Antigravity IDE > Install `agy` CLI)".to_string());
         }
     }
 
     if !cancel.load(Ordering::Relaxed) && pref == "codex" {
         if let Some(bin) = which_exists("codex") {
-            if let Some(ans) = run_cli(bin, vec!["exec".to_string(), prompt.clone()]).await {
-                if !cancel.load(Ordering::Relaxed) {
+            match run_cli("codex", bin, prompt.clone()).await {
+                Ok(ans) if !cancel.load(Ordering::Relaxed) => {
                     return Ok(AskPhotosResult {
                         question,
                         answer: ans,
@@ -1285,19 +1544,18 @@ pub async fn ai_ask_photos(
                         citations: hits,
                     });
                 }
+                Err(e) => cli_err = Some(format!("Codex CLI failed: {e}")),
+                _ => {}
             }
+        } else {
+            cli_err = Some("codex CLI not found in PATH or Homebrew".to_string());
         }
     }
 
     if !cancel.load(Ordering::Relaxed) && pref == "claude" {
         if let Some(bin) = which_exists("claude") {
-            if let Some(ans) = run_cli(
-                bin,
-                vec!["-p".to_string(), "--output-format".to_string(), "text".to_string(), prompt.clone()],
-            )
-            .await
-            {
-                if !cancel.load(Ordering::Relaxed) {
+            match run_cli("claude", bin, prompt.clone()).await {
+                Ok(ans) if !cancel.load(Ordering::Relaxed) => {
                     return Ok(AskPhotosResult {
                         question,
                         answer: ans,
@@ -1307,7 +1565,11 @@ pub async fn ai_ask_photos(
                         citations: hits,
                     });
                 }
+                Err(e) => cli_err = Some(format!("Claude CLI failed: {e}")),
+                _ => {}
             }
+        } else {
+            cli_err = Some("claude CLI not found in PATH or ~/.local/bin".to_string());
         }
     }
 
@@ -1477,13 +1739,12 @@ pub async fn ai_ask_photos(
     } else if count == 0 {
         format!("No matching items found locally for \"{question}\". Try indexing Offline OCR & CLIP or searching by place/year.")
     } else {
-        format!(
-            "Found {count} matching items locally for \"{question}\". Showing top matches ({}).",
-            summary_names.len()
-        )
+        format!("Found {count} matching items locally for \"{question}\". Showing top {count} matches.")
     };
     let fb_note = if cancelled {
         Some("Stopped by user".to_string())
+    } else if cli_err.is_some() {
+        cli_err.map(|e| format!("{e} — showing Offline Smart Match results"))
     } else if pref == "antigravity" {
         Some("Antigravity CLI (agy) not installed or timed out — showing Offline Smart Match results".to_string())
     } else if pref != "auto" && pref != "offline" {

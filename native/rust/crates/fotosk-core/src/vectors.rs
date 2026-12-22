@@ -33,6 +33,17 @@ pub fn cosine_sim_slice(a: &[f32], b: &[f32]) -> f32 {
 
 /// Computes top-K cosine similarity hits across a contiguous f32 byte matrix `[N x dim]` in parallel.
 pub fn search_top_k_f32_bytes(query: &[f32], packed_matrix_bytes: &[u8], top_k: usize) -> Vec<VectorScore> {
+    search_top_k_filtered_f32_bytes(query, packed_matrix_bytes, top_k, f32::NEG_INFINITY, 0.0)
+}
+
+/// Computes top-K cosine similarity hits enforcing both an absolute floor and a median-contrast floor.
+pub fn search_top_k_filtered_f32_bytes(
+    query: &[f32],
+    packed_matrix_bytes: &[u8],
+    top_k: usize,
+    min_score: f32,
+    min_margin_above_median: f32,
+) -> Vec<VectorScore> {
     let dim = query.len();
     if dim == 0 || top_k == 0 {
         return Vec::new();
@@ -85,6 +96,21 @@ pub fn search_top_k_f32_bytes(query: &[f32], packed_matrix_bytes: &[u8], top_k: 
         })
         .collect();
 
+    let effective_floor = if min_margin_above_median > 0.0 && scores.len() >= 8 {
+        let mid = scores.len() / 2;
+        scores.select_nth_unstable_by(mid, |a, b| {
+            a.score.partial_cmp(&b.score).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let median = scores[mid].score;
+        min_score.max(median + min_margin_above_median)
+    } else {
+        min_score
+    };
+
+    if effective_floor.is_finite() {
+        scores.retain(|s| s.score >= effective_floor);
+    }
+
     if scores.len() > top_k {
         scores.select_nth_unstable_by(top_k - 1, |a, b| {
             b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal)
@@ -93,4 +119,30 @@ pub fn search_top_k_f32_bytes(query: &[f32], packed_matrix_bytes: &[u8], top_k: 
     }
     scores.sort_unstable_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
     scores
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filtered_vector_search_rejects_uniform_low_similarity_noise() {
+        let query = [1.0f32, 0.0, 0.0, 0.0];
+        let mut packed = Vec::new();
+        for i in 0..10 {
+            let v: [f32; 4] = if i == 9 { [0.22, 0.97, 0.0, 0.0] } else { [0.11, 0.99, 0.0, 0.0] };
+            for f in v {
+                packed.extend_from_slice(&f.to_le_bytes());
+            }
+        }
+        assert!(search_top_k_filtered_f32_bytes(&query, &packed, 10, 0.243, 0.14).is_empty());
+
+        packed.extend_from_slice(&0.30f32.to_le_bytes());
+        packed.extend_from_slice(&0.95f32.to_le_bytes());
+        packed.extend_from_slice(&0.0f32.to_le_bytes());
+        packed.extend_from_slice(&0.0f32.to_le_bytes());
+        let hits = search_top_k_filtered_f32_bytes(&query, &packed, 10, 0.243, 0.14);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].index, 10);
+    }
 }

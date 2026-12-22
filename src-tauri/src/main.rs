@@ -193,8 +193,8 @@ fn main() {
             }));
             std::thread::spawn(move || {
                 let _ = cache_manager::enforce_cache_budgets(&app_supp);
-                let _ = h_clone.block_on_call("watchVolumes", serde_json::json!({}));
-                let _ = h_clone.block_on_call("watchDevices", serde_json::json!({}));
+                let _ = h_clone.block_on_call("watch_volumes", serde_json::json!({}));
+                let _ = h_clone.block_on_call("watch_devices", serde_json::json!({}));
                 if let Ok(conn) = open_library_db(&app_supp) {
                     commands_drives::sync_volumes_from_helper(&conn, &h_clone);
                 }

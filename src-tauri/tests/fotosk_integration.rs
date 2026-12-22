@@ -313,3 +313,91 @@ fn pure_rust_metadata_phash_dupes_and_thumb_pipeline() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn recluster_all_works_with_canonical_faces_schema_and_restores_scan_ts() {
+    let dir = temp_test_dir("recluster_schema");
+    let conn = open_library_db(&dir).expect("open_library_db");
+    conn.execute(
+        "INSERT INTO volumes (volume_id, display_name, fs_type, is_external, is_read_only, last_mount_path, is_online, last_seen_at)
+         VALUES ('v1', 'Photos', 'ntfs', 1, 0, '/tmp', 1, 1000)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO watch_roots (root_id, volume_id, relative_root_path, label) VALUES ('r1', 'v1', '', 'Photos')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO media_items (
+            media_id, volume_id, root_id, relative_path, filename, extension, sniffed_mime,
+            media_type, size_bytes, fs_mtime_ns, partial_hash_xxh3, width, height, aspect_ratio,
+            date_source, date_confidence, is_trashed, is_hidden_companion, presence_state, indexed_at, face_scanned_at
+         ) VALUES ('m1', 'v1', 'r1', 'a.jpg', 'a.jpg', '.jpg', 'image/jpeg', 'photo', 100, 1, 'h1', 10, 10, 1.0, 'exif', 1.0, 0, 0, 'online', 5555, NULL)",
+        [],
+    )
+    .unwrap();
+
+    let mut emb = vec![0u8; 512 * 4];
+    emb[..4].copy_from_slice(&1.0f32.to_le_bytes());
+    conn.execute(
+        "INSERT INTO faces (face_id, media_id, cluster_id, bbox_norm_json, quality_score, embedding_blob, is_manual_override, created_at)
+         VALUES ('f1', 'm1', NULL, '{\"x\":0.1,\"y\":0.1,\"w\":0.2,\"h\":0.2}', 0.9, ?1, 0, 1000)",
+        rusqlite::params![emb],
+    )
+    .unwrap();
+
+    let (clusters, assigned) = fotosk_lib::commands_people::recluster_all_conn(&conn);
+    assert_eq!(clusters, 1);
+    assert_eq!(assigned, 1);
+    let restored_ts: Option<i64> = conn
+        .query_row("SELECT face_scanned_at FROM media_items WHERE media_id = 'm1'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(restored_ts, Some(5555));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fts_strict_and_prevents_good_morning_matching_baked_goods() {
+    let dir = temp_test_dir("fts_good_morning");
+    let conn = open_library_db(&dir).expect("open_library_db");
+    conn.execute(
+        "INSERT INTO volumes (volume_id, display_name, fs_type, is_external, is_read_only, last_mount_path, is_online, last_seen_at)
+         VALUES ('v1', 'Photos', 'apfs', 0, 0, '/tmp', 1, 1000)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO watch_roots (root_id, volume_id, relative_root_path, label) VALUES ('r1', 'v1', '', 'Root')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO media_items (
+            media_id, volume_id, root_id, relative_path, filename, extension, sniffed_mime,
+            media_type, size_bytes, fs_mtime_ns, partial_hash_xxh3, width, height, aspect_ratio,
+            date_source, date_confidence, is_trashed, is_hidden_companion, presence_state, indexed_at
+         ) VALUES ('m_cake', 'v1', 'r1', 'bday.jpg', 'IMG_0656.HEIC', '.heic', 'image/heic', 'photo', 100, 1, 'h', 10, 10, 1.0, 'exif', 1.0, 0, 0, 'online', 1000)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO ai_annotations (media_id, provider_tier, labels_json, caption, ocr_text, updated_at)
+         VALUES ('m_cake', 'tier_a_vision', '[\"people\",\"food\",\"baked_goods\",\"cake\"]', '', 'Happy Birthday', 1000)",
+        [],
+    )
+    .unwrap();
+    rebuild_fts_row(&conn, "m_cake");
+
+    let (exact_gm, prefix_gm) = fotosk_core::build_fts_match_queries("good morning");
+    let gm_exact_cnt: i64 = conn
+        .query_row("SELECT COUNT(*) FROM media_fts WHERE media_fts MATCH ?1", [exact_gm.as_deref().unwrap()], |r| r.get(0))
+        .unwrap();
+    let gm_prefix_cnt: i64 = conn
+        .query_row("SELECT COUNT(*) FROM media_fts WHERE media_fts MATCH ?1", [prefix_gm.as_deref().unwrap()], |r| r.get(0))
+        .unwrap();
+    assert_eq!(gm_exact_cnt, 0);
+    assert_eq!(gm_prefix_cnt, 0);
+    let _ = fs::remove_dir_all(&dir);
+}

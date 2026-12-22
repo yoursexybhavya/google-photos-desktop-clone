@@ -231,6 +231,51 @@ pub fn validate_email_precheck(raw: &str) -> EmailCheckResult {
     }
 }
 
+const SEARCH_STOP_WORDS: &[&str] = &[
+    "a", "an", "the", "of", "in", "on", "at", "for", "to", "with", "and", "or", "my", "me",
+    "show", "find", "all", "any", "from", "photo", "photos", "pic", "pics", "picture", "pictures",
+    "image", "images",
+];
+
+/// Builds strict `(exact_and_query, prefix_and_query)` FTS5 MATCH expressions.
+/// Multi-word queries require `AND` across content words so `"good morning"` never matches `"baked_goods"` alone.
+pub fn build_fts_match_queries(raw: &str) -> (Option<String>, Option<String>) {
+    let mut terms = Vec::new();
+    for tok in raw.split_whitespace() {
+        let clean: String = tok
+            .chars()
+            .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        if clean.is_empty() {
+            continue;
+        }
+        let lower = clean.to_ascii_lowercase();
+        if !SEARCH_STOP_WORDS.contains(&lower.as_str()) {
+            terms.push(clean);
+        }
+    }
+    if terms.is_empty() {
+        return (None, None);
+    }
+    let exact = terms
+        .iter()
+        .map(|t| format!("\"{t}\""))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let prefix = if terms.iter().all(|t| t.chars().count() >= 3) {
+        Some(
+            terms
+                .iter()
+                .map(|t| format!("\"{t}\"*"))
+                .collect::<Vec<_>>()
+                .join(" AND "),
+        )
+    } else {
+        None
+    };
+    (Some(exact), prefix)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,5 +298,11 @@ mod tests {
         assert_eq!(normalize_email("Test.User+tag@gmail.com"), "testuser@gmail.com");
         assert!(!validate_email_precheck("spam@mailinator.com").ok);
         assert!(validate_email_precheck("krishna.dev+test@gmail.com").ok);
+
+        let (ex, px) = build_fts_match_queries("good morning");
+        assert_eq!(ex.as_deref(), Some("\"good\" AND \"morning\""));
+        assert_eq!(px.as_deref(), Some("\"good\"* AND \"morning\"*"));
+        let (sx, _) = build_fts_match_queries("show me sunset photos");
+        assert_eq!(sx.as_deref(), Some("\"sunset\""));
     }
 }

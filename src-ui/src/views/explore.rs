@@ -411,6 +411,8 @@ pub fn ExploreView(
                         let need_key = matches!(cur_p.as_str(), "gemini" | "openai" | "anthropic")
                             && sn.as_ref().map(|x| !x.tier_c.iter().any(|c| c.id == cur_p && c.has_key)).unwrap_or(false);
                         let ollama_ready = sn.as_ref().map(|x| x.tier_b.iter().any(|b| b.id == "ollama" && b.authenticated)).unwrap_or(false);
+                        let codex_ready = sn.as_ref().map(|x| x.tier_b.iter().any(|b| b.id == "codex" && b.authenticated)).unwrap_or(false);
+                        let claude_ready = sn.as_ref().map(|x| x.tier_b.iter().any(|b| b.id == "claude" && b.authenticated)).unwrap_or(false);
                         let agy_ready = sn.as_ref().map(|x| x.tier_b.iter().any(|b| b.id == "antigravity" && b.authenticated)).unwrap_or(false);
 
                         view! {
@@ -444,9 +446,9 @@ pub fn ExploreView(
                                         <option value="gemini">"Gemini API"</option>
                                         <option value="openai">"OpenAI API"</option>
                                         <option value="anthropic">"Anthropic API"</option>
-                                        <option value="codex">"Codex CLI"</option>
-                                        <option value="claude">"Claude Code CLI"</option>
-                                        <option value="antigravity">{if agy_ready { "Antigravity CLI (agy Ready)" } else { "Antigravity CLI (agy)" }}</option>
+                                        <option value="codex">{if codex_ready { "Codex CLI (Ready)" } else { "Codex CLI (Not installed)" }}</option>
+                                        <option value="claude">{if claude_ready { "Claude Code CLI (Ready)" } else { "Claude Code CLI (Not installed)" }}</option>
+                                        <option value="antigravity">{if agy_ready { "Antigravity CLI (agy Ready)" } else { "Antigravity CLI (agy · Not installed)" }}</option>
                                     </select>
                                     {move || if ask_loading.get() {
                                         view! {

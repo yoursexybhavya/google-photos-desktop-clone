@@ -23,6 +23,7 @@ pub fn PeopleGridView(
     let scan_status = RwSignal::new(None::<FaceScanStatus>);
     let reclustering = RwSignal::new(false);
     let resetting = RwSignal::new(false);
+    let confirm_rebuild = RwSignal::new(false);
     let status_msg = RwSignal::new(None::<String>);
 
     let reload = move || {
@@ -144,22 +145,43 @@ pub fn PeopleGridView(
                                                         });
                                                     }
                                                 ><Icon name="people" size=14 />"Re-cluster"</button>
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-sm"
-                                                    disabled=move || resetting.get() || reclustering.get()
-                                                    on:click=move |_| {
-                                                        resetting.set(true);
-                                                        spawn_local(async move {
-                                                            if let Ok(ns) = tauri_call::<FaceScanStatus>("people_reset_scan").await {
-                                                                scan_status.set(Some(ns));
-                                                                status_msg.set(Some("Face index reset. Click Scan Faces to rebuild.".to_string()));
-                                                            }
-                                                            resetting.set(false);
-                                                            reload();
-                                                        });
-                                                    }
-                                                ><Icon name="refresh" size=14 />"Rebuild Faces"</button>
+                                                {move || if confirm_rebuild.get() {
+                                                    view! {
+                                                        <div style="display:inline-flex;align-items:center;gap:6px">
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-danger btn-sm"
+                                                                disabled=move || resetting.get()
+                                                                on:click=move |_| {
+                                                                    confirm_rebuild.set(false);
+                                                                    resetting.set(true);
+                                                                    spawn_local(async move {
+                                                                        if let Ok(ns) = tauri_call::<FaceScanStatus>("people_reset_scan").await {
+                                                                            scan_status.set(Some(ns));
+                                                                            status_msg.set(Some("Face index reset. Click Scan Faces to rebuild.".to_string()));
+                                                                        }
+                                                                        resetting.set(false);
+                                                                        reload();
+                                                                    });
+                                                                }
+                                                            >"Confirm Rescan All"</button>
+                                                            <button
+                                                                type="button"
+                                                                class="btn btn-sm"
+                                                                on:click=move |_| confirm_rebuild.set(false)
+                                                            >"Cancel"</button>
+                                                        </div>
+                                                    }.into_any()
+                                                } else {
+                                                    view! {
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-sm"
+                                                            disabled=move || resetting.get() || reclustering.get()
+                                                            on:click=move |_| confirm_rebuild.set(true)
+                                                        ><Icon name="refresh" size=14 />"Rebuild Faces"</button>
+                                                    }.into_any()
+                                                }}
                                             </>
                                         })}
 

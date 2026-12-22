@@ -1,5 +1,5 @@
 use crate::commands_timeline::rebuild_fts_row;
-use crate::db::{open_library_db, AppState};
+use crate::db::{open_library_db, open_readonly_library_db, AppState};
 use crate::media_server::media_url;
 use crate::models::{
     DedupeScanStatus, DrivesSnapshot, DuplicateGroupRecord, DuplicateMember, RealtimeScanStatus,
@@ -27,13 +27,18 @@ fn free_bytes_for_path(p: &str) -> Option<i64> {
 }
 
 pub fn sync_volumes_from_helper(conn: &Connection, helper: &crate::helper::HelperClient) {
-    let Ok(val) = helper.block_on_call("listVolumes", json!({})) else {
+    let Ok(val) = helper.block_on_call("list_volumes", json!({})) else {
         return;
     };
+    apply_volumes_snapshot(conn, &val);
+}
+
+fn apply_volumes_snapshot(conn: &Connection, val: &Value) {
     let Some(arr) = val.as_array() else {
         return;
     };
     let now = Utc::now().timestamp_millis();
+    let _ = conn.execute_batch("BEGIN IMMEDIATE;");
     let _ = conn.execute("UPDATE volumes SET is_online = 0 WHERE is_external = 1", []);
     for v in arr {
         let Some(vid) = v.get("volumeId").and_then(|x| x.as_str()) else {
@@ -71,88 +76,99 @@ pub fn sync_volumes_from_helper(conn: &Connection, helper: &crate::helper::Helpe
         "UPDATE media_items SET presence_state = 'drive_offline' WHERE volume_id IN (SELECT volume_id FROM volumes WHERE is_online = 0) AND presence_state = 'online'",
         [],
     );
+    let _ = conn.execute_batch("COMMIT;");
 }
 
 #[tauri::command]
-pub fn drives_list(state: State<'_, AppState>) -> Result<DrivesSnapshot, String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    sync_volumes_from_helper(&conn, &state.helper);
-
-    let mut vols = Vec::new();
-    {
-        let mut stmt = conn
-            .prepare(
-                "SELECT v.volume_id, v.display_name, v.fs_type, v.is_external, v.is_read_only,
-                        v.last_mount_path, v.total_bytes, v.is_online, v.last_seen_at,
-                        COALESCE((SELECT SUM(m.size_bytes) FROM media_items m WHERE m.volume_id = v.volume_id AND m.is_trashed = 0), 0)
-                 FROM volumes v
-                 WHERE v.is_external = 1 OR EXISTS (SELECT 1 FROM watch_roots w WHERE w.volume_id = v.volume_id)
-                 ORDER BY v.is_online DESC, v.is_external DESC, v.display_name ASC",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |r| {
-                let mp: Option<String> = r.get(5)?;
-                let online: i64 = r.get(7)?;
-                let free = if online != 0 {
-                    mp.as_deref().and_then(free_bytes_for_path)
-                } else {
-                    None
-                };
-                Ok(VolumeRecord {
-                    volume_id: r.get(0)?,
-                    display_name: r.get(1)?,
-                    fs_type: r.get(2)?,
-                    is_external: r.get::<_, i64>(3)? != 0,
-                    is_read_only: r.get::<_, i64>(4)? != 0,
-                    last_mount_path: mp,
-                    total_bytes: r.get(6)?,
-                    free_bytes: free,
-                    indexed_media_bytes: Some(r.get(9)?),
-                    is_online: online != 0,
-                    last_seen_at: r.get(8)?,
-                })
-            })
-            .map_err(|e| e.to_string())?;
-        for r in rows.flatten() {
-            vols.push(r);
+pub async fn drives_list(state: State<'_, AppState>) -> Result<DrivesSnapshot, String> {
+    let app_support = state.app_support_dir.clone();
+    // Query helper OUTSIDE any SQLite mutex lock so slow drives never block UI IPC calls.
+    let vols_val = state.helper.call("list_volumes", json!({})).await.ok();
+    tokio::task::spawn_blocking(move || {
+        if let Some(ref val) = vols_val {
+            if let Ok(wconn) = open_library_db(&app_support) {
+                apply_volumes_snapshot(&wconn, val);
+            }
         }
-    }
-
-    let mut roots = Vec::new();
-    {
-        let mut stmt = conn
-            .prepare(
-                "SELECT w.root_id, w.volume_id, w.relative_root_path, w.label, w.auto_scan, w.last_scan_at,
-                        COUNT(CASE WHEN m.is_trashed = 0 AND m.is_hidden_companion = 0 THEN 1 ELSE NULL END),
-                        COUNT(CASE WHEN m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'online' THEN 1 ELSE NULL END)
-                 FROM watch_roots w LEFT JOIN media_items m ON m.root_id = w.root_id
-                 GROUP BY w.root_id ORDER BY w.label ASC",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok(WatchRootRecord {
-                    root_id: r.get(0)?,
-                    volume_id: r.get(1)?,
-                    relative_root_path: r.get(2)?,
-                    label: r.get(3)?,
-                    auto_scan: r.get::<_, i64>(4)? != 0,
-                    last_scan_at: r.get(5)?,
-                    media_count: r.get(6)?,
-                    offline_count: r.get(7)?,
+        let conn = open_readonly_library_db(&app_support).map_err(|e| e.to_string())?;
+        let mut vols = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT v.volume_id, v.display_name, v.fs_type, v.is_external, v.is_read_only,
+                            v.last_mount_path, v.total_bytes, v.is_online, v.last_seen_at,
+                            COALESCE((SELECT SUM(m.size_bytes) FROM media_items m WHERE m.volume_id = v.volume_id AND m.is_trashed = 0), 0)
+                     FROM volumes v
+                     WHERE v.is_external = 1 OR EXISTS (SELECT 1 FROM watch_roots w WHERE w.volume_id = v.volume_id)
+                     ORDER BY v.is_online DESC, v.is_external DESC, v.display_name ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| {
+                    let mp: Option<String> = r.get(5)?;
+                    let online: i64 = r.get(7)?;
+                    let free = if online != 0 {
+                        mp.as_deref().and_then(free_bytes_for_path)
+                    } else {
+                        None
+                    };
+                    Ok(VolumeRecord {
+                        volume_id: r.get(0)?,
+                        display_name: r.get(1)?,
+                        fs_type: r.get(2)?,
+                        is_external: r.get::<_, i64>(3)? != 0,
+                        is_read_only: r.get::<_, i64>(4)? != 0,
+                        last_mount_path: mp,
+                        total_bytes: r.get(6)?,
+                        free_bytes: free,
+                        indexed_media_bytes: Some(r.get(9)?),
+                        is_online: online != 0,
+                        last_seen_at: r.get(8)?,
+                    })
                 })
-            })
-            .map_err(|e| e.to_string())?;
-        for r in rows.flatten() {
-            roots.push(r);
+                .map_err(|e| e.to_string())?;
+            for r in rows.flatten() {
+                vols.push(r);
+            }
         }
-    }
 
-    Ok(DrivesSnapshot {
-        volumes: vols,
-        watch_roots: roots,
+        let mut roots = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT w.root_id, w.volume_id, w.relative_root_path, w.label, w.auto_scan, w.last_scan_at,
+                            COUNT(CASE WHEN m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' THEN 1 ELSE NULL END),
+                            COUNT(CASE WHEN m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state = 'drive_offline' THEN 1 ELSE NULL END)
+                     FROM watch_roots w LEFT JOIN media_items m ON m.root_id = w.root_id
+                     GROUP BY w.root_id ORDER BY w.label ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(WatchRootRecord {
+                        root_id: r.get(0)?,
+                        volume_id: r.get(1)?,
+                        relative_root_path: r.get(2)?,
+                        label: r.get(3)?,
+                        auto_scan: r.get::<_, i64>(4)? != 0,
+                        last_scan_at: r.get(5)?,
+                        media_count: r.get(6)?,
+                        offline_count: r.get(7)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            for r in rows.flatten() {
+                roots.push(r);
+            }
+        }
+
+        Ok(DrivesSnapshot {
+            volumes: vols,
+            watch_roots: roots,
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 pub fn scan_root_internal(
@@ -203,6 +219,7 @@ pub fn scan_root_internal(
         }
     }
 
+    let _ = conn.execute_batch("BEGIN IMMEDIATE;");
     let mut stat_matched = 0i64;
     let mut seen_rels = HashSet::new();
     let mut to_index = Vec::new();
@@ -234,7 +251,7 @@ pub fn scan_root_internal(
             .collect();
         let mut helper_by_path: HashMap<String, Value> = HashMap::new();
         for batch_paths in fallback_paths.chunks(32) {
-            if let Ok(Value::Array(arr)) = helper.block_on_call("extractMetadataBatch", json!({ "paths": batch_paths })) {
+            if let Ok(Value::Array(arr)) = helper.block_on_call("extract_metadata", json!({ "paths": batch_paths })) {
                 for item in arr {
                     if let Some(p) = item.get("path").and_then(|v| v.as_str()) {
                         helper_by_path.insert(p.to_string(), item);
@@ -373,6 +390,7 @@ pub fn scan_root_internal(
     }
 
     let _ = conn.execute("UPDATE watch_roots SET last_scan_at = ?1 WHERE root_id = ?2", params![now, root_id]);
+    let _ = conn.execute_batch("COMMIT;");
     Ok(ScanSummary {
         root_id: root_id.to_string(),
         volume_id,
@@ -495,14 +513,15 @@ pub fn drives_pick_folder() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-pub fn drives_add_watch_root(
+pub async fn drives_add_watch_root(
     app: AppHandle,
     state: State<'_, AppState>,
     folder_path: String,
 ) -> Result<ScanSummary, String> {
     let resolved = state
         .helper
-        .block_on_call("resolveVolume", json!({ "path": folder_path }))?;
+        .call("resolve_volume", json!({ "path": &folder_path }))
+        .await?;
     let vid = resolved.get("volumeId").and_then(|v| v.as_str()).ok_or("Missing volumeId")?.to_string();
     let dname = resolved.get("displayName").and_then(|v| v.as_str()).unwrap_or("Volume").to_string();
     let fs_type = resolved.get("fsType").and_then(|v| v.as_str()).unwrap_or("apfs").to_string();
@@ -516,9 +535,11 @@ pub fn drives_add_watch_root(
         .unwrap_or_else(|| dname.clone());
     let root_id = uuid::Uuid::new_v4().to_string();
     let now = Utc::now().timestamp_millis();
+    let app_support = state.app_support_dir.clone();
+    let helper = state.helper.clone();
 
-    let summary = {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let summary = tokio::task::spawn_blocking(move || {
+        let conn = open_library_db(&app_support).map_err(|e| e.to_string())?;
         conn.execute(
             "INSERT INTO volumes (volume_id, display_name, fs_type, is_external, is_read_only, last_mount_path, is_online, last_seen_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)
@@ -538,8 +559,10 @@ pub fn drives_add_watch_root(
                 |r| r.get(0),
             )
             .map_err(|e| e.to_string())?;
-        scan_root_internal(&conn, &state.helper, &actual_rid)?
-    };
+        scan_root_internal(&conn, &helper, &actual_rid)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let _ = app.emit("drives:updated", ());
     Ok(summary)
 }
@@ -724,11 +747,14 @@ pub fn organize_copy_items_to_drive(
 }
 
 #[tauri::command]
-pub fn organize_list_devices(state: State<'_, AppState>) -> Result<Value, String> {
+pub async fn organize_list_devices(state: State<'_, AppState>) -> Result<Value, String> {
     let helper_devs = state
         .helper
-        .block_on_call("listConnectedDevices", json!({}))
-        .unwrap_or_else(|_| json!([]));
+        .call("list_connected_devices", json!({}))
+        .await
+        .ok()
+        .and_then(|v| v.get("devices").cloned().or(Some(v)))
+        .unwrap_or_else(|| json!([]));
     Ok(json!({
         "devices": helper_devs,
         "adbAvailable": false,
@@ -819,13 +845,16 @@ pub fn organize_execute_drive(app: AppHandle, state: State<'_, AppState>, opts: 
 }
 
 #[tauri::command]
-pub fn organize_plan_device_import(state: State<'_, AppState>, opts: Value) -> Result<Value, String> {
-    let device_id = opts.get("deviceId").and_then(|v| v.as_str()).unwrap_or("");
-    let target_root = opts.get("targetRoot").and_then(|v| v.as_str()).unwrap_or("");
+pub async fn organize_plan_device_import(state: State<'_, AppState>, opts: Value) -> Result<Value, String> {
+    let device_id = opts.get("deviceId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let target_root = opts.get("targetRoot").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let items = state
         .helper
-        .block_on_call("scanDeviceMedia", json!({ "deviceId": device_id }))
-        .unwrap_or_else(|_| json!([]));
+        .call("scan_device_media", json!({ "deviceId": &device_id }))
+        .await
+        .ok()
+        .and_then(|v| v.get("items").cloned().or(Some(v)))
+        .unwrap_or_else(|| json!([]));
     let arr = items.as_array().cloned().unwrap_or_default();
     let plan_id = uuid::Uuid::new_v4().to_string();
     let plan_dir = state.app_support_dir.join("organize-jobs");
@@ -857,13 +886,13 @@ pub fn organize_plan_device_import(state: State<'_, AppState>, opts: Value) -> R
 }
 
 #[tauri::command]
-pub fn organize_execute_device_import(app: AppHandle, state: State<'_, AppState>, opts: Value) -> Result<Value, String> {
+pub async fn organize_execute_device_import(app: AppHandle, state: State<'_, AppState>, opts: Value) -> Result<Value, String> {
     let plan_id = opts.get("planId").and_then(|v| v.as_str()).unwrap_or("");
     let plan_path = state.app_support_dir.join("organize-jobs").join(format!("{plan_id}.json"));
     let raw = std::fs::read_to_string(plan_path).map_err(|e| e.to_string())?;
     let plan: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-    let device_id = plan.get("sourceDir").and_then(|v| v.as_str()).unwrap_or("");
-    let target_root = plan.get("targetRoot").and_then(|v| v.as_str()).unwrap_or("");
+    let device_id = plan.get("sourceDir").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let target_root = plan.get("targetRoot").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let entries = plan.get("entries").and_then(|v| v.as_array()).cloned().unwrap_or_default();
     let job_id = uuid::Uuid::new_v4().to_string();
     let total = entries.len();
@@ -876,15 +905,15 @@ pub fn organize_execute_device_import(app: AppHandle, state: State<'_, AppState>
         }
         let item_id = item.get("itemId").and_then(|v| v.as_str()).unwrap_or("");
         let fname = item.get("filename").and_then(|v| v.as_str()).unwrap_or("photo.jpg");
-        match state.helper.block_on_call(
-            "downloadDeviceItem",
+        match state.helper.call(
+            "download_device_item",
             json!({
-                "deviceId": device_id,
+                "deviceId": &device_id,
                 "itemId": item_id,
-                "destDir": target_root,
+                "destDir": &target_root,
                 "destFilename": fname
             }),
-        ) {
+        ).await {
             Ok(res) => {
                 copied.push(json!({
                     "filename": fname,
@@ -1233,44 +1262,49 @@ pub fn dupes_run_scan(app: AppHandle, state: State<'_, AppState>) -> Result<Dedu
 }
 
 #[tauri::command]
-pub fn dupes_list_groups(state: State<'_, AppState>) -> Result<Vec<DuplicateGroupRecord>, String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
+pub async fn dupes_list_groups(state: State<'_, AppState>) -> Result<Vec<DuplicateGroupRecord>, String> {
+    let app_support = state.app_support_dir.clone();
     let port = state.media_port;
-    let tok = &state.media_token;
-    let stacks: Vec<(String, String, String)> = conn
-        .prepare("SELECT stack_id, stack_type, top_pick_media_id FROM media_stacks WHERE stack_type IN ('exact_dup', 'near_dup') ORDER BY created_at DESC")
-        .ok()
-        .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok().map(|it| it.filter_map(Result::ok).collect()))
-        .unwrap_or_default();
+    let tok = state.media_token.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = open_readonly_library_db(&app_support).map_err(|e| e.to_string())?;
+        let stacks: Vec<(String, String, String)> = conn
+            .prepare("SELECT stack_id, stack_type, top_pick_media_id FROM media_stacks WHERE stack_type IN ('exact_dup', 'near_dup') ORDER BY created_at DESC")
+            .ok()
+            .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok().map(|it| it.filter_map(Result::ok).collect()))
+            .unwrap_or_default();
 
-    let mut out = Vec::new();
-    for (sid, stype, top) in stacks {
-        let mut stmt = conn
-            .prepare("SELECT media_id, filename, size_bytes FROM media_items WHERE stack_id = ?1 AND is_trashed = 0")
-            .map_err(|e| e.to_string())?;
-        let members: Vec<DuplicateMember> = stmt
-            .query_map([&sid], |r| {
-                let id: String = r.get(0)?;
-                Ok(DuplicateMember {
-                    thumb_url: media_url(port, tok, &id, "grid", false, None),
-                    media_id: id,
-                    filename: r.get(1)?,
-                    size_bytes: r.get(2)?,
+        let mut out = Vec::new();
+        for (sid, stype, top) in stacks {
+            let mut stmt = conn
+                .prepare("SELECT media_id, filename, size_bytes FROM media_items WHERE stack_id = ?1 AND is_trashed = 0")
+                .map_err(|e| e.to_string())?;
+            let members: Vec<DuplicateMember> = stmt
+                .query_map([&sid], |r| {
+                    let id: String = r.get(0)?;
+                    Ok(DuplicateMember {
+                        thumb_url: media_url(port, &tok, &id, "grid", false, None),
+                        media_id: id,
+                        filename: r.get(1)?,
+                        size_bytes: r.get(2)?,
+                    })
                 })
-            })
-            .map_err(|e| e.to_string())?
-            .filter_map(Result::ok)
-            .collect();
-        if members.len() > 1 {
-            out.push(DuplicateGroupRecord {
-                stack_id: sid,
-                stack_type: stype,
-                top_pick_media_id: top,
-                members,
-            });
+                .map_err(|e| e.to_string())?
+                .filter_map(Result::ok)
+                .collect();
+            if members.len() > 1 {
+                out.push(DuplicateGroupRecord {
+                    stack_id: sid,
+                    stack_type: stype,
+                    top_pick_media_id: top,
+                    members,
+                });
+            }
         }
-    }
-    Ok(out)
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

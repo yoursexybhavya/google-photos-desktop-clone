@@ -495,14 +495,24 @@ pub fn DrivesView(#[prop(into)] on_mutated: Callback<()>) -> impl IntoView {
                                                     <div class="dc-sub tnum">{format!("{} items · Updated {}", format_comma_int(r.media_count), format_local_datetime(r.last_scan_at))}</div>
                                                 </div>
                                                 <div class="dc-actions">
-                                                    <button type="button" class="btn btn-sm" disabled=!online on:click=move |_| {
-                                                        let id = rid_scan.clone();
-                                                        spawn_local(async move {
-                                                            if let Ok(sm) = tauri_invoke::<_, ScanSummary>("drives_scan_root", &serde_json::json!({ "rootId": id })).await {
-                                                                last_summary.set(Some(sm)); reload(); on_mutated.run(());
-                                                            }
-                                                        });
-                                                    }><Icon name="refresh" size=14 />"Update"</button>
+                                                    {
+                                                        let rid_chk = rid_scan.clone();
+                                                        let rid_lbl = rid_scan.clone();
+                                                        let busy_upd = move || busy_id.get().as_deref() == Some(&rid_chk);
+                                                        view! {
+                                                            <button type="button" class="btn btn-sm" disabled=move || !online || busy_upd() on:click=move |_| {
+                                                                let id = rid_scan.clone();
+                                                                busy_id.set(Some(id.clone()));
+                                                                spawn_local(async move {
+                                                                    if let Ok(sm) = tauri_invoke::<_, ScanSummary>("drives_scan_root", &serde_json::json!({ "rootId": id })).await {
+                                                                        last_summary.set(Some(sm));
+                                                                        on_mutated.run(());
+                                                                    }
+                                                                    busy_id.set(None);
+                                                                });
+                                                            }><Icon name="refresh" size=14 />{move || if busy_id.get().as_deref() == Some(rid_lbl.as_str()) { "Updating…" } else { "Update" }}</button>
+                                                        }
+                                                    }
                                                     <button type="button" class="btn btn-sm" on:click=move |_| {
                                                         let id = rid_rem.clone();
                                                         spawn_local(async move {
