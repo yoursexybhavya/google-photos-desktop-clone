@@ -2,64 +2,18 @@ import Foundation
 import ImageIO
 import AVFoundation
 import UniformTypeIdentifiers
-import Cxxhash
+import CRustCore
 
 enum MetadataExtractor {
-    private static let partialChunkBytes = 64 * 1024
     private static let rawExtensions: Set<String> = [".dng", ".cr2", ".nef", ".arw", ".raf", ".orf", ".rw2"]
     private static let videoExtensions: Set<String> = [".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm", ".3gp"]
 
     static func computePartialHashXxh3(atPath path: String) -> String? {
-        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
-        defer { try? handle.close() }
-
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-              let sizeNum = attrs[.size] as? NSNumber else {
-            return nil
+        var out = [CChar](repeating: 0, count: 64)
+        let ok = path.withCString { cstr in
+            fotosk_partial_xxh3_path(cstr, &out, 64)
         }
-        let fileSize = sizeNum.uint64Value
-
-        guard let state = XXH3_createState() else { return nil }
-        defer { XXH3_freeState(state) }
-        XXH3_128bits_reset(state)
-
-        func updateWithData(_ data: Data) {
-            data.withUnsafeBytes { ptr in
-                if let base = ptr.baseAddress {
-                    XXH3_128bits_update(state, base, ptr.count)
-                }
-            }
-        }
-
-        if fileSize <= UInt64(partialChunkBytes * 3) {
-            if let all = try? handle.readToEnd() {
-                updateWithData(all)
-            }
-        } else {
-            if let head = try? handle.read(upToCount: partialChunkBytes) {
-                updateWithData(head)
-            }
-            let midOffset = (fileSize / 2) - UInt64(partialChunkBytes / 2)
-            try? handle.seek(toOffset: midOffset)
-            if let mid = try? handle.read(upToCount: partialChunkBytes) {
-                updateWithData(mid)
-            }
-            let tailOffset = fileSize - UInt64(partialChunkBytes)
-            try? handle.seek(toOffset: tailOffset)
-            if let tail = try? handle.read(upToCount: partialChunkBytes) {
-                updateWithData(tail)
-            }
-        }
-
-        var leSize = fileSize.littleEndian
-        withUnsafeBytes(of: &leSize) { ptr in
-            if let base = ptr.baseAddress {
-                XXH3_128bits_update(state, base, MemoryLayout<UInt64>.size)
-            }
-        }
-
-        let digest = XXH3_128bits_digest(state)
-        return String(format: "%016llx%016llx", digest.high64, digest.low64)
+        return ok ? String(cString: &out) : nil
     }
 
     static func sniffMime(atPath path: String, ext: String) -> String {

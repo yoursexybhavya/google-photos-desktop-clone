@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "crates/fotosk-core",
   "crates/fotosk-napi",
+  "crates/fotosk-ffi",
 ]
 
 [profile.release]

@@ -9,17 +9,28 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "Cxxhash",
-            path: "Sources/Cxxhash",
+            name: "CRustCore",
+            path: "Sources/CRustCore",
             publicHeadersPath: "include"
         ),
         .executableTarget(
             name: "HelperMain",
-            dependencies: ["Cxxhash"],
+            dependencies: ["CRustCore"],
             path: "Sources",
-            exclude: ["Cxxhash"],
-            sources: ["HelperMain.swift", "DriveWatcher.swift", "MetadataExtractor.swift", "ThumbGenerator.swift", "FaceEngine.swift", "VisionAiEngine.swift", "DeviceImporter.swift"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            exclude: ["CRustCore"],
+            sources: [
+                "HelperMain.swift",
+                "DriveWatcher.swift",
+                "MetadataExtractor.swift",
+                "ThumbGenerator.swift",
+                "FaceEngine.swift",
+                "VisionAiEngine.swift",
+                "DeviceImporter.swift"
+            ],
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [
+                .unsafeFlags(["-L../rust/target/release", "-lfotosk_ffi"])
+            ]
         )
     ]
 )

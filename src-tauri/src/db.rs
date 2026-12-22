@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-const SCHEMA_SQL: &str = include_str!("../../src/main/db/schema.sql");
+const SCHEMA_SQL: &str = include_str!("schema.sql");
 
 pub struct AppState {
     pub app_support_dir: PathBuf,
@@ -146,6 +146,16 @@ pub fn open_library_db(app_support_dir: &Path) -> rusqlite::Result<Connection> {
             "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (2, strftime('%s','now')*1000), (3, strftime('%s','now')*1000), (4, strftime('%s','now')*1000);"
         );
     }
+    let _ = conn.execute_batch(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS media_fts USING fts5(
+            media_id UNINDEXED, filename, ocr_text, labels_text, caption_text,
+            person_names, location_text, camera_text,
+            tokenize = 'unicode61 remove_diacritics 2'
+         );
+         CREATE TABLE IF NOT EXISTS app_preferences (
+            pref_key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at INTEGER NOT NULL
+         );"
+    );
     Ok(conn)
 }
 

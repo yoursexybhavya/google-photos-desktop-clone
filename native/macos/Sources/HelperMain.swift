@@ -1,18 +1,87 @@
 import Foundation
-import Cxxhash
+import CRustCore
 
 private let unimplementedMethods: Set<String> = [
     "scan_volume"
 ]
 
 private let outputLock = NSLock()
+private let e5rtLock = NSLock()
+private var coreMlCallCount = 0
+
+private func pruneE5rtCacheIfNeeded(maxBytes: UInt64 = 256 * 1024 * 1024) {
+    e5rtLock.lock()
+    defer { e5rtLock.unlock() }
+    let home = FileManager.default.homeDirectoryForCurrentUser
+    let root = home.appendingPathComponent("Library/Caches/gphotos-macos-helper/com.apple.e5rt.e5bundlecache")
+    let fm = FileManager.default
+    guard fm.fileExists(atPath: root.path) else { return }
+
+    var bundleDirs: [(url: URL, bytes: UInt64, date: Date)] = []
+    var total: UInt64 = 0
+
+    func dirSize(_ url: URL) -> UInt64 {
+        guard let en = fm.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) else { return 0 }
+        var sum: UInt64 = 0
+        for case let f as URL in en {
+            if let vals = try? f.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+               vals.isRegularFile == true {
+                sum += UInt64(vals.fileSize ?? 0)
+            }
+        }
+        return sum
+    }
+
+    if let topEntries = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey], options: []) {
+        for top in topEntries {
+            if let subs = try? fm.contentsOfDirectory(at: top, includingPropertiesForKeys: [.contentModificationDateKey], options: []), !subs.isEmpty {
+                for sub in subs {
+                    let sz = dirSize(sub)
+                    let mdate = (try? sub.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    total += sz
+                    bundleDirs.append((sub, sz, mdate))
+                }
+            } else {
+                let sz = dirSize(top)
+                let mdate = (try? top.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                total += sz
+                bundleDirs.append((top, sz, mdate))
+            }
+        }
+    }
+
+    guard total > maxBytes else { return }
+    let target = maxBytes / 2
+    bundleDirs.sort { $0.date < $1.date }
+    var freed: UInt64 = 0
+    for item in bundleDirs {
+        if total - freed <= target { break }
+        if (try? fm.removeItem(at: item.url)) != nil {
+            freed += item.bytes
+        }
+    }
+}
+
+private func maybePruneE5rtPeriodically() {
+    e5rtLock.lock()
+    coreMlCallCount += 1
+    let hit = (coreMlCallCount % 25 == 0)
+    e5rtLock.unlock()
+    if hit {
+        DispatchQueue.global(qos: .utility).async {
+            pruneE5rtCacheIfNeeded()
+        }
+    }
+}
 
 private func xxh3Hex128(_ string: String) -> String {
     let bytes = Array(string.utf8)
-    let hash = bytes.withUnsafeBytes { ptr in
-        XXH3_128bits(ptr.baseAddress, ptr.count)
+    var out = [CChar](repeating: 0, count: 64)
+    let ok = bytes.withUnsafeBytes { ptr -> Bool in
+        let base = ptr.bindMemory(to: UInt8.self).baseAddress
+        return fotosk_xxh3_128_hex(base, ptr.count, &out, 64)
     }
-    return String(format: "%016llx%016llx", hash.high64, hash.low64)
+    return ok ? String(cString: &out) : ""
 }
 
 func writeJsonLine(_ payload: [String: Any]) {
@@ -136,6 +205,7 @@ private func handleLine(_ line: String) {
         }
         let includePets = (params["includePets"] as? Bool) ?? false
         let sniffedMime = params["sniffedMime"] as? String
+        maybePruneE5rtPeriodically()
         let out = FaceEngine.detectAndEmbed(
             sourcePath: sourcePath,
             modelPath: modelPath,
@@ -149,12 +219,14 @@ private func handleLine(_ line: String) {
             writeJsonLine(["id": id, "error": ["code": "invalid_params", "message": "Missing sourcePath"]])
             return
         }
+        maybePruneE5rtPeriodically()
         writeJsonLine(["id": id, "result": VisionAiEngine.recognizeText(sourcePath: sourcePath, sniffedMime: params["sniffedMime"] as? String)])
     case "classify":
         guard let sourcePath = params["sourcePath"] as? String else {
             writeJsonLine(["id": id, "error": ["code": "invalid_params", "message": "Missing sourcePath"]])
             return
         }
+        maybePruneE5rtPeriodically()
         writeJsonLine(["id": id, "result": VisionAiEngine.classifyImage(sourcePath: sourcePath, sniffedMime: params["sniffedMime"] as? String)])
     case "embed":
         guard let sourcePath = params["sourcePath"] as? String,
@@ -162,6 +234,7 @@ private func handleLine(_ line: String) {
             writeJsonLine(["id": id, "error": ["code": "invalid_params", "message": "Missing sourcePath or modelPath"]])
             return
         }
+        maybePruneE5rtPeriodically()
         guard let res = VisionAiEngine.embedImage(sourcePath: sourcePath, modelPath: modelPath, sniffedMime: params["sniffedMime"] as? String) else {
             writeJsonLine(["id": id, "error": ["code": "internal_error", "message": "MobileCLIP image embedding failed"]])
             return
@@ -253,6 +326,9 @@ private func handleLine(_ line: String) {
 @main
 struct HelperCLI {
     static func main() {
+        DispatchQueue.global(qos: .utility).async {
+            pruneE5rtCacheIfNeeded()
+        }
         let reqQueue = DispatchQueue(label: "com.gphotos.requests", qos: .userInitiated, attributes: .concurrent)
         DispatchQueue(label: "com.gphotos.stdin", qos: .userInitiated).async {
             while let line = readLine(strippingNewline: true) {

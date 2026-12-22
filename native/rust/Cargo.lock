@@ -154,6 +154,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fotosk-ffi"
+version = "0.5.0"
+dependencies = [
+ "fotosk-core",
+]
+
+[[package]]
 name = "fotosk-napi"
 version = "0.4.0"
 dependencies = [

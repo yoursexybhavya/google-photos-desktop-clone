@@ -1,14 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod commands_ai;
-mod commands_drives;
-mod commands_people;
-mod commands_places;
-mod commands_timeline;
-mod db;
-mod helper;
-mod media_server;
-mod models;
+use fotosk_lib::{
+    cache_manager, commands_ai, commands_drives, commands_people, commands_places,
+    commands_timeline, db, helper, media_server, models,
+};
 
 use db::{
     default_app_support_dir, load_ai_settings, open_gazetteer_db, open_library_db,
@@ -191,6 +186,7 @@ fn main() {
                 }
             }));
             std::thread::spawn(move || {
+                let _ = cache_manager::enforce_cache_budgets(&app_supp);
                 let _ = h_clone.block_on_call("watchVolumes", serde_json::json!({}));
                 let _ = h_clone.block_on_call("watchDevices", serde_json::json!({}));
                 if let Ok(conn) = open_library_db(&app_supp) {

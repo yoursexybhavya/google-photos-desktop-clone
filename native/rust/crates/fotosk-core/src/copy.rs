@@ -9,10 +9,32 @@ use std::path::Path;
 pub struct CopyVerifyResult {
     pub bytes: u64,
     pub sha256: String,
+    pub cloned_apfs: bool,
 }
 
-/// Streams source -> temp destination while computing SHA-256 in one pass (zero double-read),
-/// then re-verifies final size & atomically renames into `dst_path`.
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn clonefile(src: *const std::os::raw::c_char, dst: *const std::os::raw::c_char, flags: u32) -> i32;
+}
+
+#[cfg(target_os = "macos")]
+fn try_apfs_clone(src_path: &str, tmp_path: &str) -> bool {
+    let Ok(c_src) = std::ffi::CString::new(src_path) else {
+        return false;
+    };
+    let Ok(c_dst) = std::ffi::CString::new(tmp_path) else {
+        return false;
+    };
+    unsafe { clonefile(c_src.as_ptr(), c_dst.as_ptr(), 0) == 0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn try_apfs_clone(_src_path: &str, _tmp_path: &str) -> bool {
+    false
+}
+
+/// Uses zero-byte APFS copy-on-write clone when on the same APFS volume (macOS),
+/// falling back to a single-pass verified buffered SHA-256 stream across drives.
 pub fn copy_and_verify_sha256(src_path: &str, dst_path: &str) -> Result<CopyVerifyResult, String> {
     let dst = Path::new(dst_path);
     if let Some(parent) = dst.parent() {
@@ -25,6 +47,18 @@ pub fn copy_and_verify_sha256(src_path: &str, dst_path: &str) -> Result<CopyVeri
         .metadata()
         .map_err(|e| format!("stat source failed: {e}"))?
         .len();
+
+    if try_apfs_clone(src_path, &tmp_path) {
+        if let Err(e) = fs::rename(&tmp_path, dst) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("rename cloned file failed: {e}"));
+        }
+        return Ok(CopyVerifyResult {
+            bytes: expected_len,
+            sha256: String::new(),
+            cloned_apfs: true,
+        });
+    }
 
     let mut reader = BufReader::with_capacity(512 * 1024, src_file);
     let dst_file = File::create(&tmp_path).map_err(|e| format!("create temp failed: {e}"))?;
@@ -70,5 +104,6 @@ pub fn copy_and_verify_sha256(src_path: &str, dst_path: &str) -> Result<CopyVeri
     Ok(CopyVerifyResult {
         bytes: written,
         sha256: digest.iter().map(|b| format!("{b:02x}")).collect(),
+        cloned_apfs: false,
     })
 }

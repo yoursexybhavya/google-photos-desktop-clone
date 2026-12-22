@@ -1,0 +1,229 @@
+use fotosk_lib::{
+    cache_manager,
+    commands_timeline::{build_filter_where, rebuild_fts_row},
+    db::{load_ai_settings, open_library_db, save_ai_settings},
+    models::AiModelSettings,
+};
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+fn temp_test_dir(name: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("fotosk_test_{name}_{nanos}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp test dir");
+    dir
+}
+
+#[test]
+fn schema_init_wal_fts5_and_ai_settings_roundtrip() {
+    let dir = temp_test_dir("db_schema");
+    {
+        let conn = open_library_db(&dir).expect("open_library_db");
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .expect("journal_mode");
+        assert_eq!(mode.to_lowercase(), "wal");
+
+        let fts_exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='media_fts'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("media_fts table check");
+        assert_eq!(fts_exists, 1);
+
+        let rtree_exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='media_rtree'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("media_rtree table check");
+        assert_eq!(rtree_exists, 1);
+
+        let mut cfg = AiModelSettings::default();
+        cfg.default_ask_provider = "gemini".to_string();
+        cfg.selected_gemini_model = "gemini-2.5-flash".to_string();
+        save_ai_settings(&conn, &cfg).expect("save_ai_settings");
+
+        let loaded = load_ai_settings(&conn);
+        assert_eq!(loaded.default_ask_provider, "gemini");
+        assert_eq!(loaded.selected_gemini_model, "gemini-2.5-flash");
+    }
+    // Second open takes fast path via schema_migrations >= 4
+    {
+        let conn = open_library_db(&dir).expect("reopen_library_db");
+        let loaded = load_ai_settings(&conn);
+        assert_eq!(loaded.default_ask_provider, "gemini");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn timeline_filters_and_fts5_rebuild_work() {
+    let dir = temp_test_dir("fts_timeline");
+    let conn = open_library_db(&dir).expect("open_library_db");
+
+    conn.execute(
+        "INSERT INTO volumes (volume_id, display_name, fs_type, is_external, is_read_only, last_mount_path, is_online, last_seen_at)
+         VALUES ('v1', 'Test', 'apfs', 0, 0, '/tmp', 1, 1000)",
+        [],
+    )
+    .expect("insert volume");
+    conn.execute(
+        "INSERT INTO watch_roots (root_id, volume_id, relative_root_path, label)
+         VALUES ('r1', 'v1', '', 'TestRoot')",
+        [],
+    )
+    .expect("insert root");
+    conn.execute(
+        "INSERT INTO media_items (
+            media_id, volume_id, root_id, relative_path, filename, extension, sniffed_mime,
+            media_type, size_bytes, fs_mtime_ns, partial_hash_xxh3, width, height, aspect_ratio,
+            date_source, date_confidence, place_city, is_favorite, is_trashed, is_archived,
+            is_hidden_companion, indexed_at
+         ) VALUES (
+            'm1', 'v1', 'r1', 'sunset.jpg', 'sunset.jpg', '.jpg', 'image/jpeg',
+            'photo', 1024, 1000, 'abc123', 1920, 1080, 1.77,
+            'exif', 1.0, 'Jaipur', 1, 0, 0,
+            0, 1000
+         )",
+        [],
+    )
+    .expect("insert media");
+    conn.execute(
+        "INSERT INTO ai_annotations (media_id, provider_tier, labels_json, caption, ocr_text, updated_at)
+         VALUES ('m1', 'tier_a', '[\"sunset\",\"camel\"]', 'Desert golden hour', '', 1000)",
+        [],
+    )
+    .expect("insert ai_annotations");
+
+    rebuild_fts_row(&conn, "m1");
+
+    let hit_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM media_fts WHERE media_fts MATCH 'Jaipur'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("query media_fts");
+    assert_eq!(hit_count, 1);
+
+    assert!(build_filter_where("favorites").contains("is_favorite = 1"));
+    assert!(build_filter_where("videos").contains("media_type = 'video'"));
+    assert!(build_filter_where("documents").contains("is_document = 1"));
+    assert!(build_filter_where("all").contains("is_trashed = 0"));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lru_cache_pruning_enforces_strict_size_budget() {
+    let dir = temp_test_dir("lru_cache");
+    let sub_root = dir.join("e5rt_sim");
+    fs::create_dir_all(&sub_root).unwrap();
+
+    // Create 5 subdirectories of 40 KB each (total ~200 KB)
+    for i in 0..5u64 {
+        let bundle = sub_root.join("model_a").join(format!("bundle_{i}"));
+        fs::create_dir_all(&bundle).unwrap();
+        let fpath = bundle.join("weights.bin");
+        let mut f = File::create(&fpath).unwrap();
+        f.write_all(&vec![0xAB; 40 * 1024]).unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Budget: max 100 KB, target 85 KB -> must prune at least 3 oldest bundles
+    let freed = cache_manager::prune_lru_entries(&sub_root, 100 * 1024, 85 * 1024, true);
+    assert!(freed >= 120 * 1024, "expected >=120KB freed, got {freed}");
+
+    let remaining: usize = (0..5)
+        .filter(|i| sub_root.join("model_a").join(format!("bundle_{i}")).exists())
+        .count();
+    assert!(remaining <= 2, "expected <=2 remaining bundles, got {remaining}");
+
+    // Also test flat file eviction (prune_subdirs = false)
+    let tile_root = dir.join("maptiles-v5");
+    fs::create_dir_all(tile_root.join("12/100")).unwrap();
+    for i in 0..4u64 {
+        let mut f = File::create(tile_root.join(format!("12/100/{i}.jpg"))).unwrap();
+        f.write_all(&vec![0xCD; 20 * 1024]).unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let tile_freed = cache_manager::prune_lru_entries(&tile_root, 50 * 1024, 40 * 1024, false);
+    assert!(tile_freed >= 40 * 1024);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fotosk_core_hash_walk_geo_vector_and_verified_copy() {
+    let dir = temp_test_dir("core_suite");
+    let src_dir = dir.join("src");
+    let dst_dir = dir.join("dst");
+    fs::create_dir_all(&src_dir).unwrap();
+    fs::create_dir_all(&dst_dir).unwrap();
+
+    let img_path = src_dir.join("IMG_0001.jpg");
+    fs::write(&img_path, b"JPEG_MOCK_BYTES_FOR_FOTOSK_VERIFICATION_0123456789").unwrap();
+
+    // 1. Walk & classify
+    let walked = fotosk_core::walk_watch_root(&src_dir.to_string_lossy(), &src_dir.to_string_lossy());
+    assert_eq!(walked.len(), 1);
+    assert_eq!(walked[0].media_type, "photo");
+
+    // 2. XXH3 hashing (consistent deterministic output)
+    let h1 = fotosk_core::xxh3_128_hex_str(b"hello fotosk");
+    let h2 = fotosk_core::xxh3_128_hex_str(b"hello fotosk");
+    assert_eq!(h1.len(), 32);
+    assert_eq!(h1, h2);
+    let partial = fotosk_core::compute_partial_xxh3(&img_path.to_string_lossy()).expect("partial xxh3");
+    assert_eq!(partial.len(), 32);
+
+    // 3. Verified copy (uses APFS clonefile on macOS + SHA-256 verification)
+    let dst_img = dst_dir.join("IMG_0001.jpg");
+    let res = fotosk_core::copy_and_verify_sha256(
+        &img_path.to_string_lossy(),
+        &dst_img.to_string_lossy(),
+    )
+    .expect("copy_and_verify_sha256");
+    assert_eq!(res.bytes, fs::metadata(&img_path).unwrap().len());
+    assert!(
+        (res.cloned_apfs && res.sha256.is_empty()) || (!res.cloned_apfs && res.sha256.len() == 64),
+        "unexpected copy result: cloned_apfs={}, sha256_len={}",
+        res.cloned_apfs,
+        res.sha256.len()
+    );
+    assert_eq!(fs::read(&dst_img).unwrap(), fs::read(&img_path).unwrap());
+
+    // 4. S2 geo cells
+    let s2 = fotosk_core::compute_s2_levels(26.9124, 75.7873);
+    assert_ne!(s2.s2_l4, 0);
+    assert_ne!(s2.s2_l15, 0);
+
+    // 5. Vector cosine search + hybrid RRF fusion
+    let mut vecs = Vec::new();
+    let v1: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
+    let v2: [f32; 4] = [0.0, 1.0, 0.0, 0.0];
+    for f in v1.iter().chain(v2.iter()) {
+        vecs.extend_from_slice(&f.to_le_bytes());
+    }
+    let q = [1.0f32, 0.0, 0.0, 0.0];
+    let hits = fotosk_core::search_top_k_f32_bytes(&q, &vecs, 2);
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].index, 0);
+    assert!(hits[0].score > 0.99);
+
+    let fused = fotosk_core::fuse_hybrid_ranks(&[10, 42], &[42], 10);
+    assert_eq!(fused[0].rowid, 42);
+    assert!(fused[0].has_fts && fused[0].has_semantic);
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -1,0 +1,10 @@
+[package]
+name = "fotosk-ffi"
+version = "0.5.0"
+edition = "2021"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+fotosk-core = { path = "../fotosk-core" }

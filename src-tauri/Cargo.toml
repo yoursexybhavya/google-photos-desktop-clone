@@ -4,6 +4,10 @@ version = "0.5.0"
 description = "Local-first macOS & cross-platform photo archive powered by Rust & Tauri"
 edition = "2021"
 
+[lib]
+name = "fotosk_lib"
+path = "src/lib.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
