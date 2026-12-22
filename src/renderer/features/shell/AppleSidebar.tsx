@@ -106,7 +106,7 @@ export function AppleSidebar({
       aria-label="Primary navigation"
       data-collapsed={collapsed ? 'true' : 'false'}
     >
-      <div className="ap-side-scroll">
+      <div className="ap-side-scroll" data-tauri-drag-region>
         <NavRow
           testId="nav-photos"
           icon="photoStack"

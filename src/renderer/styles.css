@@ -8110,7 +8110,23 @@ a:focus-visible {
   color: var(--ink-2);
 }
 
-/* Places full-bleed controls sit cleanly below the 52px top bar */
+/* Places full-bleed controls + macOS traffic-light clearance */
+.app.is-places-fullbleed .app-sidebar {
+  padding-top: 10px !important;
+}
+:root[data-platform='darwin']:not([data-fullscreen='true']) .app.is-places-fullbleed .app-sidebar {
+  padding-top: 46px !important;
+}
+:root[data-platform='darwin']:not([data-fullscreen='true']) .app.is-places-fullbleed .app-sidebar::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 40px;
+  -webkit-app-region: drag;
+  pointer-events: none;
+}
 .app.is-places-fullbleed .places-wrap,
 .app.is-places-fullbleed .apple-map-stage {
   height: 100%;
@@ -8125,11 +8141,20 @@ a:focus-visible {
 .app.side-collapsed .apple-by-place-btn {
   left: 58px !important;
 }
+:root[data-platform='darwin']:not([data-fullscreen='true']) .app.is-places-fullbleed.side-collapsed .apple-back-btn {
+  left: 92px !important;
+}
+:root[data-platform='darwin']:not([data-fullscreen='true']) .app.is-places-fullbleed.side-collapsed .apple-by-place-btn {
+  left: 136px !important;
+}
 .apple-by-place-drawer {
   top: 58px !important;
 }
 .app.side-collapsed .apple-by-place-drawer {
   left: 14px !important;
+}
+:root[data-platform='darwin']:not([data-fullscreen='true']) .app.is-places-fullbleed.side-collapsed .apple-by-place-drawer {
+  left: 92px !important;
 }
 
 /* De-slop cards/glows in secondary views */

@@ -31,7 +31,7 @@ pub struct MediaServerState {
     pub helper: HelperClient,
     pub http_client: reqwest::Client,
     pub mapkit_session: Arc<tokio::sync::Mutex<Option<AppleSession>>>,
-    pub cached_grid_ids: Arc<Mutex<HashSet<String>>>,
+    pub mapkit_refresh_lock: Arc<tokio::sync::Mutex<()>>,
     pub edited_media_ids: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -156,7 +156,7 @@ pub async fn start_media_server(
         helper,
         http_client,
         mapkit_session: Arc::new(tokio::sync::Mutex::new(None)),
-        cached_grid_ids: Arc::new(Mutex::new(HashSet::new())),
+        mapkit_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
         edited_media_ids: Arc::new(Mutex::new(initial_edited)),
     };
 
@@ -547,9 +547,18 @@ fn write_tile_atomic(path: &Path, data: &[u8]) {
     }
 }
 
-async fn get_apple_session(state: &MediaServerState) -> Option<AppleSession> {
+async fn get_apple_session(state: &MediaServerState, force: bool) -> Option<AppleSession> {
     let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
-    {
+    if !force {
+        let guard = state.mapkit_session.lock().await;
+        if let Some(s) = guard.as_ref() {
+            if now_ms.saturating_sub(s.fetched_at_ms) < 20 * 60 * 1000 {
+                return Some(s.clone());
+            }
+        }
+    }
+    let _refresh_guard = state.mapkit_refresh_lock.lock().await;
+    if !force {
         let guard = state.mapkit_session.lock().await;
         if let Some(s) = guard.as_ref() {
             if now_ms.saturating_sub(s.fetched_at_ms) < 20 * 60 * 1000 {
@@ -601,6 +610,28 @@ async fn get_apple_session(state: &MediaServerState) -> Option<AppleSession> {
     Some(session)
 }
 
+fn build_apple_tile_url(sess: &AppleSession, z: u32, x: u32, y: u32) -> String {
+    let url_path = sess
+        .path_template
+        .replace("{{tileSizeIndex}}", "2")
+        .replace("{tileSizeIndex}", "2")
+        .replace("{{resolution}}", "1")
+        .replace("{resolution}", "1")
+        .replace("{{z}}", &z.to_string())
+        .replace("{z}", &z.to_string())
+        .replace("{{x}}", &x.to_string())
+        .replace("{x}", &x.to_string())
+        .replace("{{y}}", &y.to_string())
+        .replace("{y}", &y.to_string())
+        .replace("{{scale}}", "2")
+        .replace("{scale}", "2");
+    format!("https://{}{url_path}", sess.domain)
+}
+
+fn is_valid_jpeg(bytes: &[u8]) -> bool {
+    bytes.len() > 300 && bytes[0] == 0xFF && bytes[1] == 0xD8
+}
+
 async fn maptile_handler(
     State(state): State<MediaServerState>,
     AxumPath((layer, z, x, y)): AxumPath<(String, u32, u32, u32)>,
@@ -612,10 +643,7 @@ async fn maptile_handler(
     }
     let max_coord = 1u32.checked_shl(z.min(21)).unwrap_or(0);
     if z > 20 || x >= max_coord || y >= max_coord {
-        return ([
-            (header::CONTENT_TYPE, "image/png"),
-            (header::CACHE_CONTROL, "no-store"),
-        ], TRANSPARENT_TILE_PNG).into_response();
+        return (StatusCode::NOT_FOUND, "out_of_bounds").into_response();
     }
 
     let offline = std::env::var("FOTOSK_OFFLINE_ONLY").ok().as_deref() == Some("1");
@@ -625,10 +653,13 @@ async fn maptile_handler(
             .join(format!("cache/maptiles-v5/street/{z}/{x}/{y}.png"));
         if p.exists() {
             let bytes = std::fs::read(&p).unwrap_or_default();
-            return ([
-                (header::CONTENT_TYPE, "image/png"),
-                (header::CACHE_CONTROL, "public, max-age=2592000"),
-            ], bytes).into_response();
+            if bytes.len() > 100 && bytes.starts_with(b"\x89PNG") {
+                return ([
+                    (header::CONTENT_TYPE, "image/png"),
+                    (header::CACHE_CONTROL, "public, max-age=2592000"),
+                ], bytes).into_response();
+            }
+            let _ = std::fs::remove_file(&p);
         }
         if !offline {
             for url in [
@@ -664,44 +695,75 @@ async fn maptile_handler(
         .join(format!("cache/maptiles-v5/apple_sat/{z}/{x}/{y}.jpg"));
     if apple_cache.exists() {
         let bytes = std::fs::read(&apple_cache).unwrap_or_default();
-        return ([
-            (header::CONTENT_TYPE, "image/jpeg"),
-            (header::CACHE_CONTROL, "public, max-age=2592000"),
-        ], bytes).into_response();
+        if is_valid_jpeg(&bytes) {
+            return ([
+                (header::CONTENT_TYPE, "image/jpeg"),
+                (header::CACHE_CONTROL, "public, max-age=2592000"),
+            ], bytes).into_response();
+        }
+        let _ = std::fs::remove_file(&apple_cache);
     }
+
     let google_cache = state
         .app_support_dir
         .join(format!("cache/maptiles-v5/google_sat_2x/{z}/{x}/{y}.jpg"));
     if !offline {
-        if let Some(sess) = get_apple_session(&state).await {
-            let url_path = sess
-                .path_template
-                .replace("{z}", &z.to_string())
-                .replace("{x}", &x.to_string())
-                .replace("{y}", &y.to_string())
-                .replace("{scale}", "2")
-                .replace("{v}", "9430");
-            let url = format!("https://{}{url_path}", sess.domain);
-            if let Ok(resp) = state.http_client.get(&url).send().await {
-                if resp.status().is_success() {
-                    if let Ok(bytes) = resp.bytes().await {
-                        if bytes.len() > 300 {
-                            write_tile_atomic(&apple_cache, &bytes);
-                            return ([
-                                (header::CONTENT_TYPE, "image/jpeg"),
-                                (header::CACHE_CONTROL, "public, max-age=2592000"),
-                            ], bytes.to_vec()).into_response();
+        let apple_ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15";
+        for attempt in 0..2 {
+            if let Some(sess) = get_apple_session(&state, attempt > 0).await {
+                let url = build_apple_tile_url(&sess, z, x, y);
+                if let Ok(resp) = state
+                    .http_client
+                    .get(&url)
+                    .header("User-Agent", apple_ua)
+                    .header("Origin", "https://duckduckgo.com")
+                    .header("Referer", "https://duckduckgo.com/")
+                    .send()
+                    .await
+                {
+                    let status = resp.status();
+                    if (status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN) && attempt == 0 {
+                        continue;
+                    }
+                    if status.is_success() {
+                        if let Ok(bytes) = resp.bytes().await {
+                            if is_valid_jpeg(&bytes) {
+                                write_tile_atomic(&apple_cache, &bytes);
+                                return ([
+                                    (header::CONTENT_TYPE, "image/jpeg"),
+                                    (header::CACHE_CONTROL, "public, max-age=2592000"),
+                                ], bytes.to_vec()).into_response();
+                            }
                         }
                     }
                 }
             }
+            break;
         }
+
+        if google_cache.exists() {
+            let bytes = std::fs::read(&google_cache).unwrap_or_default();
+            if is_valid_jpeg(&bytes) {
+                return ([
+                    (header::CONTENT_TYPE, "image/jpeg"),
+                    (header::CACHE_CONTROL, "public, max-age=604800"),
+                ], bytes).into_response();
+            }
+            let _ = std::fs::remove_file(&google_cache);
+        }
+
         let shard = (x + y) % 4;
         let g_url = format!("https://mt{shard}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}&scale=2");
-        if let Ok(resp) = state.http_client.get(&g_url).send().await {
+        if let Ok(resp) = state
+            .http_client
+            .get(&g_url)
+            .header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .send()
+            .await
+        {
             if resp.status().is_success() {
                 if let Ok(bytes) = resp.bytes().await {
-                    if bytes.len() > 300 {
+                    if is_valid_jpeg(&bytes) {
                         write_tile_atomic(&google_cache, &bytes);
                         return ([
                             (header::CONTENT_TYPE, "image/jpeg"),
@@ -713,11 +775,34 @@ async fn maptile_handler(
         }
     } else if google_cache.exists() {
         let bytes = std::fs::read(&google_cache).unwrap_or_default();
-        return ([
-            (header::CONTENT_TYPE, "image/jpeg"),
-            (header::CACHE_CONTROL, "public, max-age=604800"),
-        ], bytes).into_response();
+        if is_valid_jpeg(&bytes) {
+            return ([
+                (header::CONTENT_TYPE, "image/jpeg"),
+                (header::CACHE_CONTROL, "public, max-age=604800"),
+            ], bytes).into_response();
+        }
     }
 
-    ([(header::CONTENT_TYPE, "image/png")], TRANSPARENT_TILE_PNG).into_response()
+    (StatusCode::NOT_FOUND, "tile_unavailable").into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apple_tile_url_expands_double_braces() {
+        let sess = AppleSession {
+            domain: "sat-cdn.apple-mapkit.com".to_string(),
+            path_template: "/tile?style=7&size={{tileSizeIndex}}&scale={{resolution}}&z={{z}}&x={{x}}&y={{y}}&v=10491".to_string(),
+            fetched_at_ms: 0,
+        };
+        let url = build_apple_tile_url(&sess, 12, 2878, 1723);
+        assert_eq!(
+            url,
+            "https://sat-cdn.apple-mapkit.com/tile?style=7&size=2&scale=1&z=12&x=2878&y=1723&v=10491"
+        );
+        assert!(!url.contains('{'));
+        assert!(!is_valid_jpeg(&[0x89, 0x50, 0x4E, 0x47]));
+    }
 }
