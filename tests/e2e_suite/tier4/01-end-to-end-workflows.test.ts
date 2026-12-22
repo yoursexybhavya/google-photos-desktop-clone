@@ -311,7 +311,7 @@ export const suite: TestSuite = {
           const cardCounts: Record<string, number> = {};
           for (const key of keys) {
             const cardText = await app.cdp.getText(`[data-testid="explore-category-${key}"]`);
-            const m = cardText.match(/(\d+)\s+item\(s\)/i);
+            const m = cardText.match(/(\d+)\s+items?/i);
             assert(m, `Expected item count on explore-category-${key}, got: ${cardText}`);
             const cardCount = Number(m[1]);
             cardCounts[key] = cardCount;

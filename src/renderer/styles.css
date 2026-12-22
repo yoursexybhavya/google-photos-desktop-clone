@@ -4582,13 +4582,13 @@ select.input {
 }
 .support-url-box {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
   padding: 10px 12px;
   border-radius: 10px;
   background: var(--surface-2);
-  border: 1px solid var(--line);
+  border: 1px solid var(--border);
   font-size: 12px;
 }
 .support-url-box > span {
@@ -4596,10 +4596,10 @@ select.input {
   flex-shrink: 0;
 }
 .support-url-box code {
-  font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 11.5px;
+  word-break: break-all;
+  white-space: normal;
+  color: var(--ink-1);
 }
 
 
@@ -4753,7 +4753,7 @@ select.input {
   gap: 8px;
   margin-left: auto;
   min-width: 0;
-  overflow: hidden;
+  overflow: visible;
 }
 .ap-header-right {
   display: flex;
@@ -5114,6 +5114,8 @@ select.input {
   appearance: none;
   border: none;
   -webkit-app-region: no-drag;
+  position: relative;
+  z-index: 12;
   width: 30px;
   height: 26px;
   border-radius: 7px;
@@ -5122,7 +5124,10 @@ select.input {
   display: grid;
   place-items: center;
   cursor: pointer;
-  transition: background 0.12s ease;
+  transition: background 0.12s ease, transform 90ms ease-out;
+}
+.ap-side-toggle:active {
+  transform: scale(0.95);
 }
 .ap-side-toggle:hover {
   background: rgba(255, 255, 255, 0.17);
@@ -6866,7 +6871,7 @@ button.ap-section.is-active {
   position: fixed;
   left: 12px;
   top: 13px;
-  z-index: 45;
+  z-index: 60;
   height: 30px;
   padding: 0 10px;
   border: 1px solid var(--ap-side-border);
@@ -6874,27 +6879,62 @@ button.ap-section.is-active {
   background: var(--ap-side-bg);
   backdrop-filter: saturate(180%) blur(28px);
   -webkit-backdrop-filter: saturate(180%) blur(28px);
-  color: rgba(255, 255, 255, 0.85);
+  color: rgba(255, 255, 255, 0.88);
   display: inline-flex;
   align-items: center;
   gap: 6px;
   font-size: 12px;
   cursor: pointer;
   -webkit-app-region: no-drag;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 90ms ease-out;
 }
 .ap-side-restore:hover {
-  background: rgba(52, 52, 56, 0.92);
+  background: rgba(56, 56, 62, 0.94);
+  border-color: rgba(255, 255, 255, 0.24);
   color: #ffffff;
+}
+.ap-side-restore:active {
+  transform: scale(0.96);
 }
 :root:not([data-fullscreen='true']) .ap-side-restore {
   left: 82px;
 }
 :root:not([data-fullscreen='true']) .app.side-collapsed .app-header {
-  padding-left: 118px;
+  left: 124px;
+  padding-left: 6px;
+}
+:root[data-fullscreen='true'] .app.side-collapsed .app-header {
+  left: 54px;
+  padding-left: 6px;
 }
 :root[data-theme='light'] .ap-side-restore {
-  background: rgba(246, 246, 248, 0.92);
+  background: rgba(246, 246, 248, 0.94);
+  border-color: rgba(0, 0, 0, 0.12);
   color: rgba(0, 0, 0, 0.85);
+}
+:root[data-theme='light'] .ap-side-restore:hover {
+  background: rgba(235, 235, 240, 0.98);
+  color: #000000;
+}
+
+/* Keep Places full-bleed controls clear of macOS traffic lights & sidebar restore pill when collapsed */
+.app.side-collapsed .apple-back-btn {
+  left: 128px;
+}
+.app.side-collapsed .apple-by-place-btn {
+  left: 172px;
+}
+.app.side-collapsed .apple-by-place-drawer {
+  left: 128px;
+}
+:root[data-fullscreen='true'] .app.side-collapsed .apple-back-btn {
+  left: 58px;
+}
+:root[data-fullscreen='true'] .app.side-collapsed .apple-by-place-btn {
+  left: 102px;
+}
+:root[data-fullscreen='true'] .app.side-collapsed .apple-by-place-drawer {
+  left: 14px;
 }
 
 /* keep the capsule treatment on the Places full-bleed view (old rule forced
@@ -7316,4 +7356,101 @@ button.ap-section.is-active {
   justify-content: space-between;
   padding-top: 8px;
   border-top: 1px solid var(--border);
+}
+
+/* ==================== v0.4.0 MORE POPOVER & APPLE TACTILE FEEDBACK ==================== */
+.ap-more-wrap {
+  position: relative;
+  display: inline-flex;
+}
+.ap-more-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  min-width: 224px;
+  padding: 6px;
+  border-radius: 14px;
+  background: rgba(34, 34, 38, 0.96);
+  border: 1px solid var(--border-strong);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+  z-index: 65;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: fade-in 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+}
+:root[data-theme='light'] .ap-more-popover {
+  background: rgba(250, 250, 252, 0.97);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+}
+.ap-more-popover button {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ink-1);
+  font: inherit;
+  font-size: 13px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+.ap-more-popover button:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+:root[data-theme='light'] .ap-more-popover button:hover {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+/* Tactile pointer-down response across controls (Apple Design Rule 1) */
+.btn:active:not(:disabled),
+.pill:active,
+.chip:active,
+.nav-item:active,
+.ap-icon-btn:active,
+.collection-card:active,
+.timeline-summary-card:active,
+.album-card:active,
+.cat-card:active,
+.person-card:active,
+.support-tier-btn:active,
+.aic-model-option:active {
+  transform: scale(0.985);
+  transition: transform 90ms ease-out;
+}
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.photo-tile img,
+.timeline-summary-card img {
+  background: var(--surface-2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn:active:not(:disabled),
+  .pill:active,
+  .chip:active,
+  .nav-item:active,
+  .ap-icon-btn:active,
+  .collection-card:active,
+  .timeline-summary-card:active,
+  .album-card:active,
+  .cat-card:active,
+  .person-card:active,
+  .support-tier-btn:active,
+  .aic-model-option:active,
+  .ap-side-restore:active,
+  .ap-side-toggle:active {
+    transform: none !important;
+  }
 }

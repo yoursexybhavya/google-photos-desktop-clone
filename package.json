@@ -1,7 +1,7 @@
 {
   "name": "google-photos-desktop-clone",
   "productName": "FOTOSK",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Local-first Google Photos desktop clone (Mac-first Phases 0-8, Windows parity Phase 9)",
   "main": "dist-electron/main/index.js",

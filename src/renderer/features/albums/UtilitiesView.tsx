@@ -139,7 +139,7 @@ export function UtilitiesView({
               Duplicates &amp; Stacks
             </span>
           </div>
-          <div className="cc-desc">BK-Tree perceptual &amp; exact duplicate review</div>
+          <div className="cc-desc">Exact &amp; visually similar duplicate photos</div>
         </button>
         {COLLECTION_CARDS.map((card) => (
           <button

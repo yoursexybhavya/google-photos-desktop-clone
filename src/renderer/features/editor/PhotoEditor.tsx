@@ -552,6 +552,7 @@ export function PhotoEditor({ mediaId, initialDetail, onClose, onSaved }: PhotoE
   const [comparing, setComparing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
+  const [aspectOpen, setAspectOpen] = useState(true);
   const [pickingWb, setPickingWb] = useState(false);
   const [pickingSwatch, setPickingSwatch] = useState(false);
   const [pickingRedEye, setPickingRedEye] = useState(false);
@@ -1544,31 +1545,38 @@ export function PhotoEditor({ mediaId, initialDetail, onClose, onSaved }: PhotoE
                 Flip
               </button>
 
-              <button type="button" className="ed-plain-row" aria-expanded="true">
+              <button
+                type="button"
+                className="ed-plain-row"
+                aria-expanded={aspectOpen}
+                onClick={() => setAspectOpen((v) => !v)}
+              >
                 <span className="ed-row-ic">
                   <Icon name="cropMarks" size={14} />
                 </span>
                 Aspect
-                <span className="ed-row-chev">
+                <span className="ed-row-chev" style={{ transform: aspectOpen ? undefined : 'rotate(-90deg)' }}>
                   <Icon name="chevronDown" size={9} />
                 </span>
               </button>
 
-              <div className="ed-aspect-list">
-                {ASPECT_RATIOS.map((a) => (
-                  <button
-                    key={a}
-                    type="button"
-                    className={`ed-aspect-item${st.crop.aspect === a ? ' is-on' : ''}`}
-                    onClick={() => applyAspect(a)}
-                  >
-                    <span className="ed-ck">
-                      <Icon name="check" size={11} />
-                    </span>
-                    {a}
-                  </button>
-                ))}
-              </div>
+              {aspectOpen && (
+                <div className="ed-aspect-list">
+                  {ASPECT_RATIOS.map((a) => (
+                    <button
+                      key={a}
+                      type="button"
+                      className={`ed-aspect-item${st.crop.aspect === a ? ' is-on' : ''}`}
+                      onClick={() => applyAspect(a)}
+                    >
+                      <span className="ed-ck">
+                        <Icon name="check" size={11} />
+                      </span>
+                      {a}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="ed-crop-foot">

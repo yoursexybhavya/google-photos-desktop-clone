@@ -36,6 +36,13 @@ const api: DesktopApi = {
       ipcRenderer.removeListener('app:fullscreen-changed', listener);
     };
   },
+  onToggleSidebar: (cb: () => void) => {
+    const listener = () => cb();
+    ipcRenderer.on('app:toggle-sidebar', listener);
+    return () => {
+      ipcRenderer.removeListener('app:toggle-sidebar', listener);
+    };
+  },
   pingHelper: () => ipcRenderer.invoke('app:ping-helper'),
   getAppStatus: () => ipcRenderer.invoke('app:get-status'),
   getMediaUrl: (mediaId: string, tier: 'grid' | 'preview' | 'original' = 'grid') =>

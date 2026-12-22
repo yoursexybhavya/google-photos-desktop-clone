@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import type { MediaType, SearchHit } from '../../shared/platform-bridge';
 import type { LocalMediaServer } from '../media-server';
+import { getRustNative } from '../rust-native';
 
 export function upsertMediaEmbedding(vectorsDb: Database.Database, mediaRowId: number, embedding: number[]): void {
   const f32 = new Float32Array(embedding);
@@ -217,6 +218,8 @@ export function hybridSearch(
   }
 
   const rrfK = 60;
+  const ftsRowIds: number[] = [];
+  const semRowIds: number[] = [];
   const scoreMap = new Map<number, { rrf: number; sources: Set<'fts' | 'semantic'>; distance?: number }>();
   const cleanedFree = cleanSearchFreeText(parsed.freeText);
   const ftsQuery = sanitizeFtsQuery(cleanedFree);
@@ -239,12 +242,15 @@ export function hybridSearch(
         .all(ftsQuery, poolLimit) as Array<{ vis_rowid: number; orig_hidden: number; tp_rowid: number | null }>;
 
       let rankIdx = 0;
+      const seenFts = new Set<number>();
       for (const r of ftsRows) {
         if (r.orig_hidden === 1 && r.tp_rowid === null) continue;
         const visId = Number(r.vis_rowid);
         if (allowedRowIds && !allowedRowIds.has(visId)) continue;
-        const entry = scoreMap.get(visId) ?? { rrf: 0, sources: new Set() };
-        if (!entry.sources.has('fts')) {
+        if (!seenFts.has(visId)) {
+          seenFts.add(visId);
+          ftsRowIds.push(visId);
+          const entry = scoreMap.get(visId) ?? { rrf: 0, sources: new Set() };
           entry.rrf += 2.5 / (rrfK + rankIdx + 1);
           entry.sources.add('fts');
           scoreMap.set(visId, entry);
@@ -288,12 +294,15 @@ export function hybridSearch(
       }
 
       let vIdx = 0;
+      const seenSem = new Set<number>();
       for (const r of rawVecRows) {
         const visId = origToVis.get(Number(r.media_rowid));
         if (!visId) continue;
         if (allowedRowIds && !allowedRowIds.has(visId)) continue;
-        const entry = scoreMap.get(visId) ?? { rrf: 0, sources: new Set() };
-        if (!entry.sources.has('semantic')) {
+        if (!seenSem.has(visId)) {
+          seenSem.add(visId);
+          semRowIds.push(visId);
+          const entry = scoreMap.get(visId) ?? { rrf: 0, sources: new Set() };
           entry.rrf += 1.0 / (rrfK + vIdx + 1);
           entry.sources.add('semantic');
           entry.distance = r.distance;
@@ -304,11 +313,19 @@ export function hybridSearch(
     }
   }
 
-  if (scoreMap.size === 0) return [];
+  if (ftsRowIds.length === 0 && semRowIds.length === 0) return [];
 
-  const rankedRowIds = Array.from(scoreMap.entries())
-    .sort((a, b) => b[1].rrf - a[1].rrf)
-    .slice(0, limit);
+  const rust = getRustNative();
+  const rankedRowIds: Array<[number, { rrf: number; sources: Set<'fts' | 'semantic'> }]> = rust?.fuseHybridRanksFast
+    ? rust.fuseHybridRanksFast(ftsRowIds, semRowIds, limit).map((e) => {
+        const sources = new Set<'fts' | 'semantic'>();
+        if (e.hasFts) sources.add('fts');
+        if (e.hasSemantic) sources.add('semantic');
+        return [e.rowid, { rrf: e.rrf, sources }];
+      })
+    : Array.from(scoreMap.entries())
+        .sort((a, b) => b[1].rrf - a[1].rrf)
+        .slice(0, limit);
 
   const placeholders = rankedRowIds.map(() => '?').join(',');
   const mediaRows = libraryDb

@@ -44,6 +44,50 @@ pub struct JsCopyVerifyResult {
     pub sha256: String,
 }
 
+#[napi(object)]
+pub struct JsS2Levels {
+    pub s2_l4: String,
+    pub s2_l8: String,
+    pub s2_l12: String,
+    pub s2_l15: String,
+}
+
+#[napi(object)]
+pub struct JsFusedRankEntry {
+    pub rowid: i64,
+    pub rrf: f64,
+    pub has_fts: bool,
+    pub has_semantic: bool,
+}
+
+#[napi]
+pub fn compute_s2_levels_fast(lat: f64, lon: f64) -> JsS2Levels {
+    let lvl = fotosk_core::compute_s2_levels(lat, lon);
+    JsS2Levels {
+        s2_l4: lvl.s2_l4.to_string(),
+        s2_l8: lvl.s2_l8.to_string(),
+        s2_l12: lvl.s2_l12.to_string(),
+        s2_l15: lvl.s2_l15.to_string(),
+    }
+}
+
+#[napi]
+pub fn fuse_hybrid_ranks_fast(
+    fts_rowids: Vec<i64>,
+    sem_rowids: Vec<i64>,
+    limit: u32,
+) -> Vec<JsFusedRankEntry> {
+    fotosk_core::fuse_hybrid_ranks(&fts_rowids, &sem_rowids, limit as usize)
+        .into_iter()
+        .map(|e| JsFusedRankEntry {
+            rowid: e.rowid,
+            rrf: e.rrf,
+            has_fts: e.has_fts,
+            has_semantic: e.has_semantic,
+        })
+        .collect()
+}
+
 #[napi]
 pub fn scan_cached_thumb_ids_fast(root_dir: String) -> Vec<String> {
     fotosk_core::scan_cached_thumb_ids(&root_dir)

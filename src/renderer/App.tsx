@@ -221,6 +221,16 @@ export function App(): React.ReactElement {
     return () => window.removeEventListener('fotosk:jump-to-map', onJump);
   }, []);
 
+  useEffect(() => {
+    const onCustomToggle = () => setSideCollapsed((c) => !c);
+    window.addEventListener('fotosk:toggle-sidebar', onCustomToggle);
+    const offIpc = window.gphotos?.onToggleSidebar?.(() => setSideCollapsed((c) => !c));
+    return () => {
+      window.removeEventListener('fotosk:toggle-sidebar', onCustomToggle);
+      offIpc?.();
+    };
+  }, []);
+
   // "/" or Cmd/Ctrl+K focuses search (respecting input focus & open modals), Esc blurs search / closes diagnostics
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -254,6 +264,12 @@ export function App(): React.ReactElement {
       if (hasOverlay) return;
       const isSlash = e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey;
       const isCmdK = (e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k';
+      const isCmdBackslash = (e.metaKey || e.ctrlKey) && !e.altKey && e.key === '\\';
+      if (isCmdBackslash) {
+        e.preventDefault();
+        setSideCollapsed((c) => !c);
+        return;
+      }
       if (isSlash || isCmdK) {
         e.preventDefault();
         searchRef.current?.focus();
@@ -311,8 +327,10 @@ export function App(): React.ReactElement {
           <WindowTrafficLights className="ap-traffic-float" />
           <button
             type="button"
+            data-testid="sidebar-restore-btn"
             className="ap-side-restore"
             aria-label="Show sidebar"
+            title="Show sidebar (⌘\)"
             onClick={() => setSideCollapsed(false)}
           >
             <Icon name="sidebarToggle" size={16} />

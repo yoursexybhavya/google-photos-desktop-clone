@@ -106,6 +106,26 @@ export function TimelineView({
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [activeLightboxId, setActiveLightboxId] = useState<string | null>(null);
   const [showAddToAlbum, setShowAddToAlbum] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onDown = (ev: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(ev.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setMoreMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [moreMenuOpen]);
 
   const [showHudInspector, setShowHudInspector] = useState(false);
   const [inspectorDetail, setInspectorDetail] = useState<MediaDetail | null>(null);
@@ -785,9 +805,83 @@ export function TimelineView({
         </select>
 
         <span className="ap-sep" aria-hidden="true" />
-        <button type="button" className="ap-icon-btn" title="More options" aria-label="More options">
-          <Icon name="ellipsis" size={18} />
-        </button>
+        <div className="ap-more-wrap" ref={moreMenuRef}>
+          <button
+            type="button"
+            data-testid="timeline-more-btn"
+            className={`ap-icon-btn${moreMenuOpen ? ' is-on' : ''}`}
+            title="More options"
+            aria-label="More options"
+            aria-expanded={moreMenuOpen}
+            onClick={() => setMoreMenuOpen((v) => !v)}
+          >
+            <Icon name="ellipsis" size={18} />
+          </button>
+          {moreMenuOpen && (
+            <div className="ap-more-popover" role="menu" data-testid="timeline-more-menu">
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const ids = Object.values(loadedBuckets).flat().map((i) => i.id);
+                  setSelectedIds(new Set(ids));
+                  setMoreMenuOpen(false);
+                }}
+              >
+                <Icon name="check" size={14} />
+                Select Loaded Items
+              </button>
+              {selectedIds.size > 0 && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setSelectedIds(new Set());
+                    setMoreMenuOpen(false);
+                  }}
+                >
+                  <Icon name="x" size={14} />
+                  Clear Selection ({selectedIds.size})
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  void reloadBuckets(true);
+                }}
+              >
+                <Icon name="refresh" size={14} />
+                Refresh Timeline
+              </button>
+              {onOpenSetup && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    onOpenSetup(2);
+                  }}
+                >
+                  <Icon name="sparkles" size={14} />
+                  Setup Guide &amp; Offline AI
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  window.dispatchEvent(new CustomEvent('fotosk:toggle-sidebar'));
+                }}
+              >
+                <Icon name="sidebarToggle" size={14} />
+                Toggle Sidebar (⌘\)
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="ap-pill ap-zoom-pill" role="group" aria-label="Zoom">

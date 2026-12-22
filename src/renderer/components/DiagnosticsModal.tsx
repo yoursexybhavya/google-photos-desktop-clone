@@ -66,7 +66,7 @@ export function DiagnosticsModal({
                 <span className="k">Rust Native Engine</span>
                 <span className="v">
                   {status.rustCoreReady ? (
-                    <span className="dx-ok">Active (fotosk-core v0.3.0 · Multi-Core Rayon)</span>
+                    <span className="dx-ok">Active (fotosk-core v0.4.0 · Multi-Core Rayon)</span>
                   ) : (
                     <span>Fallback (JS)</span>
                   )}

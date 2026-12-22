@@ -128,7 +128,7 @@ export const suite: TestSuite = {
 
           const favCard = await getExploreCardInfo(app.cdp, 'favorites', 'Favorites');
           assert(favCard.found, 'Favorites category card must render');
-          assertEqual(favCard.countText, '0 item(s)', 'Favorites card count must be 0 item(s)');
+          assertEqual(favCard.countText, '0 items', 'Favorites card count must be 0 items');
           assertEqual(favCard.emptyCoverText, 'No items yet', 'Zero-item card should render empty cover');
           assertEqual(favCard.hasImgCover, false, 'Zero-item card must not render img cover');
 
@@ -208,10 +208,10 @@ export const suite: TestSuite = {
           await app.cdp.click('[data-testid="nav-explore"]');
           await waitForExploreCategoriesReady(app.cdp);
 
-          assertEqual((await getExploreCardInfo(app.cdp, 'documents', 'Documents & Text')).countText, '1 item(s)');
-          assertEqual((await getExploreCardInfo(app.cdp, 'receipts', 'Receipts & Invoices')).countText, '1 item(s)');
-          assertEqual((await getExploreCardInfo(app.cdp, 'screenshots', 'Screenshots')).countText, '2 item(s)');
-          assertEqual((await getExploreCardInfo(app.cdp, 'favorites', 'Favorites')).countText, '2 item(s)');
+          assertEqual((await getExploreCardInfo(app.cdp, 'documents', 'Documents & Text')).countText, '1 item');
+          assertEqual((await getExploreCardInfo(app.cdp, 'receipts', 'Receipts & Invoices')).countText, '1 item');
+          assertEqual((await getExploreCardInfo(app.cdp, 'screenshots', 'Screenshots')).countText, '2 items');
+          assertEqual((await getExploreCardInfo(app.cdp, 'favorites', 'Favorites')).countText, '2 items');
 
           const categoryCheck = await app.cdp.evaluate(
             async (excludedIds: string[]) => {
@@ -306,8 +306,8 @@ export const suite: TestSuite = {
           await app.cdp.click('[data-testid="nav-explore"]');
           await waitForExploreCategoriesReady(app.cdp);
 
-          assertEqual((await getExploreCardInfo(app.cdp, 'documents', 'Documents & Text')).countText, '1 item(s)');
-          assertEqual((await getExploreCardInfo(app.cdp, 'receipts', 'Receipts & Invoices')).countText, '1 item(s)');
+          assertEqual((await getExploreCardInfo(app.cdp, 'documents', 'Documents & Text')).countText, '1 item');
+          assertEqual((await getExploreCardInfo(app.cdp, 'receipts', 'Receipts & Invoices')).countText, '1 item');
 
           const docAndReceiptIds = await app.cdp.evaluate(async () => {
             const docs = await window.gphotos!.getExploreCategoryItems('documents');
@@ -382,7 +382,7 @@ export const suite: TestSuite = {
           await waitForExploreCategoriesReady(app.cdp);
 
           const shotCard = await getExploreCardInfo(app.cdp, 'screenshots', 'Screenshots');
-          assertEqual(shotCard.countText, '2 item(s)', 'Screenshots card must include docTypeScreenshotId');
+          assertEqual(shotCard.countText, '2 items', 'Screenshots card must include docTypeScreenshotId');
 
           const shotRes = await app.cdp.evaluate(() => window.gphotos!.getExploreCategoryItems('screenshots'));
           assertEqual(shotRes.totalCount, 2);

@@ -897,6 +897,7 @@ export interface DesktopApi {
   closeWindow(): Promise<void>;
   isWindowFullscreen(): Promise<boolean>;
   onWindowFullscreenChange(cb: (isFullscreen: boolean) => void): () => void;
+  onToggleSidebar?(cb: () => void): () => void;
   pingHelper(): Promise<PingResult>;
   getAppStatus(): Promise<AppStatusSnapshot>;
   getMediaUrl(mediaId: string, tier?: 'grid' | 'preview' | 'original'): Promise<string>;

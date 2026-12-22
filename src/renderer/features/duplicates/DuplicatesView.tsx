@@ -44,7 +44,7 @@ export function DuplicatesView(): React.ReactElement {
     try {
       const res = await window.gphotos.runDedupeScan();
       setSummary(
-        `BK-Tree scan complete: ${res.exactGroups} exact groups · ${res.nearGroups} near-dup groups · ${res.pngRejectedPairs} distinct PNG pairs preserved`
+        `Scan complete: ${res.exactGroups} exact groups · ${res.nearGroups} visually similar groups · ${res.pngRejectedPairs} distinct PNG pairs preserved`
       );
       await refresh();
     } catch (err) {
@@ -72,7 +72,7 @@ export function DuplicatesView(): React.ReactElement {
     <div data-testid="duplicates-view" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <div style={{ fontSize: 13, color: 'var(--ink-3)' }}>
-          Fast O(n log n) BK-Tree pHash deduplication with PNG pixel-diff safety guard.
+          Multi-core exact &amp; visual similarity duplicate scan with pixel-level safety check.
         </div>
         <button
           type="button"
@@ -81,7 +81,7 @@ export function DuplicatesView(): React.ReactElement {
           className="btn btn-accent-ghost"
         >
           <Icon name="scan" size={15} />
-          {scanning ? 'Scanning BK-Tree…' : 'Scan Duplicates & Bursts'}
+          {scanning ? 'Scanning Duplicates…' : 'Scan Duplicates & Bursts'}
         </button>
       </div>
 

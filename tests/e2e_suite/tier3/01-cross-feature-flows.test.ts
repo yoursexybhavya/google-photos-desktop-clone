@@ -528,7 +528,7 @@ export const suite: TestSuite = {
             '[data-testid="explore-category-documents"]',
           ]);
           const docsCardText = await app.cdp.getText(docsCardSel);
-          assertMatch(docsCardText, /(?:^|\D)2\s+item\(s\)/i, 'Documents card should report 2 item(s)');
+          assertMatch(docsCardText, /(?:^|\D)2\s+items?/i, 'Documents card should report 2 items');
           await app.cdp.click(docsCardSel);
 
           await app.cdp.waitForSelector('[data-testid="explore-category-view"]', 6_000, { visible: true });
@@ -554,7 +554,7 @@ export const suite: TestSuite = {
 
           // 3. Screenshots exact count (3 = 2 screenshots + docTypeScreenshotId, excluding archivedScreenshotId)
           const shotsCardText = await app.cdp.getText('[data-testid="explore-category-screenshots"]');
-          assertMatch(shotsCardText, /(?:^|\D)3\s+item\(s\)/i, 'Screenshots card should report 3 item(s)');
+          assertMatch(shotsCardText, /(?:^|\D)3\s+items?/i, 'Screenshots card should report 3 items');
           await app.cdp.click('[data-testid="explore-category-screenshots"]');
 
           await app.cdp.waitForSelector('[data-testid="explore-category-view"]', 6_000, { visible: true });

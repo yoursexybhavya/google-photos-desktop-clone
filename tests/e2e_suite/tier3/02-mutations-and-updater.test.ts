@@ -157,12 +157,12 @@ export const suite: TestSuite = {
           await app.cdp.waitForSelector('[data-testid="explore-category-documents"]', 8_000, { visible: true });
           assertMatch(
             await app.cdp.getText('[data-testid="explore-category-documents"]'),
-            /(?:^|\D)2\s+item\(s\)/i,
+            /(?:^|\D)2\s+items?/i,
             'Initial Explore Documents count should be 2'
           );
           assertMatch(
             await app.cdp.getText('[data-testid="explore-category-favorites"]'),
-            /(?:^|\D)2\s+item\(s\)/i,
+            /(?:^|\D)2\s+items?/i,
             'Initial Explore Favorites count should be 2'
           );
 
@@ -201,13 +201,13 @@ export const suite: TestSuite = {
           await app.cdp.click('[data-testid="nav-explore"]');
           await app.cdp.waitForSelector('[data-testid="explore-category-documents"]', 8_000, { visible: true });
           await app.cdp.waitForCondition(
-            `/(?:^|\\D)1\\s+item\\(s\\)/i.test(document.querySelector('[data-testid="explore-category-documents"]')?.textContent || '')`,
+            `/(?:^|\\D)1\\s+items?/i.test(document.querySelector('[data-testid="explore-category-documents"]')?.textContent || '')`,
             6_000,
             'Documents count decremented to 1'
           );
           assertMatch(
             await app.cdp.getText('[data-testid="explore-category-favorites"]'),
-            /(?:^|\D)1\s+item\(s\)/i,
+            /(?:^|\D)1\s+items?/i,
             'Favorites count should decrement to 1'
           );
 
@@ -262,7 +262,7 @@ export const suite: TestSuite = {
           await app.cdp.click('[data-testid="nav-explore"]');
           await app.cdp.waitForSelector('[data-testid="explore-category-favorites"]', 6_000, { visible: true });
           await app.cdp.waitForCondition(
-            `/(?:^|\\D)2\\s+item\\(s\\)/i.test(document.querySelector('[data-testid="explore-category-favorites"]')?.textContent || '')`,
+            `/(?:^|\\D)2\\s+items?/i.test(document.querySelector('[data-testid="explore-category-favorites"]')?.textContent || '')`,
             6_000,
             'Explore Favorites restored to 2'
           );

@@ -156,8 +156,8 @@ export function SupportView(): React.ReactElement {
               <div className="support-perk-item">
                 <Icon name="sparkles" size={16} />
                 <div>
-                  <strong>On-Device CoreML AI</strong>
-                  <span>Faster ArcFace face clustering, MobileCLIP-S2 semantic indexing &amp; offline Ask Photos RAG.</span>
+                  <strong>On-Device Apple AI</strong>
+                  <span>Faster face grouping, smart photo search &amp; private offline Q&amp;A.</span>
                 </div>
               </div>
               <div className="support-perk-item">

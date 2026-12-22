@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, shell } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AppDatabases, openDatabases, resolveAppResource, resolveModelPath } from './db/database';
@@ -253,6 +253,33 @@ if (app && typeof app.whenReady === 'function') {
     }
 
     mainInitDone = true;
+    if (process.platform === 'darwin') {
+      const appMenu = Menu.buildFromTemplate([
+        { role: 'appMenu' },
+        { role: 'fileMenu' },
+        { role: 'editMenu' },
+        {
+          label: 'View',
+          submenu: [
+            {
+              label: 'Toggle Sidebar',
+              accelerator: 'CmdOrCtrl+\\',
+              click: () => {
+                const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : BrowserWindow.getFocusedWindow();
+                if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+                  win.webContents.send('app:toggle-sidebar');
+                }
+              },
+            },
+            { type: 'separator' },
+            { role: 'reload' },
+            { role: 'togglefullscreen' },
+          ],
+        },
+        { role: 'windowMenu' },
+      ]);
+      Menu.setApplicationMenu(appMenu);
+    }
     const win = createWindow(isSmokeTest || isBench50k || isPhase3E2e || isPhase4E2e || isPhase5E2e);
     mainWindow = win;
     const afterWinMs = Number((performance.now() - bootT0).toFixed(1));

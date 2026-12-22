@@ -61,7 +61,23 @@ export interface RustFaceClusterGroup {
   namedClusterId?: string | null;
 }
 
+export interface RustS2Levels {
+  s2L4: string;
+  s2L8: string;
+  s2L12: string;
+  s2L15: string;
+}
+
+export interface RustFusedRankEntry {
+  rowid: number;
+  rrf: number;
+  hasFts: boolean;
+  hasSemantic: boolean;
+}
+
 export interface FotoskNativeAddon {
+  computeS2LevelsFast?(lat: number, lon: number): RustS2Levels;
+  fuseHybridRanksFast?(ftsRowids: number[], semRowids: number[], limit: number): RustFusedRankEntry[];
   scanCachedThumbIdsFast?(rootDir: string): string[];
   filterExistingFilesFast?(paths: string[]): boolean[];
   xxh3TextHex(text: string): string;

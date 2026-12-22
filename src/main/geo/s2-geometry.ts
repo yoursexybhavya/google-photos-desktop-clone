@@ -2,6 +2,7 @@
  * Pure TypeScript 64-bit S2 Geometry encoder & centroid decoder for zoom-level
  * SQLite spatial clustering (L4, L8, L12, L15) without network dependencies.
  */
+import { getRustNative } from '../rust-native';
 
 const MAX_SIZE = 1 << 30;
 const DEG2RAD = Math.PI / 180;
@@ -113,8 +114,18 @@ export function latLonToS2CellId(latDeg: number, lonDeg: number, level: number):
   return BigInt.asIntN(64, cellUnsigned);
 }
 
-/** Computes all four canonical indexing S2 levels for SQLite storage. */
+/** Computes all four canonical indexing S2 levels for SQLite storage via compiled Rust core when loaded. */
 export function computeS2Levels(lat: number, lon: number): { s2L4: bigint; s2L8: bigint; s2L12: bigint; s2L15: bigint } {
+  const rust = getRustNative();
+  if (rust?.computeS2LevelsFast) {
+    const r = rust.computeS2LevelsFast(lat, lon);
+    return {
+      s2L4: BigInt(r.s2L4),
+      s2L8: BigInt(r.s2L8),
+      s2L12: BigInt(r.s2L12),
+      s2L15: BigInt(r.s2L15),
+    };
+  }
   return {
     s2L4: latLonToS2CellId(lat, lon, 4),
     s2L8: latLonToS2CellId(lat, lon, 8),

@@ -151,7 +151,7 @@ export function ExploreView({ onSearchQuery }: ExploreViewProps): React.ReactEle
             </button>
             <strong style={{ fontSize: 16 }}>{activeCat.label}</strong>
             <span data-testid="explore-category-count" className="muted tnum" style={{ fontSize: 13 }}>
-              {activeCat.totalCount.toLocaleString()} item(s)
+              {activeCat.totalCount.toLocaleString()} {activeCat.totalCount === 1 ? 'item' : 'items'}
             </span>
           </div>
 
@@ -210,7 +210,7 @@ export function ExploreView({ onSearchQuery }: ExploreViewProps): React.ReactEle
                 )}
                 <div className="cat-meta">
                   <div className="cm-title truncate">{cat.label}</div>
-                  <div className="cm-sub tnum">{cat.count} item(s)</div>
+                  <div className="cm-sub tnum">{cat.count.toLocaleString()} {cat.count === 1 ? 'item' : 'items'}</div>
                 </div>
               </button>
             ))}
