@@ -1,0 +1,770 @@
+use crate::commands_timeline::rebuild_fts_row;
+use crate::db::{open_library_db, resolve_model_path, AppState};
+use crate::media_server::{face_url, media_url, thumb_cache_path};
+use crate::models::{
+    FaceScanStatus, MergeCandidateRecord, OfflineCacheStats, PersonClusterRecord,
+    PersonFaceSample, TimelineItemDescriptor,
+};
+use chrono::Utc;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use tauri::{AppHandle, Emitter, State};
+
+fn blob_to_f32_vec(blob: &[u8]) -> Vec<f32> {
+    blob.chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect()
+}
+
+fn f32_vec_to_blob(v: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(v.len() * 4);
+    for &x in v {
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+    out
+}
+
+fn compute_normalized_centroid(vecs: &[Vec<f32>]) -> Option<Vec<f32>> {
+    if vecs.is_empty() {
+        return None;
+    }
+    let dim = vecs[0].len();
+    let mut sum = vec![0.0f32; dim];
+    for v in vecs {
+        if v.len() == dim {
+            for (s, x) in sum.iter_mut().zip(v.iter()) {
+                *s += x;
+            }
+        }
+    }
+    let norm: f32 = sum.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if norm > 0.0 {
+        for s in &mut sum {
+            *s /= norm;
+        }
+    }
+    Some(sum)
+}
+
+fn get_threshold(conn: &Connection) -> f32 {
+    let mode = crate::db::load_ai_settings(conn).face_sensitivity;
+    match mode.as_str() {
+        "strict" => 0.48,
+        "inclusive" => 0.36,
+        _ => 0.42,
+    }
+}
+
+pub fn sync_cluster_metadata(conn: &Connection, cluster_id: &str) {
+    let faces: Vec<(String, f64, Vec<u8>)> = conn
+        .prepare("SELECT face_id, quality_score, embedding_blob FROM faces WHERE cluster_id = ?1 ORDER BY quality_score DESC")
+        .ok()
+        .and_then(|mut s| {
+            s.query_map([cluster_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .ok()
+                .map(|it| it.filter_map(Result::ok).collect())
+        })
+        .unwrap_or_default();
+
+    if faces.is_empty() {
+        let _ = conn.execute("DELETE FROM person_clusters WHERE cluster_id = ?1", [cluster_id]);
+        return;
+    }
+    let cover_face_id = faces[0].0.clone();
+    let vecs: Vec<Vec<f32>> = faces.iter().map(|(_, _, b)| blob_to_f32_vec(b)).collect();
+    let centroid = compute_normalized_centroid(&vecs).unwrap_or_default();
+    let now = Utc::now().timestamp_millis();
+    let _ = conn.execute(
+        "UPDATE person_clusters SET cover_face_id = ?1, face_count = ?2, centroid_blob = ?3, updated_at = ?4 WHERE cluster_id = ?5",
+        params![cover_face_id, faces.len() as i64, f32_vec_to_blob(&centroid), now, cluster_id],
+    );
+}
+
+pub fn recluster_all_conn(conn: &Connection) -> (i64, i64) {
+    let mut rows: Vec<(String, String, f64, Vec<u8>)> = conn
+        .prepare("SELECT face_id, media_id, quality_score, embedding_blob FROM faces WHERE entity_type = 'human' AND is_manual_override = 0 ORDER BY quality_score DESC")
+        .ok()
+        .and_then(|mut s| {
+            s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .ok()
+                .map(|it| it.filter_map(Result::ok).collect())
+        })
+        .unwrap_or_default();
+
+    let threshold = get_threshold(conn);
+    let inputs: Vec<fotosk_core::FaceInput> = rows
+        .drain(..)
+        .map(|(face_id, media_id, quality_score, blob)| fotosk_core::FaceInput {
+            face_id,
+            media_id,
+            cluster_id: None,
+            quality_score: quality_score as f32,
+            bbox_cx: None,
+            bbox_cy: None,
+            is_manual_override: false,
+            is_preserved: false,
+            is_named: false,
+            embedding: blob_to_f32_vec(&blob),
+        })
+        .collect();
+
+    let groups = fotosk_core::cluster_large_faces_centroid(&inputs, &[], &[], threshold);
+    let now = Utc::now().timestamp_millis();
+    let _ = conn.execute("UPDATE faces SET cluster_id = NULL WHERE entity_type = 'human' AND is_manual_override = 0", []);
+    let _ = conn.execute("DELETE FROM person_clusters WHERE name IS NULL AND hide_mode = 'none' AND entity_type = 'human'", []);
+
+    let face_vecs: std::collections::HashMap<&str, &Vec<f32>> = inputs
+        .iter()
+        .map(|f| (f.face_id.as_str(), &f.embedding))
+        .collect();
+
+    let mut assigned = 0i64;
+    for g in &groups {
+        let Some(cover_face) = g.face_ids.first() else { continue };
+        let cid = g.named_cluster_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let vecs: Vec<Vec<f32>> = g
+            .face_ids
+            .iter()
+            .filter_map(|id| face_vecs.get(id.as_str()).map(|v| (*v).clone()))
+            .collect();
+        let centroid = compute_normalized_centroid(&vecs).unwrap_or_default();
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO person_clusters (cluster_id, name, cover_face_id, entity_type, hide_mode, centroid_blob, face_count, created_at, updated_at)
+             VALUES (?1, NULL, ?2, 'human', 'none', ?3, ?4, ?5, ?5)",
+            params![&cid, cover_face, f32_vec_to_blob(&centroid), g.face_ids.len() as i64, now],
+        );
+        for fid in &g.face_ids {
+            assigned += conn
+                .execute("UPDATE faces SET cluster_id = ?1 WHERE face_id = ?2", params![&cid, fid])
+                .unwrap_or(0) as i64;
+        }
+    }
+
+    let cids: Vec<String> = conn
+        .prepare("SELECT cluster_id FROM person_clusters WHERE entity_type = 'human'")
+        .ok()
+        .and_then(|mut s| s.query_map([], |r| r.get(0)).ok().map(|it| it.filter_map(Result::ok).collect()))
+        .unwrap_or_default();
+    let count = cids.len() as i64;
+    for cid in cids {
+        sync_cluster_metadata(conn, &cid);
+    }
+    (count, assigned)
+}
+
+#[tauri::command]
+pub fn people_list_clusters(
+    state: State<'_, AppState>,
+    show_pets: Option<bool>,
+    include_hidden: Option<bool>,
+) -> Result<Vec<PersonClusterRecord>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let port = state.media_port;
+    let tok = &state.media_token;
+    let entity_where = if show_pets.unwrap_or(false) {
+        "entity_type IN ('human', 'pet')"
+    } else {
+        "entity_type = 'human'"
+    };
+    let hide_where = if include_hidden.unwrap_or(false) {
+        "1=1"
+    } else {
+        "hide_mode != 'blocked'"
+    };
+    let sql = format!(
+        "SELECT cluster_id, name, cover_face_id, entity_type, hide_mode, face_count
+         FROM person_clusters WHERE {entity_where} AND {hide_where} AND face_count > 0
+         ORDER BY (name IS NOT NULL) DESC, face_count DESC, updated_at DESC"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            let cfid: Option<String> = r.get(2)?;
+            Ok(PersonClusterRecord {
+                cluster_id: r.get(0)?,
+                name: r.get(1)?,
+                cover_face_url: cfid.as_ref().map(|id| face_url(port, tok, id)),
+                cover_face_id: cfid,
+                entity_type: r.get(3)?,
+                hide_mode: r.get(4)?,
+                face_count: r.get(5)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rows.filter_map(Result::ok).collect())
+}
+
+#[tauri::command]
+pub fn people_get_merge_candidates(
+    state: State<'_, AppState>,
+    cluster_id: String,
+) -> Result<Vec<MergeCandidateRecord>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let port = state.media_port;
+    let tok = &state.media_token;
+    let target_blob: Option<Vec<u8>> = conn
+        .query_row("SELECT centroid_blob FROM person_clusters WHERE cluster_id = ?1", [&cluster_id], |r| r.get(0))
+        .ok()
+        .flatten();
+    let target_vec = target_blob.map(|b| blob_to_f32_vec(&b)).unwrap_or_default();
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT cluster_id, name, cover_face_id, entity_type, hide_mode, face_count, centroid_blob
+             FROM person_clusters WHERE cluster_id != ?1 AND hide_mode != 'blocked' AND face_count > 0",
+        )
+        .map_err(|e| e.to_string())?;
+    let mut list: Vec<MergeCandidateRecord> = stmt
+        .query_map([&cluster_id], |r| {
+            let cfid: Option<String> = r.get(2)?;
+            let blob: Option<Vec<u8>> = r.get(6)?;
+            let sim = if let (false, Some(b)) = (target_vec.is_empty(), blob) {
+                let v = blob_to_f32_vec(&b);
+                fotosk_core::cosine_sim_slice(&target_vec, &v) as f64
+            } else {
+                0.0
+            };
+            Ok(MergeCandidateRecord {
+                cluster_id: r.get(0)?,
+                name: r.get(1)?,
+                cover_face_url: cfid.as_ref().map(|id| face_url(port, tok, id)),
+                cover_face_id: cfid,
+                entity_type: r.get(3)?,
+                hide_mode: r.get(4)?,
+                face_count: r.get(5)?,
+                similarity: sim,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .collect();
+    list.sort_by(|a, b| {
+        b.similarity
+            .partial_cmp(&a.similarity)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.face_count.cmp(&a.face_count))
+    });
+    Ok(list)
+}
+
+#[tauri::command]
+pub fn people_recluster(state: State<'_, AppState>) -> Result<Value, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let (clusters, faces) = recluster_all_conn(&conn);
+    Ok(json!({ "clustersCount": clusters, "facesAssigned": faces }))
+}
+
+#[tauri::command]
+pub fn people_get_media(state: State<'_, AppState>, cluster_id: String) -> Result<Vec<TimelineItemDescriptor>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let port = state.media_port;
+    let tok = &state.media_token;
+    let mut stmt = conn
+        .prepare(
+            "SELECT DISTINCT m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.aspect_ratio, m.media_type,
+                             m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms, m.last_edited_at,
+                             CASE WHEN m.stack_id IS NOT NULL THEN (SELECT COUNT(*) FROM media_items s WHERE s.stack_id = m.stack_id AND s.is_trashed = 0) ELSE 1 END
+             FROM faces f JOIN media_items m ON m.media_id = f.media_id
+             WHERE f.cluster_id = ?1 AND m.is_trashed = 0 AND m.is_hidden_companion = 0
+             ORDER BY m.capture_ts_utc IS NULL ASC, m.capture_ts_utc DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([&cluster_id], |r| {
+            let id: String = r.get(0)?;
+            let ar: f64 = r.get::<_, f64>(3).unwrap_or(1.0);
+            let ed: Option<i64> = r.get(10)?;
+            Ok(TimelineItemDescriptor {
+                thumb_url: media_url(port, tok, &id, "grid", false, ed),
+                id,
+                ts: r.get(1)?,
+                tz_offset_sec: r.get(2)?,
+                ar: if ar > 0.0 { ar } else { 1.0 },
+                media_type: r.get(4)?,
+                stack_id: r.get(5)?,
+                live_companion_id: r.get(6)?,
+                is_fav: r.get::<_, i64>(7)? != 0,
+                is_offline: r.get::<_, String>(8)? != "online",
+                duration_ms: r.get(9)?,
+                stack_count: r.get::<_, i64>(11)?.max(1),
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rows.filter_map(Result::ok).collect())
+}
+
+#[tauri::command]
+pub fn people_get_faces(state: State<'_, AppState>, cluster_id: String) -> Result<Vec<PersonFaceSample>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let port = state.media_port;
+    let tok = &state.media_token;
+    let mut stmt = conn
+        .prepare(
+            "SELECT f.face_id, f.media_id, m.filename, f.quality_score
+             FROM faces f JOIN media_items m ON m.media_id = f.media_id
+             WHERE f.cluster_id = ?1 AND m.is_trashed = 0
+             ORDER BY f.quality_score DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([&cluster_id], |r| {
+            let fid: String = r.get(0)?;
+            Ok(PersonFaceSample {
+                face_url: face_url(port, tok, &fid),
+                face_id: fid,
+                media_id: r.get(1)?,
+                filename: r.get(2)?,
+                quality_score: r.get(3)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rows.filter_map(Result::ok).collect())
+}
+
+#[tauri::command]
+pub fn people_rename(
+    state: State<'_, AppState>,
+    cluster_id: String,
+    name: String,
+    confirm_merge: Option<bool>,
+) -> Result<Value, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let port = state.media_port;
+    let tok = &state.media_token;
+    let clean = name.trim();
+    if !clean.is_empty() {
+        let existing: Option<(String, Option<String>, Option<String>, String, String, i64)> = conn
+            .query_row(
+                "SELECT cluster_id, name, cover_face_id, entity_type, hide_mode, face_count
+                 FROM person_clusters WHERE lower(name) = lower(?1) AND cluster_id != ?2 LIMIT 1",
+                params![clean, &cluster_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        if let Some((tid, tname, tcover, tetype, thide, tcount)) = existing {
+            if !confirm_merge.unwrap_or(false) {
+                return Ok(json!({
+                    "status": "merge_required",
+                    "targetCluster": {
+                        "clusterId": tid,
+                        "name": tname,
+                        "coverFaceId": tcover,
+                        "coverFaceUrl": tcover.as_ref().map(|id| face_url(port, tok, id)),
+                        "entityType": tetype,
+                        "hideMode": thide,
+                        "faceCount": tcount
+                    }
+                }));
+            }
+            let _ = conn.execute("UPDATE faces SET cluster_id = ?1, is_manual_override = 1 WHERE cluster_id = ?2", params![&tid, &cluster_id]);
+            let _ = conn.execute("DELETE FROM person_clusters WHERE cluster_id = ?1", [&cluster_id]);
+            sync_cluster_metadata(&conn, &tid);
+            return Ok(json!({ "status": "merged", "clusterId": tid }));
+        }
+    }
+
+    let val: Option<String> = if clean.is_empty() { None } else { Some(clean.to_string()) };
+    conn.execute(
+        "UPDATE person_clusters SET name = ?1, updated_at = ?2 WHERE cluster_id = ?3",
+        params![val, Utc::now().timestamp_millis(), &cluster_id],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let mids: Vec<String> = conn
+        .prepare("SELECT DISTINCT media_id FROM faces WHERE cluster_id = ?1")
+        .ok()
+        .and_then(|mut s| s.query_map([&cluster_id], |r| r.get(0)).ok().map(|it| it.filter_map(Result::ok).collect()))
+        .unwrap_or_default();
+    for mid in mids {
+        rebuild_fts_row(&conn, &mid);
+    }
+
+    Ok(json!({ "status": "renamed", "clusterId": cluster_id }))
+}
+
+#[tauri::command]
+pub fn people_merge(state: State<'_, AppState>, source_id: String, target_id: String) -> Result<(), String> {
+    if source_id == target_id {
+        return Ok(());
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    conn.execute("UPDATE faces SET cluster_id = ?1, is_manual_override = 1 WHERE cluster_id = ?2", params![&target_id, &source_id])
+        .map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM person_clusters WHERE cluster_id = ?1", [&source_id])
+        .map_err(|e| e.to_string())?;
+    sync_cluster_metadata(&conn, &target_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn people_merge_batch(
+    state: State<'_, AppState>,
+    source_ids: Vec<String>,
+    target_id: String,
+) -> Result<(), String> {
+    for src in source_ids {
+        if src != target_id {
+            people_merge(state.clone(), src, target_id.clone())?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn people_split_faces(
+    state: State<'_, AppState>,
+    cluster_id: String,
+    face_ids: Vec<String>,
+) -> Result<Option<String>, String> {
+    if face_ids.is_empty() {
+        return Ok(None);
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let new_cid = uuid::Uuid::new_v4().to_string();
+    let now = Utc::now().timestamp_millis();
+    conn.execute(
+        "INSERT INTO person_clusters (cluster_id, name, cover_face_id, entity_type, hide_mode, centroid_blob, face_count, created_at, updated_at)
+         VALUES (?1, NULL, ?2, 'human', 'none', X'', ?3, ?4, ?4)",
+        params![&new_cid, &face_ids[0], face_ids.len() as i64, now],
+    )
+    .map_err(|e| e.to_string())?;
+    for fid in face_ids {
+        let _ = conn.execute(
+            "UPDATE faces SET cluster_id = ?1, is_manual_override = 1 WHERE face_id = ?2 AND cluster_id = ?3",
+            params![&new_cid, fid, &cluster_id],
+        );
+    }
+    sync_cluster_metadata(&conn, &new_cid);
+    sync_cluster_metadata(&conn, &cluster_id);
+    Ok(Some(new_cid))
+}
+
+#[tauri::command]
+pub fn people_set_hide_mode(
+    state: State<'_, AppState>,
+    cluster_id: String,
+    hide_mode: String,
+) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE person_clusters SET hide_mode = ?1, updated_at = ?2 WHERE cluster_id = ?3",
+        params![hide_mode, Utc::now().timestamp_millis(), &cluster_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn build_face_scan_status(conn: &Connection, running: bool, processed_in_run: i64, faces_in_run: i64, last_error: Option<String>) -> FaceScanStatus {
+    let total_online: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
+             WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.media_type IN ('photo', 'raw') AND v.is_online = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let scanned_online: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
+             WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.media_type IN ('photo', 'raw') AND v.is_online = 1 AND m.face_scanned_at IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let unscanned_offline: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
+             WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.media_type IN ('photo', 'raw') AND v.is_online = 0 AND m.face_scanned_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let faces_total: i64 = conn.query_row("SELECT COUNT(*) FROM faces", [], |r| r.get(0)).unwrap_or(0);
+    let clusters_total: i64 = conn.query_row("SELECT COUNT(*) FROM person_clusters WHERE face_count > 0", [], |r| r.get(0)).unwrap_or(0);
+    FaceScanStatus {
+        running,
+        total_online_eligible: total_online,
+        scanned_online,
+        remaining_online: (total_online - scanned_online).max(0),
+        unscanned_offline,
+        faces_total,
+        clusters_total,
+        processed_in_run,
+        faces_in_run,
+        last_error,
+    }
+}
+
+#[tauri::command]
+pub fn people_get_scan_status(state: State<'_, AppState>) -> Result<FaceScanStatus, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let cur = state.face_scan_status.lock().map_err(|e| e.to_string())?.clone();
+    Ok(build_face_scan_status(&conn, cur.running, cur.processed_in_run, cur.faces_in_run, cur.last_error))
+}
+
+#[tauri::command]
+pub fn people_stop_scan(state: State<'_, AppState>) -> Result<FaceScanStatus, String> {
+    state.face_scan_cancel.store(true, Ordering::Relaxed);
+    people_get_scan_status(state)
+}
+
+#[tauri::command]
+pub fn people_reset_scan(state: State<'_, AppState>) -> Result<FaceScanStatus, String> {
+    state.face_scan_cancel.store(true, Ordering::Relaxed);
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    conn.execute("UPDATE media_items SET face_scanned_at = NULL", []).map_err(|e| e.to_string())?;
+    Ok(build_face_scan_status(&conn, false, 0, 0, None))
+}
+
+#[tauri::command]
+pub fn people_start_scan(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    include_pets: Option<bool>,
+) -> Result<FaceScanStatus, String> {
+    state.face_scan_cancel.store(false, Ordering::Relaxed);
+    let already_running = state.face_scan_status.lock().map_err(|e| e.to_string())?.running;
+    if already_running {
+        return people_get_scan_status(state);
+    }
+
+    let app_support = state.app_support_dir.clone();
+    let res_dir = state.resources_dir.clone();
+    let helper = state.helper.clone();
+    let cancel = state.face_scan_cancel.clone();
+    let pets = include_pets.unwrap_or(false);
+    let app_clone = app.clone();
+
+    std::thread::spawn(move || {
+        let Ok(conn) = open_library_db(&app_support) else { return };
+        let model_path = resolve_model_path(&app_support, res_dir.as_deref(), "w600k_r50");
+        let faces_dir = app_support.join("cache/faces");
+        std::fs::create_dir_all(&faces_dir).ok();
+
+        let pending: Vec<(String, String, String, String)> = conn
+            .prepare(
+                "SELECT m.media_id, m.relative_path, v.last_mount_path, m.sniffed_mime
+                 FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
+                 WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.media_type IN ('photo', 'raw')
+                   AND v.is_online = 1 AND m.face_scanned_at IS NULL AND v.last_mount_path IS NOT NULL
+                 ORDER BY m.capture_ts_utc DESC NULLS LAST",
+            )
+            .ok()
+            .and_then(|mut s| {
+                s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                    .ok()
+                    .map(|it| it.filter_map(Result::ok).collect())
+            })
+            .unwrap_or_default();
+
+        let mut proc_cnt = 0i64;
+        let mut faces_cnt = 0i64;
+        for (mid, rel, mp, mime) in pending {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let src = if mp == "/" { PathBuf::from(format!("/{rel}")) } else { PathBuf::from(&mp).join(&rel) };
+            let now = Utc::now().timestamp_millis();
+            if src.exists() {
+                if let Ok(resp) = helper.block_on_call(
+                    "detectFaces",
+                    json!({
+                        "sourcePath": src.to_string_lossy(),
+                        "modelPath": model_path.to_string_lossy(),
+                        "facesCacheDir": faces_dir.to_string_lossy(),
+                        "includePets": pets,
+                        "sniffedMime": mime
+                    }),
+                ) {
+                    if let Some(arr) = resp.get("faces").and_then(|v| v.as_array()) {
+                        for f in arr {
+                            let Some(fid) = f.get("faceId").and_then(|v| v.as_str()) else { continue };
+                            let q = f.get("qualityScore").and_then(|v| v.as_f64()).unwrap_or(0.5);
+                            let bbox = f.get("bboxNorm").cloned().unwrap_or(json!({}));
+                            let emb: Vec<f32> = f
+                                .get("embedding")
+                                .and_then(|v| v.as_array())
+                                .map(|a| a.iter().filter_map(|x| x.as_f64().map(|n| n as f32)).collect())
+                                .unwrap_or_default();
+                            if !emb.is_empty() {
+                                let _ = conn.execute(
+                                    "INSERT OR REPLACE INTO faces (face_id, media_id, cluster_id, entity_type, bbox_x, bbox_y, bbox_w, bbox_h, quality_score, embedding_blob, is_manual_override, created_at)
+                                     VALUES (?1, ?2, NULL, 'human', ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9)",
+                                    params![
+                                        fid,
+                                        &mid,
+                                        bbox.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                                        bbox.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                                        bbox.get("w").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                                        bbox.get("h").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                                        q,
+                                        f32_vec_to_blob(&emb),
+                                        now
+                                    ],
+                                );
+                                faces_cnt += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = conn.execute("UPDATE media_items SET face_scanned_at = ?1 WHERE media_id = ?2", params![now, &mid]);
+            proc_cnt += 1;
+            if proc_cnt % 15 == 0 {
+                recluster_all_conn(&conn);
+                let st = build_face_scan_status(&conn, true, proc_cnt, faces_cnt, None);
+                let _ = app_clone.emit("people:scan-progress", &st);
+            }
+        }
+        recluster_all_conn(&conn);
+        let final_st = build_face_scan_status(&conn, false, proc_cnt, faces_cnt, None);
+        let _ = app_clone.emit("people:scan-progress", &final_st);
+    });
+
+    people_get_scan_status(state)
+}
+
+#[tauri::command]
+pub fn people_scan_unprocessed(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    include_pets: Option<bool>,
+) -> Result<Value, String> {
+    let st = people_start_scan(app, state, include_pets)?;
+    Ok(json!({
+        "processed": st.processed_in_run,
+        "facesDetected": st.faces_in_run,
+        "clustersCount": st.clusters_total
+    }))
+}
+
+#[tauri::command]
+pub fn drives_get_cache_stats(state: State<'_, AppState>, root_id: Option<String>) -> Result<OfflineCacheStats, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let where_root = if root_id.is_some() { " AND m.root_id = ?1" } else { "" };
+    let sql = format!(
+        "SELECT m.media_id, (SELECT 1 FROM ai_annotations a WHERE a.media_id = m.media_id LIMIT 1) AS has_ai
+         FROM media_items m WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0{where_root}"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows: Vec<(String, bool)> = if let Some(ref rid) = root_id {
+        stmt.query_map([rid], |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?.is_some())))
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .collect()
+    } else {
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?.is_some())))
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .collect()
+    };
+
+    let paths: Vec<String> = rows
+        .iter()
+        .map(|(id, _)| thumb_cache_path(&state.app_support_dir, id, "grid").to_string_lossy().into_owned())
+        .collect();
+    let exists = fotosk_core::filter_existing_files_batch(&paths);
+    let cached_grid = exists.iter().filter(|&&b| b).count() as i64;
+    let ai_annotated = rows.iter().filter(|(_, a)| *a).count() as i64;
+    let faces_cached: i64 = conn.query_row("SELECT COUNT(*) FROM faces", [], |r| r.get(0)).unwrap_or(0);
+    let warming = state.cache_warm_running.load(Ordering::Relaxed);
+    let cur = state.offline_cache_stats.lock().map_err(|e| e.to_string())?.clone();
+
+    Ok(OfflineCacheStats {
+        total_eligible: rows.len() as i64,
+        cached_grid,
+        faces_cached,
+        ai_annotated,
+        warming,
+        warm_processed: cur.warm_processed,
+        warm_total: cur.warm_total,
+    })
+}
+
+#[tauri::command]
+pub fn drives_warm_offline_cache(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    root_id: Option<String>,
+) -> Result<OfflineCacheStats, String> {
+    if state.cache_warm_running.swap(true, Ordering::Relaxed) {
+        return drives_get_cache_stats(state, root_id);
+    }
+    let app_support = state.app_support_dir.clone();
+    let helper = state.helper.clone();
+    let running = state.cache_warm_running.clone();
+    let stats_lock = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let _ = stats_lock;
+
+    let root_id_bg = root_id.clone();
+    std::thread::spawn(move || {
+        if let Ok(conn) = open_library_db(&app_support) {
+            let where_root = if root_id_bg.is_some() { " AND m.root_id = ?1" } else { "" };
+            let sql = format!(
+                "SELECT m.media_id, m.relative_path, m.media_type, m.exif_orientation, m.sniffed_mime, v.last_mount_path
+                 FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
+                 WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND v.is_online = 1 AND v.last_mount_path IS NOT NULL{where_root}"
+            );
+            let items: Vec<(String, String, String, i64, String, String)> = conn
+                .prepare(&sql)
+                .ok()
+                .and_then(|mut s| {
+                    let map_r = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?));
+                    if let Some(ref rid) = root_id_bg {
+                        s.query_map([rid], map_r).ok().map(|it| it.filter_map(Result::ok).collect())
+                    } else {
+                        s.query_map([], map_r).ok().map(|it| it.filter_map(Result::ok).collect())
+                    }
+                })
+                .unwrap_or_default();
+
+            let total = items.len() as i64;
+            let mut proc_n = 0i64;
+            for (mid, rel, mtype, orient, mime, mp) in items {
+                let dst = thumb_cache_path(&app_support, &mid, "grid");
+                if !dst.exists() {
+                    let src = if mp == "/" { PathBuf::from(format!("/{rel}")) } else { PathBuf::from(&mp).join(&rel) };
+                    if src.exists() {
+                        if let Some(p) = dst.parent() {
+                            std::fs::create_dir_all(p).ok();
+                        }
+                        let _ = helper.block_on_call(
+                            "thumb",
+                            json!({
+                                "sourcePath": src.to_string_lossy(),
+                                "outputPath": dst.to_string_lossy(),
+                                "maxEdgePx": 384,
+                                "quality": 0.78,
+                                "mediaType": mtype,
+                                "orientation": orient,
+                                "sniffedMime": mime
+                            }),
+                        );
+                    }
+                }
+                proc_n += 1;
+                if proc_n % 25 == 0 || proc_n == total {
+                    let _ = app.emit(
+                        "drives:cache-progress",
+                        OfflineCacheStats {
+                            total_eligible: total,
+                            cached_grid: proc_n,
+                            faces_cached: 0,
+                            ai_annotated: 0,
+                            warming: proc_n < total,
+                            warm_processed: proc_n,
+                            warm_total: total,
+                        },
+                    );
+                }
+            }
+        }
+        running.store(false, Ordering::Relaxed);
+    });
+
+    drives_get_cache_stats(state, root_id)
+}

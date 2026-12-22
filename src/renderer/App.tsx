@@ -1,5 +1,6 @@
 import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import './tauri-bridge';
 import type {
   AppStatusSnapshot,
   DesktopApi,
@@ -263,14 +264,14 @@ export function App(): React.ReactElement {
       );
       if (hasOverlay) return;
       const isSlash = e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey;
-      const isCmdK = (e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k';
+      const isCmdKF = (e.metaKey || e.ctrlKey) && !e.altKey && ['k', 'f'].includes(e.key.toLowerCase());
       const isCmdBackslash = (e.metaKey || e.ctrlKey) && !e.altKey && e.key === '\\';
       if (isCmdBackslash) {
         e.preventDefault();
         setSideCollapsed((c) => !c);
         return;
       }
-      if (isSlash || isCmdK) {
+      if (isSlash || isCmdKF) {
         e.preventDefault();
         searchRef.current?.focus();
       }
@@ -305,62 +306,58 @@ export function App(): React.ReactElement {
     (section === 'search' ? 'Instant offline search across photos, people, places & text' : '');
   /** Apple Photos shows the big "Library" title + date range over Library, and the active collection title when filtered. */
   const headerTitle = section === 'photos' ? (FILTER_LABELS[photosFilter] ?? 'Library') : pageTitle;
+  const statusSubtitle =
+    status && status.mediaCount > 0
+      ? `${status.mediaCount.toLocaleString()} items`
+      : pageHint;
 
   return (
     <div
       className={`app${section === 'places' ? ' is-places-fullbleed' : ''}${sideCollapsed ? ' side-collapsed' : ''}`}
     >
-      <AppleSidebar
-        section={section}
-        photosFilter={photosFilter}
-        utilitiesDupMode={utilitiesDupMode}
-        collapsed={sideCollapsed}
-        theme={theme}
-        onSelect={handleSidebarSelect}
-        onToggleCollapsed={() => setSideCollapsed((c) => !c)}
-        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-        onDiagnostics={() => setShowDiagnostics(true)}
-      />
-
-      {sideCollapsed && (
-        <>
-          <WindowTrafficLights className="ap-traffic-float" />
+      <header className="app-header" data-tauri-drag-region>
+        <div className="studio-header-left">
+          <WindowTrafficLights />
           <button
             type="button"
-            data-testid="sidebar-restore-btn"
-            className="ap-side-restore"
-            aria-label="Show sidebar"
-            title="Show sidebar (⌘\)"
-            onClick={() => setSideCollapsed(false)}
+            className="ap-side-toggle"
+            aria-label={sideCollapsed ? 'Show sidebar' : 'Hide sidebar'}
+            data-testid={sideCollapsed ? 'sidebar-restore-btn' : 'sidebar-toggle-btn'}
+            title="Toggle Sidebar (⌘\)"
+            onClick={() => setSideCollapsed((c) => !c)}
           >
             <Icon name="sidebarToggle" size={16} />
           </button>
-        </>
-      )}
 
-      <div className="app-main-col">
-        <header className="app-header">
-          {section === 'photos' && (
-            <div className="ap-title-block">
-              <div className="ap-title">{headerTitle}</div>
-              <div className="ap-meta-slot" ref={setMetaSlot} />
-            </div>
-          )}
-
-          <div className="ap-tools-slot" ref={setToolsSlot} />
-
-          <div className="header-actions">
-            {updateStatus?.state === 'ready_to_install' && (
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                onClick={() => void window.gphotos?.installUpdate()}
-                title={`Install FOTOSK v${updateStatus.latestVersion} and relaunch`}
-              >
-                Update to v{updateStatus.latestVersion}
-              </button>
+          <div className="ap-title-block">
+            <div className="ap-title">{headerTitle}</div>
+            <div
+              key="meta-slot-host"
+              className="ap-meta-slot"
+              ref={setMetaSlot}
+              style={{ display: section === 'photos' ? 'block' : 'none' }}
+            />
+            {section !== 'photos' && (
+              <div key="non-photos-meta" className="timeline-meta tnum">
+                {statusSubtitle}
+              </div>
             )}
           </div>
+        </div>
+
+        <div className="ap-tools-slot" ref={setToolsSlot} />
+
+        <div className="studio-header-right">
+          {updateStatus?.state === 'ready_to_install' && (
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={() => void window.gphotos?.installUpdate()}
+              title={`Install FOTOSK v${updateStatus.latestVersion} and relaunch`}
+            >
+              Update to v{updateStatus.latestVersion}
+            </button>
+          )}
 
           <div className="search-wrap">
             <form
@@ -371,7 +368,7 @@ export function App(): React.ReactElement {
               }}
               role="search"
             >
-              <Icon name="search" size={16} />
+              <Icon name="search" size={15} />
               <input
                 ref={searchRef}
                 type="search"
@@ -380,9 +377,9 @@ export function App(): React.ReactElement {
                 onFocus={() => setSearchFocused(true)}
                 onBlur={() => window.setTimeout(() => setSearchFocused(false), 120)}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search"
+                placeholder="Search people, places, or ask..."
               />
-              <span className="kbd" title="Press / or Cmd+K to search">/</span>
+              <span className="kbd" title="Press ⌘F, ⌘K or / to search">⌘F</span>
 
               <div className={`search-filters${searchFocused && !searchQuery ? ' show' : ''}`}>
                 {QUICK_FILTERS.map((f) => (
@@ -407,7 +404,21 @@ export function App(): React.ReactElement {
               </div>
             </form>
           </div>
-        </header>
+        </div>
+      </header>
+
+      <div className="app-body">
+        <AppleSidebar
+          section={section}
+          photosFilter={photosFilter}
+          utilitiesDupMode={utilitiesDupMode}
+          collapsed={sideCollapsed}
+          theme={theme}
+          onSelect={handleSidebarSelect}
+          onToggleCollapsed={() => setSideCollapsed((c) => !c)}
+          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          onDiagnostics={() => setShowDiagnostics(true)}
+        />
 
         <main className="app-main">
           <ErrorBoundary resetKey={section} title="This view could not render">

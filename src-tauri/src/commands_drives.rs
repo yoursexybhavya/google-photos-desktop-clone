@@ -1,0 +1,964 @@
+use crate::commands_timeline::rebuild_fts_row;
+use crate::db::AppState;
+use crate::media_server::media_url;
+use crate::models::{
+    DrivesSnapshot, DuplicateGroupRecord, DuplicateMember, RealtimeScanStatus, ScanSummary,
+    VolumeRecord, WatchRootRecord,
+};
+use chrono::{TimeZone, Utc};
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use tauri::{AppHandle, Emitter, State};
+
+fn free_bytes_for_path(p: &str) -> Option<i64> {
+    let out = std::process::Command::new("df")
+        .args(["-k", p])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().nth(1)?;
+    let cols: Vec<&str> = line.split_whitespace().collect();
+    if cols.len() >= 4 {
+        let kb: i64 = cols[3].parse().ok()?;
+        return Some(kb * 1024);
+    }
+    None
+}
+
+pub fn sync_volumes_from_helper(conn: &Connection, helper: &crate::helper::HelperClient) {
+    let Ok(val) = helper.block_on_call("listVolumes", json!({})) else {
+        return;
+    };
+    let Some(arr) = val.as_array() else {
+        return;
+    };
+    let now = Utc::now().timestamp_millis();
+    let _ = conn.execute("UPDATE volumes SET is_online = 0 WHERE is_external = 1", []);
+    for v in arr {
+        let Some(vid) = v.get("volumeId").and_then(|x| x.as_str()) else {
+            continue;
+        };
+        let dname = v.get("displayName").and_then(|x| x.as_str()).unwrap_or("Volume");
+        let fs = v.get("fsType").and_then(|x| x.as_str()).unwrap_or("unknown");
+        let is_ext = if v.get("isExternal").and_then(|x| x.as_bool()).unwrap_or(false) {
+            1
+        } else {
+            0
+        };
+        let is_ro = if v.get("isReadOnly").and_then(|x| x.as_bool()).unwrap_or(false) {
+            1
+        } else {
+            0
+        };
+        let mp = v.get("mountPath").and_then(|x| x.as_str()).unwrap_or("");
+        let tot = v.get("totalBytes").and_then(|x| x.as_i64());
+        let _ = conn.execute(
+            "INSERT INTO volumes (volume_id, display_name, fs_type, is_external, is_read_only, last_mount_path, total_bytes, is_online, last_seen_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8)
+             ON CONFLICT(volume_id) DO UPDATE SET
+               display_name = excluded.display_name, fs_type = excluded.fs_type, is_external = excluded.is_external,
+               is_read_only = excluded.is_read_only, last_mount_path = excluded.last_mount_path,
+               total_bytes = COALESCE(excluded.total_bytes, volumes.total_bytes), is_online = 1, last_seen_at = excluded.last_seen_at",
+            params![vid, dname, fs, is_ext, is_ro, mp, tot, now],
+        );
+        let _ = conn.execute(
+            "UPDATE media_items SET presence_state = 'online' WHERE volume_id = ?1 AND presence_state = 'drive_offline'",
+            [vid],
+        );
+    }
+    let _ = conn.execute(
+        "UPDATE media_items SET presence_state = 'drive_offline' WHERE volume_id IN (SELECT volume_id FROM volumes WHERE is_online = 0) AND presence_state = 'online'",
+        [],
+    );
+}
+
+#[tauri::command]
+pub fn drives_list(state: State<'_, AppState>) -> Result<DrivesSnapshot, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    sync_volumes_from_helper(&conn, &state.helper);
+
+    let mut vols = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT v.volume_id, v.display_name, v.fs_type, v.is_external, v.is_read_only,
+                        v.last_mount_path, v.total_bytes, v.is_online, v.last_seen_at,
+                        COALESCE((SELECT SUM(m.size_bytes) FROM media_items m WHERE m.volume_id = v.volume_id AND m.is_trashed = 0), 0)
+                 FROM volumes v
+                 WHERE v.is_external = 1 OR EXISTS (SELECT 1 FROM watch_roots w WHERE w.volume_id = v.volume_id)
+                 ORDER BY v.is_online DESC, v.is_external DESC, v.display_name ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                let mp: Option<String> = r.get(5)?;
+                let online: i64 = r.get(7)?;
+                let free = if online != 0 {
+                    mp.as_deref().and_then(free_bytes_for_path)
+                } else {
+                    None
+                };
+                Ok(VolumeRecord {
+                    volume_id: r.get(0)?,
+                    display_name: r.get(1)?,
+                    fs_type: r.get(2)?,
+                    is_external: r.get::<_, i64>(3)? != 0,
+                    is_read_only: r.get::<_, i64>(4)? != 0,
+                    last_mount_path: mp,
+                    total_bytes: r.get(6)?,
+                    free_bytes: free,
+                    indexed_media_bytes: Some(r.get(9)?),
+                    is_online: online != 0,
+                    last_seen_at: r.get(8)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        for r in rows.flatten() {
+            vols.push(r);
+        }
+    }
+
+    let mut roots = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT w.root_id, w.volume_id, w.relative_root_path, w.label, w.auto_scan, w.last_scan_at,
+                        COUNT(CASE WHEN m.is_trashed = 0 AND m.is_hidden_companion = 0 THEN 1 ELSE NULL END),
+                        COUNT(CASE WHEN m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'online' THEN 1 ELSE NULL END)
+                 FROM watch_roots w LEFT JOIN media_items m ON m.root_id = w.root_id
+                 GROUP BY w.root_id ORDER BY w.label ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(WatchRootRecord {
+                    root_id: r.get(0)?,
+                    volume_id: r.get(1)?,
+                    relative_root_path: r.get(2)?,
+                    label: r.get(3)?,
+                    auto_scan: r.get::<_, i64>(4)? != 0,
+                    last_scan_at: r.get(5)?,
+                    media_count: r.get(6)?,
+                    offline_count: r.get(7)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        for r in rows.flatten() {
+            roots.push(r);
+        }
+    }
+
+    Ok(DrivesSnapshot {
+        volumes: vols,
+        watch_roots: roots,
+    })
+}
+
+pub fn scan_root_internal(
+    conn: &Connection,
+    helper: &crate::helper::HelperClient,
+    root_id: &str,
+) -> Result<ScanSummary, String> {
+    let t0 = std::time::Instant::now();
+    let (volume_id, rel_root, mount_path): (String, String, Option<String>) = conn
+        .query_row(
+            "SELECT w.volume_id, w.relative_root_path, v.last_mount_path
+             FROM watch_roots w JOIN volumes v ON v.volume_id = w.volume_id
+             WHERE w.root_id = ?1",
+            [root_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(|e| e.to_string())?;
+
+    let Some(mp) = mount_path else {
+        return Err("Drive is offline".to_string());
+    };
+    let abs_root = if mp == "/" {
+        PathBuf::from(format!("/{rel_root}"))
+    } else if rel_root.is_empty() {
+        PathBuf::from(&mp)
+    } else {
+        PathBuf::from(&mp).join(&rel_root)
+    };
+    if !abs_root.exists() {
+        return Err(format!("Folder not found: {}", abs_root.display()));
+    }
+
+    // Blazing-fast parallel Rust filesystem walk
+    let walked = fotosk_core::walk_watch_root(&abs_root.to_string_lossy(), &mp);
+    let total_scanned = walked.len() as i64;
+
+    // Load existing (relative_path -> media_id, size_bytes, fs_mtime_ns)
+    let mut existing: HashMap<String, (String, i64, i64)> = HashMap::new();
+    {
+        let mut stmt = conn
+            .prepare("SELECT media_id, relative_path, size_bytes, fs_mtime_ns FROM media_items WHERE root_id = ?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([root_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .map_err(|e| e.to_string())?;
+        for (mid, rel, sz, mt) in rows.flatten() {
+            existing.insert(rel, (mid, sz, mt));
+        }
+    }
+
+    let mut stat_matched = 0i64;
+    let mut seen_rels = HashSet::new();
+    let mut to_index = Vec::new();
+    for entry in walked {
+        let rel = entry.rel_path.clone();
+        seen_rels.insert(rel.clone());
+        if let Some((mid, sz, mt)) = existing.get(&rel) {
+            if *sz == entry.size_bytes as i64 && (*mt - entry.mtime_ns).abs() < 2_000_000_000 {
+                stat_matched += 1;
+                let _ = conn.execute("UPDATE media_items SET presence_state = 'online' WHERE media_id = ?1 AND presence_state != 'online'", [mid]);
+                continue;
+            }
+        }
+        to_index.push((entry, rel));
+    }
+
+    let hashes = if !to_index.is_empty() {
+        let abs_list: Vec<String> = to_index.iter().map(|(e, _)| e.full_path.clone()).collect();
+        fotosk_core::compute_partial_xxh3_batch(&abs_list)
+    } else {
+        Vec::new()
+    };
+    let hash_map: HashMap<String, String> = hashes.into_iter().map(|h| (h.path, h.partial_hash_xxh3)).collect();
+
+    let mut newly_indexed = 0i64;
+    let now = Utc::now().timestamp_millis();
+    for batch in to_index.chunks(32) {
+        let batch_paths: Vec<String> = batch.iter().map(|(e, _)| e.full_path.clone()).collect();
+        let metas = helper
+            .block_on_call("extractMetadataBatch", json!({ "paths": batch_paths }))
+            .ok()
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default();
+
+        for (idx, (entry, rel)) in batch.iter().enumerate() {
+            let meta = metas.get(idx);
+            let mtype = meta
+                .and_then(|m| m.get("mediaType").and_then(|v| v.as_str()))
+                .unwrap_or(&entry.media_type);
+            let fallback_mime = fotosk_core::sniff_mime(&entry.full_path, &entry.ext);
+            let mime = meta
+                .and_then(|m| m.get("sniffedMime").and_then(|v| v.as_str()))
+                .unwrap_or(fallback_mime);
+            let width = meta.and_then(|m| m.get("width").and_then(|v| v.as_i64())).unwrap_or(1000).max(1);
+            let height = meta.and_then(|m| m.get("height").and_then(|v| v.as_i64())).unwrap_or(1000).max(1);
+            let ar = (width as f64) / (height as f64);
+            let phash = hash_map
+                .get(&entry.full_path)
+                .cloned()
+                .unwrap_or_else(|| "0".to_string());
+            let gps_lat = meta.and_then(|m| m.get("gpsLat").and_then(|v| v.as_f64()));
+            let gps_lon = meta.and_then(|m| m.get("gpsLon").and_then(|v| v.as_f64()));
+            let s2 = match (gps_lat, gps_lon) {
+                (Some(la), Some(lo)) => Some(fotosk_core::compute_s2_levels(la, lo)),
+                _ => None,
+            };
+            let cam_make = meta.and_then(|m| m.get("cameraMake").and_then(|v| v.as_str()));
+            let cam_model = meta.and_then(|m| m.get("cameraModel").and_then(|v| v.as_str()));
+            let mid = uuid::Uuid::new_v4().to_string();
+
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO media_items (
+                    media_id, volume_id, root_id, relative_path, filename, extension, sniffed_mime, media_type,
+                    size_bytes, fs_mtime_ns, fs_birthtime_ns, partial_hash_xxh3, width, height, aspect_ratio,
+                    capture_ts_utc, date_source, date_confidence, gps_lat, gps_lon, geo_source,
+                    s2_l4, s2_l8, s2_l12, s2_l15, camera_make, camera_model, presence_state, indexed_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 'fs_mtime', 0.6, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, 'online', ?26)",
+                params![
+                    &mid,
+                    &volume_id,
+                    root_id,
+                    rel,
+                    &entry.filename,
+                    &entry.ext,
+                    mime,
+                    mtype,
+                    entry.size_bytes as i64,
+                    entry.mtime_ns,
+                    entry.birthtime_ns,
+                    phash,
+                    width,
+                    height,
+                    ar,
+                    Some(entry.mtime_ns / 1_000_000),
+                    gps_lat,
+                    gps_lon,
+                    gps_lat.map(|_| "exif"),
+                    s2.as_ref().map(|s| s.s2_l4),
+                    s2.as_ref().map(|s| s.s2_l8),
+                    s2.as_ref().map(|s| s.s2_l12),
+                    s2.as_ref().map(|s| s.s2_l15),
+                    cam_make,
+                    cam_model,
+                    now
+                ],
+            );
+            rebuild_fts_row(conn, &mid);
+            newly_indexed += 1;
+        }
+    }
+
+    let mut marked_missing = 0i64;
+    for (rel, (mid, _, _)) in &existing {
+        if !seen_rels.contains(rel) {
+            marked_missing += conn
+                .execute("UPDATE media_items SET presence_state = 'missing' WHERE media_id = ?1", [mid])
+                .unwrap_or(0) as i64;
+        }
+    }
+
+    let _ = conn.execute("UPDATE watch_roots SET last_scan_at = ?1 WHERE root_id = ?2", params![now, root_id]);
+    Ok(ScanSummary {
+        root_id: root_id.to_string(),
+        volume_id,
+        total_scanned,
+        stat_matched,
+        moved_matched: 0,
+        newly_indexed,
+        marked_missing,
+        elapsed_ms: t0.elapsed().as_millis() as i64,
+    })
+}
+
+#[tauri::command]
+pub fn drives_get_realtime_status(state: State<'_, AppState>) -> Result<RealtimeScanStatus, String> {
+    Ok(state.realtime_status.lock().map_err(|e| e.to_string())?.clone())
+}
+
+#[tauri::command]
+pub fn drives_set_realtime_settings(
+    state: State<'_, AppState>,
+    opts: Value,
+) -> Result<RealtimeScanStatus, String> {
+    let mut guard = state.realtime_status.lock().map_err(|e| e.to_string())?;
+    if let Some(v) = opts.get("autoScanConnected").and_then(|x| x.as_bool()) {
+        guard.auto_scan_connected = v;
+    }
+    if let Some(v) = opts.get("autoIndexNewDrives").and_then(|x| x.as_bool()) {
+        guard.auto_index_new_drives = v;
+    }
+    Ok(guard.clone())
+}
+
+#[tauri::command]
+pub fn drives_scan_connected_now(app: AppHandle, state: State<'_, AppState>) -> Result<RealtimeScanStatus, String> {
+    {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        sync_volumes_from_helper(&conn, &state.helper);
+        let root_ids: Vec<String> = conn
+            .prepare("SELECT w.root_id FROM watch_roots w JOIN volumes v ON v.volume_id = w.volume_id WHERE v.is_online = 1")
+            .ok()
+            .and_then(|mut s| s.query_map([], |r| r.get(0)).ok().map(|it| it.filter_map(Result::ok).collect()))
+            .unwrap_or_default();
+        for rid in root_ids {
+            if let Ok(sum) = scan_root_internal(&conn, &state.helper, &rid) {
+                if let Ok(mut rt) = state.realtime_status.lock() {
+                    rt.last_scan_summary = Some(sum);
+                    rt.last_scanned_at = Some(Utc::now().timestamp_millis());
+                }
+            }
+        }
+    }
+    let _ = app.emit("drives:updated", ());
+    let rt = state.realtime_status.lock().map_err(|e| e.to_string())?.clone();
+    let _ = app.emit("drives:scan-status", &rt);
+    Ok(rt)
+}
+
+#[tauri::command]
+pub fn drives_pick_folder() -> Result<Option<String>, String> {
+    Ok(rfd::FileDialog::new()
+        .pick_folder()
+        .map(|p| p.to_string_lossy().to_string()))
+}
+
+#[tauri::command]
+pub fn drives_add_watch_root(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    folder_path: String,
+) -> Result<ScanSummary, String> {
+    let resolved = state
+        .helper
+        .block_on_call("resolveVolume", json!({ "path": folder_path }))?;
+    let vid = resolved.get("volumeId").and_then(|v| v.as_str()).ok_or("Missing volumeId")?.to_string();
+    let dname = resolved.get("displayName").and_then(|v| v.as_str()).unwrap_or("Volume").to_string();
+    let fs_type = resolved.get("fsType").and_then(|v| v.as_str()).unwrap_or("apfs").to_string();
+    let is_ext = resolved.get("isExternal").and_then(|v| v.as_bool()).unwrap_or(false) as i64;
+    let is_ro = resolved.get("isReadOnly").and_then(|v| v.as_bool()).unwrap_or(false) as i64;
+    let mp = resolved.get("mountPath").and_then(|v| v.as_str()).unwrap_or("/").to_string();
+    let rel_root = resolved.get("relativeRootPath").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let label = Path::new(&folder_path)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| dname.clone());
+    let root_id = uuid::Uuid::new_v4().to_string();
+    let now = Utc::now().timestamp_millis();
+
+    let summary = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO volumes (volume_id, display_name, fs_type, is_external, is_read_only, last_mount_path, is_online, last_seen_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)
+             ON CONFLICT(volume_id) DO UPDATE SET last_mount_path = excluded.last_mount_path, is_online = 1, last_seen_at = excluded.last_seen_at",
+            params![&vid, &dname, &fs_type, is_ext, is_ro, &mp, now],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR IGNORE INTO watch_roots (root_id, volume_id, relative_root_path, label, auto_scan) VALUES (?1, ?2, ?3, ?4, 1)",
+            params![&root_id, &vid, &rel_root, &label],
+        )
+        .map_err(|e| e.to_string())?;
+        let actual_rid: String = conn
+            .query_row(
+                "SELECT root_id FROM watch_roots WHERE volume_id = ?1 AND relative_root_path = ?2",
+                params![&vid, &rel_root],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        scan_root_internal(&conn, &state.helper, &actual_rid)?
+    };
+    let _ = app.emit("drives:updated", ());
+    Ok(summary)
+}
+
+#[tauri::command]
+pub fn drives_scan_root(app: AppHandle, state: State<'_, AppState>, root_id: String) -> Result<ScanSummary, String> {
+    let summary = {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        scan_root_internal(&conn, &state.helper, &root_id)?
+    };
+    let _ = app.emit("drives:updated", ());
+    Ok(summary)
+}
+
+#[tauri::command]
+pub fn drives_remove_watch_root(app: AppHandle, state: State<'_, AppState>, root_id: String) -> Result<(), String> {
+    {
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM watch_roots WHERE root_id = ?1", [&root_id])
+            .map_err(|e| e.to_string())?;
+    }
+    let _ = app.emit("drives:updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn drives_open_path(target_path: String) -> Result<Value, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let st = std::process::Command::new("open").arg(&target_path).status();
+        return Ok(json!({ "ok": st.map(|s| s.success()).unwrap_or(false) }));
+    }
+    #[cfg(not(target_os = "macos"))]
+    Ok(json!({ "ok": false, "error": "Unsupported platform" }))
+}
+
+#[tauri::command]
+pub fn organize_pick_copy_items() -> Result<Option<Value>, String> {
+    let Some(files) = rfd::FileDialog::new().pick_files() else {
+        return Ok(None);
+    };
+    let mut total_bytes = 0u64;
+    let paths: Vec<String> = files
+        .into_iter()
+        .map(|p| {
+            total_bytes += p.metadata().map(|m| m.len()).unwrap_or(0);
+            p.to_string_lossy().to_string()
+        })
+        .collect();
+    Ok(Some(json!({
+        "paths": paths,
+        "totalBytes": total_bytes,
+        "fileCount": paths.len()
+    })))
+}
+
+#[tauri::command]
+pub fn organize_measure_copy_items(paths: Vec<String>) -> Result<Value, String> {
+    let mut total_bytes = 0u64;
+    let mut expanded = Vec::new();
+    for p in paths {
+        let pb = PathBuf::from(&p);
+        if pb.is_file() {
+            total_bytes += pb.metadata().map(|m| m.len()).unwrap_or(0);
+            expanded.push(p);
+        } else if pb.is_dir() {
+            for e in fotosk_core::walk_watch_root(&p, &p) {
+                total_bytes += e.size_bytes;
+                expanded.push(e.full_path);
+            }
+        }
+    }
+    Ok(json!({
+        "paths": expanded,
+        "totalBytes": total_bytes,
+        "fileCount": expanded.len()
+    }))
+}
+
+#[tauri::command]
+pub fn organize_copy_items_to_drive(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    opts: Value,
+) -> Result<Value, String> {
+    let sources: Vec<String> = opts
+        .get("sourcePaths")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    let target_dir = opts.get("targetDir").and_then(|v| v.as_str()).unwrap_or("");
+    let target_label = opts.get("targetLabel").and_then(|v| v.as_str()).unwrap_or("External Drive");
+    let job_id = uuid::Uuid::new_v4().to_string();
+    let total = sources.len();
+    let mut copied = Vec::new();
+    let mut failed = Vec::new();
+    let mut bytes_done = 0u64;
+
+    for (idx, src) in sources.iter().enumerate() {
+        let src_p = Path::new(src);
+        let fname = src_p
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "item".to_string());
+        let dst = Path::new(target_dir).join(&fname);
+        match fotosk_core::copy_and_verify_sha256(src, &dst.to_string_lossy()) {
+            Ok(res) => {
+                bytes_done += res.bytes;
+                copied.push(json!({
+                    "filename": fname,
+                    "srcPath": src,
+                    "dstPath": dst.to_string_lossy(),
+                    "bytes": res.bytes,
+                    "sha256": res.sha256
+                }));
+            }
+            Err(err) => {
+                failed.push(json!({
+                    "filename": fname,
+                    "srcPath": src,
+                    "dstPath": dst.to_string_lossy(),
+                    "error": err
+                }));
+            }
+        }
+        let _ = app.emit(
+            "organize:progress",
+            json!({
+                "jobId": job_id,
+                "processed": idx + 1,
+                "total": total,
+                "copiedCount": copied.len(),
+                "skippedCount": 0,
+                "failedCount": failed.len(),
+                "bytesDone": bytes_done,
+                "bytesTotal": bytes_done,
+                "currentFile": fname,
+                "recentCopied": copied.iter().rev().take(5).cloned().collect::<Vec<_>>(),
+                "failures": failed,
+                "done": idx + 1 == total,
+                "cancelled": false
+            }),
+        );
+    }
+
+    let manifest_dir = state.app_support_dir.join("organize-manifests");
+    std::fs::create_dir_all(&manifest_dir).ok();
+    let manifest_path = manifest_dir.join(format!("{job_id}.json"));
+    let now = Utc::now().timestamp_millis();
+    let record = json!({
+        "jobId": job_id,
+        "kind": "drive_arrange",
+        "mode": "copy",
+        "sourceLabel": target_label,
+        "targetRoot": target_dir,
+        "status": if failed.is_empty() { "completed" } else { "completed_with_errors" },
+        "summary": {
+            "totalScanned": total,
+            "actionableCount": total,
+            "actionableBytes": bytes_done,
+            "skippedDuplicateCount": 0,
+            "collisionRenamedCount": 0,
+            "pairedGroupCount": 0,
+            "byCategory": { "photo": copied.len(), "video": 0, "screenshot": 0, "document": 0, "download": 0 },
+            "previewBuckets": []
+        },
+        "manifestPath": manifest_path.to_string_lossy(),
+        "createdAt": now,
+        "undoneAt": null,
+        "copiedCount": copied.len(),
+        "skippedCount": 0,
+        "failedCount": failed.len(),
+        "copiedFiles": copied,
+        "failedFiles": failed
+    });
+    let _ = std::fs::write(&manifest_path, serde_json::to_string_pretty(&record).unwrap_or_default());
+    Ok(record)
+}
+
+#[tauri::command]
+pub fn organize_list_devices(state: State<'_, AppState>) -> Result<Value, String> {
+    let helper_devs = state
+        .helper
+        .block_on_call("listConnectedDevices", json!({}))
+        .unwrap_or_else(|_| json!([]));
+    Ok(json!({
+        "devices": helper_devs,
+        "adbAvailable": false,
+        "adbHint": null
+    }))
+}
+
+#[tauri::command]
+pub fn organize_plan_drive(state: State<'_, AppState>, opts: Value) -> Result<Value, String> {
+    let src_dir = opts.get("sourceDir").and_then(|v| v.as_str()).unwrap_or("");
+    let dst_dir = opts.get("targetRoot").and_then(|v| v.as_str()).unwrap_or("");
+    let mode = opts.get("mode").and_then(|v| v.as_str()).unwrap_or("copy");
+    let tpl = opts.get("template").and_then(|v| v.as_str()).unwrap_or("yyyy_mmm_yyyy");
+    let walked = fotosk_core::walk_watch_root(src_dir, src_dir);
+    let mut entries = Vec::new();
+    let mut total_bytes = 0u64;
+
+    for e in &walked {
+        total_bytes += e.size_bytes;
+        let ms = e.mtime_ns / 1_000_000;
+        let dt = Utc.timestamp_millis_opt(ms).single().unwrap_or_else(Utc::now);
+        let folder = dt.format("%Y/%b_%Y").to_string();
+        let rel = format!("{folder}/{}", e.filename);
+        let dst = Path::new(dst_dir).join(&rel).to_string_lossy().to_string();
+        entries.push(json!({
+            "srcPath": e.full_path,
+            "filename": e.filename,
+            "byteSize": e.size_bytes,
+            "category": if e.media_type == "video" { "video" } else { "photo" },
+            "resolvedIsoDate": dt.to_rfc3339(),
+            "targetRelPath": rel,
+            "dstPath": dst,
+            "action": mode,
+            "renamedFromCollision": false,
+            "pairedWithSrcPath": null
+        }));
+    }
+
+    let plan_id = uuid::Uuid::new_v4().to_string();
+    let plan_dir = state.app_support_dir.join("organize-jobs");
+    std::fs::create_dir_all(&plan_dir).ok();
+    let full = json!({
+        "planId": plan_id,
+        "sourceDir": src_dir,
+        "targetRoot": dst_dir,
+        "mode": mode,
+        "template": tpl,
+        "sourceWritable": true,
+        "targetWritable": true,
+        "readOnlyReason": null,
+        "entries": entries,
+        "summary": {
+            "totalScanned": walked.len(),
+            "actionableCount": walked.len(),
+            "actionableBytes": total_bytes,
+            "skippedDuplicateCount": 0,
+            "collisionRenamedCount": 0,
+            "pairedGroupCount": 0,
+            "byCategory": { "photo": walked.len(), "video": 0, "screenshot": 0, "document": 0, "download": 0 },
+            "previewBuckets": []
+        }
+    });
+    let _ = std::fs::write(plan_dir.join(format!("{plan_id}.json")), serde_json::to_string(&full).unwrap_or_default());
+    Ok(full)
+}
+
+#[tauri::command]
+pub fn organize_execute_drive(app: AppHandle, state: State<'_, AppState>, opts: Value) -> Result<Value, String> {
+    let plan_id = opts.get("planId").and_then(|v| v.as_str()).unwrap_or("");
+    let plan_path = state.app_support_dir.join("organize-jobs").join(format!("{plan_id}.json"));
+    let raw = std::fs::read_to_string(plan_path).map_err(|e| e.to_string())?;
+    let plan: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    let entries = plan.get("entries").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let src_paths: Vec<String> = entries
+        .iter()
+        .filter_map(|e| e.get("srcPath").and_then(|v| v.as_str()).map(String::from))
+        .collect();
+    let target_root = plan.get("targetRoot").and_then(|v| v.as_str()).unwrap_or("");
+    organize_copy_items_to_drive(
+        app,
+        state,
+        json!({
+            "sourcePaths": src_paths,
+            "targetDir": target_root,
+            "targetLabel": opts.get("sourceLabel").and_then(|v| v.as_str()).unwrap_or("Organized Drive")
+        }),
+    )
+}
+
+#[tauri::command]
+pub fn organize_plan_device_import(state: State<'_, AppState>, opts: Value) -> Result<Value, String> {
+    let device_id = opts.get("deviceId").and_then(|v| v.as_str()).unwrap_or("");
+    let target_root = opts.get("targetRoot").and_then(|v| v.as_str()).unwrap_or("");
+    let items = state
+        .helper
+        .block_on_call("scanDeviceMedia", json!({ "deviceId": device_id }))
+        .unwrap_or_else(|_| json!([]));
+    let arr = items.as_array().cloned().unwrap_or_default();
+    let plan_id = uuid::Uuid::new_v4().to_string();
+    let plan_dir = state.app_support_dir.join("organize-jobs");
+    std::fs::create_dir_all(&plan_dir).ok();
+    let total_bytes: u64 = arr.iter().filter_map(|i| i.get("byteSize").and_then(|v| v.as_u64())).sum();
+    let full = json!({
+        "planId": plan_id,
+        "sourceDir": device_id,
+        "targetRoot": target_root,
+        "mode": "copy",
+        "template": opts.get("template").and_then(|v| v.as_str()).unwrap_or("yyyy_mmm_yyyy"),
+        "sourceWritable": false,
+        "targetWritable": true,
+        "readOnlyReason": null,
+        "entries": arr,
+        "summary": {
+            "totalScanned": arr.len(),
+            "actionableCount": arr.len(),
+            "actionableBytes": total_bytes,
+            "skippedDuplicateCount": 0,
+            "collisionRenamedCount": 0,
+            "pairedGroupCount": 0,
+            "byCategory": { "photo": arr.len(), "video": 0, "screenshot": 0, "document": 0, "download": 0 },
+            "previewBuckets": []
+        }
+    });
+    let _ = std::fs::write(plan_dir.join(format!("{plan_id}.json")), serde_json::to_string(&full).unwrap_or_default());
+    Ok(full)
+}
+
+#[tauri::command]
+pub fn organize_execute_device_import(app: AppHandle, state: State<'_, AppState>, opts: Value) -> Result<Value, String> {
+    let plan_id = opts.get("planId").and_then(|v| v.as_str()).unwrap_or("");
+    let plan_path = state.app_support_dir.join("organize-jobs").join(format!("{plan_id}.json"));
+    let raw = std::fs::read_to_string(plan_path).map_err(|e| e.to_string())?;
+    let plan: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    let device_id = plan.get("sourceDir").and_then(|v| v.as_str()).unwrap_or("");
+    let target_root = plan.get("targetRoot").and_then(|v| v.as_str()).unwrap_or("");
+    let entries = plan.get("entries").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let job_id = uuid::Uuid::new_v4().to_string();
+    let total = entries.len();
+    let mut copied = Vec::new();
+    let mut failed = Vec::new();
+
+    for (idx, item) in entries.iter().enumerate() {
+        if state.organize_cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let item_id = item.get("itemId").and_then(|v| v.as_str()).unwrap_or("");
+        let fname = item.get("filename").and_then(|v| v.as_str()).unwrap_or("photo.jpg");
+        match state.helper.block_on_call(
+            "downloadDeviceItem",
+            json!({
+                "deviceId": device_id,
+                "itemId": item_id,
+                "destDir": target_root,
+                "destFilename": fname
+            }),
+        ) {
+            Ok(res) => {
+                copied.push(json!({
+                    "filename": fname,
+                    "srcPath": item_id,
+                    "dstPath": res.get("savedPath").and_then(|v| v.as_str()).unwrap_or(""),
+                    "bytes": res.get("bytesWritten").and_then(|v| v.as_u64()).unwrap_or(0),
+                    "sha256": ""
+                }));
+            }
+            Err(err) => {
+                failed.push(json!({ "filename": fname, "srcPath": item_id, "error": err }));
+            }
+        }
+        let _ = app.emit(
+            "organize:progress",
+            json!({
+                "jobId": job_id,
+                "processed": idx + 1,
+                "total": total,
+                "copiedCount": copied.len(),
+                "skippedCount": 0,
+                "failedCount": failed.len(),
+                "bytesDone": 0,
+                "bytesTotal": 0,
+                "currentFile": fname,
+                "recentCopied": copied.iter().rev().take(5).cloned().collect::<Vec<_>>(),
+                "failures": failed,
+                "done": idx + 1 == total,
+                "cancelled": false
+            }),
+        );
+    }
+
+    Ok(json!({
+        "jobId": job_id,
+        "kind": "phone_import",
+        "mode": "copy",
+        "sourceLabel": opts.get("sourceLabel").and_then(|v| v.as_str()).unwrap_or("Connected Device"),
+        "targetRoot": target_root,
+        "status": if failed.is_empty() { "completed" } else { "completed_with_errors" },
+        "summary": plan.get("summary").cloned().unwrap_or(json!({})),
+        "manifestPath": "",
+        "createdAt": Utc::now().timestamp_millis(),
+        "undoneAt": null,
+        "copiedCount": copied.len(),
+        "skippedCount": 0,
+        "failedCount": failed.len(),
+        "copiedFiles": copied,
+        "failedFiles": failed
+    }))
+}
+
+#[tauri::command]
+pub fn organize_cancel_job(state: State<'_, AppState>) -> Result<(), String> {
+    state.organize_cancel.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn organize_list_jobs(state: State<'_, AppState>) -> Result<Vec<Value>, String> {
+    let dir = state.app_support_dir.join("organize-manifests");
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for ent in rd.flatten() {
+            if let Ok(raw) = std::fs::read_to_string(ent.path()) {
+                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                    out.push(v);
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| {
+        b.get("createdAt")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0)
+            .cmp(&a.get("createdAt").and_then(|v| v.as_i64()).unwrap_or(0))
+    });
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn organize_undo_job(state: State<'_, AppState>, job_id: String) -> Result<Value, String> {
+    let p = state.app_support_dir.join("organize-manifests").join(format!("{job_id}.json"));
+    let raw = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
+    let mut job: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    let mut restored = 0;
+    if let Some(arr) = job.get("copiedFiles").and_then(|v| v.as_array()) {
+        for f in arr {
+            if let Some(dst) = f.get("dstPath").and_then(|v| v.as_str()) {
+                if std::fs::remove_file(dst).is_ok() {
+                    restored += 1;
+                }
+            }
+        }
+    }
+    if let Some(obj) = job.as_object_mut() {
+        obj.insert("status".to_string(), json!("undone"));
+        obj.insert("undoneAt".to_string(), json!(Utc::now().timestamp_millis()));
+    }
+    let _ = std::fs::write(&p, serde_json::to_string_pretty(&job).unwrap_or_default());
+    Ok(json!({ "restoredCount": restored, "skippedMismatch": 0 }))
+}
+
+#[tauri::command]
+pub fn dupes_run_scan(state: State<'_, AppState>) -> Result<Value, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let items: Vec<(String, i64, String)> = conn
+        .prepare("SELECT media_id, size_bytes, partial_hash_xxh3 FROM media_items WHERE is_trashed = 0 AND is_hidden_companion = 0")
+        .ok()
+        .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok().map(|it| it.filter_map(Result::ok).collect()))
+        .unwrap_or_default();
+    let mut groups: HashMap<(i64, String), Vec<String>> = HashMap::new();
+    for (mid, sz, ph) in items {
+        groups.entry((sz, ph)).or_default().push(mid);
+    }
+    let mut exact = 0i64;
+    let now = Utc::now().timestamp_millis();
+    for ((_sz, _ph), mids) in groups {
+        if mids.len() > 1 {
+            let sid = uuid::Uuid::new_v4().to_string();
+            let top = mids[0].clone();
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO media_stacks (stack_id, stack_type, top_pick_media_id, created_at) VALUES (?1, 'exact_dup', ?2, ?3)",
+                params![&sid, &top, now],
+            );
+            for mid in mids {
+                let _ = conn.execute("UPDATE media_items SET stack_id = ?1 WHERE media_id = ?2", params![&sid, mid]);
+            }
+            exact += 1;
+        }
+    }
+    Ok(json!({ "exactGroups": exact, "nearGroups": 0, "pngRejectedPairs": 0 }))
+}
+
+#[tauri::command]
+pub fn dupes_list_groups(state: State<'_, AppState>) -> Result<Vec<DuplicateGroupRecord>, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let port = state.media_port;
+    let tok = &state.media_token;
+    let stacks: Vec<(String, String, String)> = conn
+        .prepare("SELECT stack_id, stack_type, top_pick_media_id FROM media_stacks WHERE stack_type IN ('exact_dup', 'near_dup') ORDER BY created_at DESC")
+        .ok()
+        .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok().map(|it| it.filter_map(Result::ok).collect()))
+        .unwrap_or_default();
+
+    let mut out = Vec::new();
+    for (sid, stype, top) in stacks {
+        let mut stmt = conn
+            .prepare("SELECT media_id, filename, size_bytes FROM media_items WHERE stack_id = ?1 AND is_trashed = 0")
+            .map_err(|e| e.to_string())?;
+        let members: Vec<DuplicateMember> = stmt
+            .query_map([&sid], |r| {
+                let id: String = r.get(0)?;
+                Ok(DuplicateMember {
+                    thumb_url: media_url(port, tok, &id, "grid", false, None),
+                    media_id: id,
+                    filename: r.get(1)?,
+                    size_bytes: r.get(2)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .collect();
+        if members.len() > 1 {
+            out.push(DuplicateGroupRecord {
+                stack_id: sid,
+                stack_type: stype,
+                top_pick_media_id: top,
+                members,
+            });
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn dupes_keep_pick(state: State<'_, AppState>, stack_id: String, keeper_id: String) -> Result<(), String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE media_items SET is_trashed = 1 WHERE stack_id = ?1 AND media_id != ?2",
+        params![&stack_id, &keeper_id],
+    )
+    .map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE media_items SET stack_id = NULL WHERE stack_id = ?1 AND media_id = ?2",
+        params![&stack_id, &keeper_id],
+    )
+    .map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM media_stacks WHERE stack_id = ?1", [&stack_id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}

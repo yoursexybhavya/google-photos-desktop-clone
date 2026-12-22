@@ -39,8 +39,9 @@ interface TimelineViewProps {
 
 const ZOOM_HEIGHTS = [140, 200, 270];
 const OVERSCAN_PX = 900;
-/** Horizontal gutter between justified grid photos (Apple Photos: 16px). */
-const GRID_GAP = 16;
+/** Edge-to-edge tight studio gutter matching Quiet Studio Darkroom concept. */
+const GRID_GAP = 3;
+const MONTH_HEADER_H = 38;
 
 const LEVEL_OPTIONS: Array<{ value: TimelineBrowseLevel; label: string }> = [
   { value: 'years', label: 'Years' },
@@ -132,7 +133,19 @@ export function TimelineView({
 
   /** Visible subtitle range for the floating header, e.g. "Jan 28, 2008 – Sep 1, 2026". */
   const [dateRange, setDateRange] = useState('');
+  const [onlineDrivesCount, setOnlineDrivesCount] = useState<number | null>(null);
   const totalItems = useMemo(() => buckets.reduce((s, b) => s + b.count, 0), [buckets]);
+
+  useEffect(() => {
+    const loadAppDrives = () => {
+      void window.gphotos
+        ?.getAppStatus()
+        .then((s) => setOnlineDrivesCount(s.onlineVolumesCount))
+        .catch(() => undefined);
+    };
+    loadAppDrives();
+    return window.gphotos?.onDrivesUpdated(loadAppDrives);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -284,6 +297,7 @@ export function TimelineView({
 
   const bucketLayouts = useMemo(() => {
     let cursorTop = 0;
+    const extraMonthH = headerless ? MONTH_HEADER_H : 0;
     return buckets.map((bucket) => {
       const items = loadedBuckets[bucket.bucketKey];
       let groups: DayGroup[] | null = null;
@@ -291,17 +305,18 @@ export function TimelineView({
       if (items) {
         const packed = packDayGroups(items, viewportWidth, effectiveRowHeight, GRID_GAP, gridMode, headerless);
         groups = packed.groups;
-        height = Math.max(48, packed.totalHeight);
+        height = Math.max(48, packed.totalHeight + extraMonthH);
       } else {
-        height = estimateBucketHeight(
-          bucket.count,
-          viewportWidth,
-          effectiveRowHeight,
-          1.25,
-          GRID_GAP,
-          gridMode,
-          headerless
-        );
+        height =
+          estimateBucketHeight(
+            bucket.count,
+            viewportWidth,
+            effectiveRowHeight,
+            1.25,
+            GRID_GAP,
+            gridMode,
+            headerless
+          ) + extraMonthH;
       }
       const layout = { bucket, top: cursorTop, height, groups, items };
       cursorTop += height;
@@ -365,7 +380,7 @@ export function TimelineView({
           }
           if (reloadSeqRef.current !== seq) return;
           const packed = packDayGroups(allItems, viewportWidth, effectiveRowHeight, GRID_GAP, gridMode, headerless);
-          const measuredHeight = Math.max(48, packed.totalHeight);
+          const measuredHeight = Math.max(48, packed.totalHeight + (headerless ? MONTH_HEADER_H : 0));
 
           setLoadedBuckets((prev) => ({ ...prev, [key]: allItems }));
 
@@ -738,12 +753,15 @@ export function TimelineView({
   // ---------------------------------------------------------------------------
   const metaContent = showToolbar ? (
     selectedIds.size === 0 ? (
-      <div className="timeline-meta" data-testid="timeline-meta">
+      <div className="timeline-meta tnum" data-testid="timeline-meta">
         <span className="sr-only">{totalItems} items</span>
-        <span className="ap-date-range">{dateRange || `${totalItems.toLocaleString()} items`}</span>
+        <span className="ap-date-range">
+          {buckets[0]?.label ? `${buckets[0].label.replace(/([A-Za-z]{3})[a-z]*\s/, '$1 ')} · ` : dateRange ? `${dateRange} · ` : ''}
+          {totalItems.toLocaleString()} {totalItems === 1 ? 'item' : 'items'}
+        </span>
       </div>
     ) : (
-      <div className="timeline-meta" data-testid="timeline-meta">
+      <div className="timeline-meta tnum" data-testid="timeline-meta">
         <span className="sr-only">{selectedIds.size} items</span>
         <b className="tnum">{selectedIds.size}</b> selected
       </div>
@@ -864,7 +882,7 @@ export function TimelineView({
                     onOpenSetup(2);
                   }}
                 >
-                  <Icon name="sparkles" size={14} />
+                  <Icon name="sliders" size={14} />
                   Setup Guide &amp; Offline AI
                 </button>
               )}
@@ -1002,7 +1020,7 @@ export function TimelineView({
                   className="btn btn-accent-ghost"
                   onClick={() => onOpenSetup(2)}
                 >
-                  <Icon name="sparkles" size={15} />
+                  <Icon name="sliders" size={15} />
                   Set Up Offline AI
                 </button>
               )}
@@ -1110,102 +1128,114 @@ export function TimelineView({
                     (() => {
                       const minY = scrollTop - 450;
                       const maxY = scrollTop + viewportHeight + 450;
-                      let runningTop = 0;
-                      return entry.groups.map((day) => {
-                        const dayTop = runningTop;
-                        runningTop += day.totalHeight;
-                        const absTop = entry.top + dayTop;
-                        if (absTop + day.totalHeight < minY || absTop > maxY) return null;
-                        const dayCount = day.rows.reduce((n, r) => n + r.boxes.length, 0);
-                        return (
-                          <div key={day.dayKey} style={{ position: 'absolute', top: dayTop, left: 0, right: 0 }}>
-                            {!headerless && (
-                              <div className={`day-header${level === 'days' ? ' is-featured' : ''}`}>
-                                <span>{day.label}</span>
-                                <span className="dh-count tnum">{dayCount} items</span>
-                              </div>
-                            )}
-                            <div style={{ position: 'relative' }}>
-                              {day.rows.map((row, rIdx) => {
-                                const rowAbsTop = absTop + (headerless ? 0 : 38) + row.y;
-                                if (rowAbsTop + row.height < minY || rowAbsTop > maxY) return null;
-                                return (
-                                  <React.Fragment key={rIdx}>
-                                    {row.boxes.map((box) => {
-                                      const selected = selectedIds.has(box.item.id);
-                                      const focused = focusedId === box.item.id;
-                                      return (
-                                        <div
-                                          key={box.item.id}
-                                          data-testid={`timeline-tile-${box.item.id}`}
-                                          className={`photo-tile${selected ? ' is-selected' : ''}${focused ? ' is-focused' : ''}${box.item.stackCount > 1 ? ' is-stacked' : ''}`}
-                                          onClick={(e) => {
-                                            setFocusedId(box.item.id);
-                                            if (e.metaKey || e.shiftKey || selectedIds.size > 0) {
-                                              toggleSelect(box.item.id);
-                                            } else {
-                                              setActiveLightboxId(box.item.id);
-                                            }
-                                          }}
-                                          style={{
-                                            left: box.x,
-                                            top: box.y,
-                                            width: box.width,
-                                            height: box.height,
-                                          }}
-                                        >
-                                          <img
-                                            src={box.item.thumbUrl}
-                                            decoding="async"
-                                            alt=""
-                                          />
-
-                                          <button
-                                            type="button"
-                                            aria-label="Select item"
-                                            data-testid={`timeline-select-${box.item.id}`}
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              setFocusedId(box.item.id);
-                                              toggleSelect(box.item.id);
-                                            }}
-                                            className={`tile-select${selected ? ' is-on' : ''}`}
-                                          />
-
-                                          <div className="tile-badges">
-                                            {box.item.liveCompanionId && (
-                                              <span className="tile-badge live">LIVE</span>
-                                            )}
-                                            {box.item.stackCount > 1 && (
-                                              <span className="tile-badge stack">⧉ {box.item.stackCount}</span>
-                                            )}
-                                            {box.item.mediaType === 'raw' && (
-                                              <span className="tile-badge raw">RAW</span>
-                                            )}
-                                            {box.item.mediaType === 'video' && (
-                                              <span className="tile-badge video">
-                                                <Icon name="play" size={9} className="play" />
-                                                {formatDuration(box.item.durationMs)}
-                                              </span>
-                                            )}
-                                          </div>
-
-                                          {box.item.isOffline && (
-                                            <span data-testid="tile-offline-badge" className="offline-badge">
-                                              <Icon name="cloud" size={10} />
-                                              Offline
-                                            </span>
-                                          )}
-                                        </div>
-                                      );
-                                    })}
-                                  </React.Fragment>
-                                );
-                              })}
+                      let runningTop = headerless ? MONTH_HEADER_H : 0;
+                      return (
+                        <>
+                          {headerless && (
+                            <div className="day-header studio-month-header">
+                              <span>{entry.bucket.label}</span>
+                              <span className="dh-count tnum">
+                                {entry.bucket.count.toLocaleString()} {entry.bucket.count === 1 ? 'photo' : 'photos'}
+                              </span>
                             </div>
-                          </div>
-                        );
-                      });
+                          )}
+                          {entry.groups.map((day) => {
+                            const dayTop = runningTop;
+                            runningTop += day.totalHeight;
+                            const absTop = entry.top + dayTop;
+                            if (absTop + day.totalHeight < minY || absTop > maxY) return null;
+                            const dayCount = day.rows.reduce((n, r) => n + r.boxes.length, 0);
+                            return (
+                              <div key={day.dayKey} style={{ position: 'absolute', top: dayTop, left: 0, right: 0 }}>
+                                {!headerless && (
+                                  <div className={`day-header${level === 'days' ? ' is-featured' : ''}`}>
+                                    <span>{day.label}</span>
+                                    <span className="dh-count tnum">
+                                      {dayCount.toLocaleString()} {dayCount === 1 ? 'photo' : 'photos'}
+                                    </span>
+                                  </div>
+                                )}
+                                <div style={{ position: 'relative' }}>
+                                  {day.rows.map((row, rIdx) => {
+                                    const rowAbsTop = absTop + (headerless ? 0 : 38) + row.y;
+                                    if (rowAbsTop + row.height < minY || rowAbsTop > maxY) return null;
+                                    return (
+                                      <React.Fragment key={rIdx}>
+                                        {row.boxes.map((box) => {
+                                          const selected = selectedIds.has(box.item.id);
+                                          const focused = focusedId === box.item.id;
+                                          return (
+                                            <div
+                                              key={box.item.id}
+                                              data-testid={`timeline-tile-${box.item.id}`}
+                                              className={`photo-tile${selected ? ' is-selected' : ''}${focused ? ' is-focused' : ''}${box.item.stackCount > 1 ? ' is-stacked' : ''}`}
+                                              onClick={(e) => {
+                                                setFocusedId(box.item.id);
+                                                if (e.metaKey || e.shiftKey || selectedIds.size > 0) {
+                                                  toggleSelect(box.item.id);
+                                                } else {
+                                                  setActiveLightboxId(box.item.id);
+                                                }
+                                              }}
+                                              style={{
+                                                left: box.x,
+                                                top: box.y,
+                                                width: box.width,
+                                                height: box.height,
+                                              }}
+                                            >
+                                              <img
+                                                src={box.item.thumbUrl}
+                                                decoding="async"
+                                                alt=""
+                                              />
+
+                                              <button
+                                                type="button"
+                                                aria-label="Select item"
+                                                data-testid={`timeline-select-${box.item.id}`}
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  setFocusedId(box.item.id);
+                                                  toggleSelect(box.item.id);
+                                                }}
+                                                className={`tile-select${selected ? ' is-on' : ''}`}
+                                              />
+
+                                              <div className="tile-badges">
+                                                {box.item.liveCompanionId && (
+                                                  <span className="tile-badge live">LIVE</span>
+                                                )}
+                                                {box.item.stackCount > 1 && (
+                                                  <span className="tile-badge stack">{box.item.stackCount}</span>
+                                                )}
+                                                {box.item.mediaType === 'raw' && (
+                                                  <span className="tile-badge raw">RAW</span>
+                                                )}
+                                                {box.item.mediaType === 'video' && (
+                                                  <span className="tile-badge video">
+                                                    {formatDuration(box.item.durationMs)}
+                                                  </span>
+                                                )}
+                                              </div>
+
+                                              {box.item.isOffline && (
+                                                <span data-testid="tile-offline-badge" className="offline-badge">
+                                                  Offline
+                                                </span>
+                                              )}
+                                            </div>
+                                          );
+                                        })}
+                                      </React.Fragment>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </>
+                      );
                     })()
                   ) : (
                     <div className="muted" style={{ paddingTop: 12, fontSize: 13 }}>
@@ -1222,6 +1252,18 @@ export function TimelineView({
             activeBucketKey={activeBucketKey}
             onJumpToBucket={handleJumpToBucket}
           />
+
+          {selectedIds.size === 0 && totalItems > 0 && (
+            <div className="studio-status-pill tnum" data-testid="studio-status-pill">
+              <span className="studio-dot is-on" aria-hidden="true" />
+              <span>
+                All {totalItems.toLocaleString()} {totalItems === 1 ? 'item' : 'items'} local
+                {onlineDrivesCount !== null
+                  ? ` · ${onlineDrivesCount} ${onlineDrivesCount === 1 ? 'Drive' : 'Drives'} Online`
+                  : ''}
+              </span>
+            </div>
+          )}
         </div>
       )}
 

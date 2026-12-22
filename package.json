@@ -1,9 +1,9 @@
 {
   "name": "google-photos-desktop-clone",
   "productName": "FOTOSK",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
-  "description": "Local-first Google Photos desktop clone (Mac-first Phases 0-8, Windows parity Phase 9)",
+  "description": "Local-first Rust/Tauri photo & drive archive manager (macOS & Windows)",
   "main": "dist-electron/main/index.js",
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -29,6 +29,8 @@
     "test:phase9": "npm run build && npx esbuild tests/win-worker-phase9.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --external:electron --outfile=dist-electron/win-worker-phase9.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/win-worker-phase9.test.cjs",
     "test:m1": "npm run build:main && npx esbuild tests/m1-phase1-fixes.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --external:electron --outfile=dist-electron/m1-phase1-fixes.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/m1-phase1-fixes.test.cjs",
     "test:organize": "npm run build:main && npx esbuild tests/organize-phase-d1.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --external:electron --outfile=dist-electron/organize-d1.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/organize-d1.test.cjs && npx esbuild tests/organize-phase-d2.test.ts --bundle --platform=node --external:better-sqlite3 --external:sqlite-vec --external:electron --outfile=dist-electron/organize-d2.test.cjs && ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron dist-electron/organize-d2.test.cjs",
+    "build:rust-app": "PATH=\"/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH\" cargo build --release --manifest-path src-tauri/Cargo.toml",
+    "package:rust-mac": "bash scripts/bundle-rust-macos.sh",
     "package:mac": "bash scripts/bundle-macos.sh",
     "package:win": "npx electron-builder --config electron-builder.win.yml --win",
     "smoke": "GPHOTOS_SMOKE_TEST=1 ./node_modules/.bin/electron ."

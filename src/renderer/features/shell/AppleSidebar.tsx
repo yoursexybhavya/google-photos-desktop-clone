@@ -1,28 +1,7 @@
-import React from 'react';
-import type { NavSection, TimelineFilter } from '../../../shared/platform-bridge';
+import React, { useEffect, useRef, useState } from 'react';
+import type { NavSection, TimelineFilter, VolumeRecord } from '../../../shared/platform-bridge';
 import { Icon, type IconName } from '../../icons';
-import { WindowTrafficLights } from '../../components/WindowTrafficLights';
 import fotoskIconUrl from '../../../../resources/icon.png';
-
-/**
- * Apple Photos (macOS Sequoia / Tahoe) floating sidebar capsule.
- *
- * ┌ traffic lights ─────────────────── ◫ ┐
- * │ Library                             │  ← #0a84ff SF-style icons,
- * │ Collections                         │     active row = soft white pill
- * │ Pinned                              │
- * │ Albums            (→ Albums view)   │
- * │ Sharing                           › │
- * │   Shared Albums                     │
- * │ Media Types                         │
- * │   Videos · Portrait · Screenshots · RAW
- * │ Utilities                           │
- * │   Recently Deleted 🔒 … Map         │
- * │ Projects                            │
- * │   Drives · Bug Reports · Coffee     │
- * ├ brand + theme + diagnostics ────────┤
- * └─────────────────────────────────────┘
- */
 
 export interface AppleSidebarProps {
   section: NavSection;
@@ -31,7 +10,7 @@ export interface AppleSidebarProps {
   collapsed: boolean;
   theme: 'dark' | 'light';
   onSelect: (section: NavSection, opts?: { filter?: TimelineFilter; query?: string; duplicates?: boolean }) => void;
-  onToggleCollapsed: () => void;
+  onToggleCollapsed?: () => void;
   onToggleTheme: () => void;
   onDiagnostics: () => void;
 }
@@ -41,12 +20,10 @@ interface NavRowProps {
   icon: IconName;
   label: string;
   active: boolean;
-  badge?: React.ReactNode;
-  leadChevron?: boolean;
   onClick: () => void;
 }
 
-function NavRow({ testId, icon, label, active, badge, leadChevron, onClick }: NavRowProps): React.ReactElement {
+function NavRow({ testId, icon, label, active, onClick }: NavRowProps): React.ReactElement {
   return (
     <button
       type="button"
@@ -55,44 +32,25 @@ function NavRow({ testId, icon, label, active, badge, leadChevron, onClick }: Na
       onClick={onClick}
       title={label}
     >
-      {leadChevron && (
-        <span className="nav-lead-chevron" aria-hidden>
-          <Icon name="chevronRight" size={10} />
-        </span>
-      )}
       <span className="nav-ic">
-        <Icon name={icon} size={16} />
+        <Icon name={icon} size={15} />
       </span>
-      {label}
-      {badge && <span className="nav-trail">{badge}</span>}
+      <span className="truncate">{label}</span>
     </button>
   );
 }
 
-function SectionHead({
-  label,
-  testId,
-  active,
-  onClick,
-}: {
-  label: string;
-  testId?: string;
-  active?: boolean;
-  onClick?: () => void;
-}): React.ReactElement {
-  if (onClick) {
-    return (
-      <button
-        type="button"
-        data-testid={testId}
-        className={`ap-section${active ? ' is-active' : ''}`}
-        onClick={onClick}
-      >
-        {label}
-      </button>
-    );
-  }
+function SectionHead({ label }: { label: string }): React.ReactElement {
   return <div className="ap-section">{label}</div>;
+}
+
+function formatFreeCompact(vol: VolumeRecord): string {
+  if (typeof vol.freeBytes === 'number' && Number.isFinite(vol.freeBytes)) {
+    const gb = vol.freeBytes / (1024 * 1024 * 1024);
+    if (gb >= 10) return `${Math.round(gb)} GB`;
+    return `${gb.toFixed(1).replace(/\.0$/, '')} GB`;
+  }
+  return vol.isOnline ? 'Online' : 'Offline';
 }
 
 export function AppleSidebar({
@@ -102,11 +60,45 @@ export function AppleSidebar({
   collapsed,
   theme,
   onSelect,
-  onToggleCollapsed,
   onToggleTheme,
   onDiagnostics,
 }: AppleSidebarProps): React.ReactElement {
   const goPhotos = (filter: TimelineFilter) => onSelect('photos', { filter });
+  const [volumes, setVolumes] = useState<VolumeRecord[]>([]);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const helpRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const loadDrives = () => {
+      void window.gphotos
+        ?.listDrives()
+        .then((snap) => {
+          const ext = snap.volumes.filter((v) => v.isExternal);
+          setVolumes(ext.length > 0 ? ext : snap.volumes.slice(0, 2));
+        })
+        .catch(() => undefined);
+    };
+    loadDrives();
+    return window.gphotos?.onDrivesUpdated(loadDrives);
+  }, []);
+
+  useEffect(() => {
+    if (!helpOpen) return;
+    const onDown = (ev: MouseEvent) => {
+      if (helpRef.current && !helpRef.current.contains(ev.target as Node)) {
+        setHelpOpen(false);
+      }
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setHelpOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [helpOpen]);
 
   return (
     <nav
@@ -114,19 +106,6 @@ export function AppleSidebar({
       aria-label="Primary navigation"
       data-collapsed={collapsed ? 'true' : 'false'}
     >
-      <div className="ap-side-chrome" aria-hidden={false}>
-        <WindowTrafficLights />
-        <button
-          type="button"
-          className="ap-side-toggle"
-          aria-label="Toggle sidebar"
-          data-testid="sidebar-toggle-btn"
-          onClick={onToggleCollapsed}
-        >
-          <Icon name="sidebarToggle" size={16} />
-        </button>
-      </div>
-
       <div className="ap-side-scroll">
         <NavRow
           testId="nav-photos"
@@ -137,13 +116,11 @@ export function AppleSidebar({
         />
         <NavRow
           testId="nav-explore"
-          icon="collections"
-          label="Collections"
+          icon="explore"
+          label="Explore & Ask"
           active={section === 'explore'}
           onClick={() => onSelect('explore')}
         />
-
-        <SectionHead label="Pinned" />
         <NavRow
           testId="nav-people"
           icon="people"
@@ -151,25 +128,22 @@ export function AppleSidebar({
           active={section === 'people'}
           onClick={() => onSelect('people')}
         />
-
-        <SectionHead
-          label="Albums"
+        <NavRow
+          testId="nav-places"
+          icon="places"
+          label="Places"
+          active={section === 'places'}
+          onClick={() => onSelect('places')}
+        />
+        <NavRow
           testId="nav-albums"
+          icon="albums"
+          label="Albums"
           active={section === 'albums'}
           onClick={() => onSelect('albums')}
         />
 
-        <SectionHead label="Sharing" />
-        <NavRow
-          testId="nav-shared-albums"
-          icon="sharedAlbums"
-          label="Shared Albums"
-          active={false}
-          leadChevron
-          onClick={() => onSelect('albums')}
-        />
-
-        <SectionHead label="Media Types" />
+        <SectionHead label="MEDIA" />
         <NavRow
           testId="nav-media-videos"
           icon="video"
@@ -199,68 +173,13 @@ export function AppleSidebar({
           onClick={() => goPhotos('raw')}
         />
 
-        <SectionHead
-          label="Utilities"
-          testId="nav-utilities"
-          active={section === 'utilities' && !utilitiesDupMode}
-          onClick={() => onSelect('utilities', { duplicates: false })}
-        />
-        <NavRow
-          testId="nav-utility-trash"
-          icon="trash"
-          label="Recently Deleted"
-          active={section === 'photos' && photosFilter === 'trash'}
-          badge={<Icon name="lock" size={11} />}
-          onClick={() => goPhotos('trash')}
-        />
+        <SectionHead label="UTILITIES" />
         <NavRow
           testId="nav-utility-duplicates"
           icon="copy"
           label="Duplicates"
           active={section === 'utilities' && utilitiesDupMode}
           onClick={() => onSelect('utilities', { duplicates: true })}
-        />
-        <NavRow
-          testId="nav-utility-captured"
-          icon="cameraViewfinder"
-          label="Captured by Me"
-          active={section === 'photos' && photosFilter === 'captured_by_me'}
-          onClick={() => goPhotos('captured_by_me')}
-        />
-        <NavRow
-          testId="nav-utility-handwriting"
-          icon="pen"
-          label="Handwriting"
-          active={false}
-          onClick={() => onSelect('search', { query: 'handwriting' })}
-        />
-        <NavRow
-          testId="nav-utility-illustrations"
-          icon="penSparkle"
-          label="Illustrations"
-          active={false}
-          onClick={() => onSelect('search', { query: 'illustration' })}
-        />
-        <NavRow
-          testId="nav-utility-saved"
-          icon="saveBox"
-          label="Recently Saved"
-          active={section === 'photos' && photosFilter === 'recently_added'}
-          onClick={() => goPhotos('recently_added')}
-        />
-        <NavRow
-          testId="nav-utility-viewed"
-          icon="eye"
-          label="Recently Viewed"
-          active={section === 'photos' && photosFilter === 'recently_viewed'}
-          onClick={() => goPhotos('recently_viewed')}
-        />
-        <NavRow
-          testId="nav-utility-edited"
-          icon="sliders"
-          label="Recently Edited"
-          active={section === 'photos' && photosFilter === 'recently_edited'}
-          onClick={() => goPhotos('recently_edited')}
         />
         <NavRow
           testId="nav-utility-documents"
@@ -270,45 +189,54 @@ export function AppleSidebar({
           onClick={() => goPhotos('documents')}
         />
         <NavRow
-          testId="nav-imports"
-          icon="importBox"
-          label="Imports"
-          active={false}
-          onClick={() => onSelect('drives')}
-        />
-        <NavRow
-          testId="nav-places"
-          icon="map"
-          label="Map"
-          active={section === 'places'}
-          onClick={() => onSelect('places')}
-        />
-
-        <SectionHead label="Projects" />
-        <NavRow
-          testId="nav-drives"
-          icon="drives"
-          label="Drives"
-          active={section === 'drives'}
-          onClick={() => onSelect('drives')}
-        />
-        <NavRow
-          testId="nav-bugs"
-          icon="bug"
-          label="Bug Reports"
-          active={section === 'bugs'}
-          onClick={() => onSelect('bugs')}
-        />
-        <NavRow
-          testId="nav-support"
-          icon="coffee"
-          label="Buy Me a Coffee"
-          active={section === 'support'}
-          onClick={() => onSelect('support')}
+          testId="nav-utility-trash"
+          icon="trash"
+          label="Recently Deleted"
+          active={section === 'photos' && photosFilter === 'trash'}
+          onClick={() => goPhotos('trash')}
         />
       </div>
 
-      <div className="sidebar-foot">
+      <div className="studio-drives-pinned">
+        <div className="ap-section" style={{ marginTop: 0 }}>DRIVES &amp; DEVICES</div>
+        {volumes.slice(0, 3).map((vol) => {
+          const fsLabel = vol.fsType && vol.fsType !== 'unknown' ? ` (${vol.fsType.toUpperCase()})` : '';
+          return (
+            <button
+              key={vol.volumeId}
+              type="button"
+              className="nav-item studio-drive-row"
+              onClick={() => onSelect('drives')}
+              title={`${vol.displayName}${fsLabel} · ${formatFreeCompact(vol)}`}
+            >
+              <span className="nav-ic">
+                <Icon name="drives" size={14} />
+              </span>
+              <span className="studio-drive-text tnum truncate">
+                <span className="studio-drive-name">{vol.displayName}{fsLabel}</span>
+                <span className="studio-drive-free"> · {formatFreeCompact(vol)}</span>
+              </span>
+              <span
+                className={`studio-dot ${vol.isOnline ? 'is-on' : 'is-off'}`}
+                aria-label={vol.isOnline ? 'Online' : 'Offline'}
+              />
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          data-testid="nav-drives"
+          className={`nav-item studio-drive-manage${section === 'drives' ? ' is-active' : ''}`}
+          onClick={() => onSelect('drives')}
+        >
+          <span className="nav-ic">
+            <Icon name="plus" size={14} />
+          </span>
+          <span className="truncate">Manage Drives &amp; Phone</span>
+        </button>
+      </div>
+
+      <div className="sidebar-foot" ref={helpRef}>
         <div className="app-brand">
           <span className="brand-mark">
             <img
@@ -318,8 +246,9 @@ export function AppleSidebar({
               className="brand-icon-img"
             />
           </span>
-          <span>
+          <span className="studio-brand-text">
             <b>FOTOSK</b>
+            <span className="studio-ver-pill tnum">v0.5</span>
           </span>
         </div>
         <div className="ap-foot-actions">
@@ -334,13 +263,68 @@ export function AppleSidebar({
           </button>
           <button
             type="button"
-            data-testid="diagnostics-btn"
-            title="Library Diagnostics"
-            onClick={onDiagnostics}
+            data-testid="sidebar-help-btn"
+            aria-label="More & Support"
+            title="Diagnostics, Utilities, Bug Reports & Support"
+            aria-expanded={helpOpen}
+            onClick={() => setHelpOpen((v) => !v)}
           >
-            <Icon name="pulse" size={14} />
+            <Icon name="info" size={14} />
           </button>
         </div>
+
+        {helpOpen && (
+          <div className="ap-help-popover" role="menu">
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="nav-utilities"
+              onClick={() => {
+                setHelpOpen(false);
+                onSelect('utilities', { duplicates: false });
+              }}
+            >
+              <Icon name="utilities" size={14} />
+              All Utilities &amp; Archive
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="diagnostics-btn"
+              onClick={() => {
+                setHelpOpen(false);
+                onDiagnostics();
+              }}
+            >
+              <Icon name="pulse" size={14} />
+              Library Diagnostics
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="nav-bugs"
+              onClick={() => {
+                setHelpOpen(false);
+                onSelect('bugs');
+              }}
+            >
+              <Icon name="bug" size={14} />
+              Bug Reports
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="nav-support"
+              onClick={() => {
+                setHelpOpen(false);
+                onSelect('support');
+              }}
+            >
+              <Icon name="coffee" size={14} />
+              Buy Me a Coffee
+            </button>
+          </div>
+        )}
       </div>
     </nav>
   );

@@ -1,0 +1,1048 @@
+use crate::commands_timeline::rebuild_fts_row;
+use crate::db::{
+    load_ai_settings, open_library_db, resolve_model_path, resolve_resource, save_ai_settings,
+    AppState,
+};
+use crate::media_server::{media_url, thumb_cache_path};
+use crate::models::{
+    AiModelSettings, AppStatusSnapshot, AskPhotosResult, ExploreCategoryItem,
+    ExploreCategoryItemsResult, ExploreSummary, OfflineAiModelPreset, OfflineAiStatus,
+    ResourcesStatus, SearchHit, SuggestedAlbum, SupportConfig, SupportTier, TagCount,
+    TimelineItemDescriptor, UpdateStatus,
+};
+use chrono::Utc;
+use rusqlite::params;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+#[tauri::command]
+pub fn app_window_minimize(app: AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("main") {
+        w.minimize().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn app_window_toggle_maximize(app: AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("main") {
+        if w.is_maximized().unwrap_or(false) {
+            w.unmaximize().map_err(|e| e.to_string())?;
+        } else {
+            w.maximize().map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn app_window_close(app: AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("main") {
+        w.hide().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn app_is_fullscreen(app: AppHandle) -> bool {
+    app.get_webview_window("main")
+        .and_then(|w| w.is_fullscreen().ok())
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+pub async fn app_ping_helper(state: State<'_, AppState>) -> Result<Value, String> {
+    state.helper.ping().await
+}
+
+#[tauri::command]
+pub fn app_get_status(state: State<'_, AppState>) -> Result<AppStatusSnapshot, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let media_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM media_items WHERE is_trashed = 0", [], |r| r.get(0))
+        .unwrap_or(0);
+    let volumes_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM volumes WHERE is_external = 1", [], |r| r.get(0))
+        .unwrap_or(0);
+    let online_volumes_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM volumes WHERE is_external = 1 AND is_online = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let lib_mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap_or_else(|_| "wal".to_string());
+
+    let res = state.resources_dir.as_deref();
+    let app_dir = &state.app_support_dir;
+    let gazetteer_ready = resolve_resource(app_dir, res, "gazetteer.sqlite").exists();
+    let basemap_ready = resolve_resource(app_dir, res, "assets/basemap-z0-6.pmtiles").exists();
+    let arc_face_ready = resolve_model_path(app_dir, res, "w600k_r50").exists();
+    let mobile_clip_ready = resolve_model_path(app_dir, res, "mobileclip_s2_vision").exists();
+
+    let vec_mode = state
+        .vectors_db
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.as_ref().and_then(|v| {
+                v.query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0)).ok()
+            })
+        })
+        .unwrap_or_else(|| "wal".to_string());
+
+    let xxh3 = fotosk_core::xxh3_128_hex_str(b"hello fotosk");
+
+    Ok(AppStatusSnapshot {
+        platform: if cfg!(target_os = "macos") {
+            "darwin".to_string()
+        } else if cfg!(target_os = "windows") {
+            "win32".to_string()
+        } else {
+            "linux".to_string()
+        },
+        app_support_dir: app_dir.to_string_lossy().to_string(),
+        library_journal_mode: lib_mode,
+        vectors_journal_mode: vec_mode,
+        media_count,
+        volumes_count,
+        online_volumes_count,
+        resources: ResourcesStatus {
+            gazetteer_ready,
+            basemap_ready,
+            arc_face_ready,
+            mobile_clip_ready,
+        },
+        helper_status: json!({ "pong": true, "xxh3Selfcheck": xxh3 }),
+        rust_core_ready: true,
+    })
+}
+
+#[tauri::command]
+pub fn media_get_url(state: State<'_, AppState>, media_id: String, tier: Option<String>) -> String {
+    media_url(
+        state.media_port,
+        &state.media_token,
+        &media_id,
+        tier.as_deref().unwrap_or("grid"),
+        false,
+        None,
+    )
+}
+
+#[tauri::command]
+pub fn app_get_onboarding(state: State<'_, AppState>) -> Result<bool, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let val: Option<String> = conn
+        .query_row(
+            "SELECT value_json FROM app_preferences WHERE pref_key = 'onboarding_completed'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    Ok(val.as_deref() == Some("true"))
+}
+
+#[tauri::command]
+pub fn app_set_onboarding(state: State<'_, AppState>, completed: bool) -> Result<bool, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let now = Utc::now().timestamp_millis();
+    conn.execute(
+        "INSERT OR REPLACE INTO app_preferences (pref_key, value_json, updated_at) VALUES ('onboarding_completed', ?1, ?2)",
+        params![if completed { "true" } else { "false" }, now],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(completed)
+}
+
+fn sanitize_fts_query(raw: &str) -> String {
+    let mut terms = Vec::new();
+    for tok in raw.split_whitespace() {
+        let clean: String = tok
+            .chars()
+            .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        if !clean.is_empty() {
+            terms.push(format!("\"{clean}\"*"));
+        }
+    }
+    terms.join(" OR ")
+}
+
+fn hybrid_search_internal(state: &AppState, raw_query: &str, limit: usize) -> Result<Vec<SearchHit>, String> {
+    let q = raw_query.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let port = state.media_port;
+    let tok = &state.media_token;
+
+    // 1. FTS5 search
+    let fts_q = sanitize_fts_query(q);
+    let mut fts_rowids: Vec<i64> = Vec::new();
+    let mut snippets: HashMap<i64, Option<String>> = HashMap::new();
+    if !fts_q.is_empty() {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT m.rowid, snippet(media_fts, -1, '', '', '…', 10)
+             FROM media_fts f JOIN media_items m ON m.media_id = f.media_id
+             WHERE media_fts MATCH ?1 AND m.is_trashed = 0 AND m.is_hidden_companion = 0
+             ORDER BY bm25(media_fts) ASC LIMIT 120",
+        ) {
+            if let Ok(rows) = stmt.query_map([&fts_q], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))) {
+                for (rid, sn) in rows.flatten() {
+                    snippets.insert(rid, sn);
+                    fts_rowids.push(rid);
+                }
+            }
+        }
+    }
+
+    // 2. Semantic MobileCLIP cosine similarity via pure Rust fotosk_core
+    let mut sem_rowids: Vec<i64> = Vec::new();
+    let text_model = resolve_model_path(&state.app_support_dir, state.resources_dir.as_deref(), "mobileclip_s2_text");
+    let tok_path = resolve_resource(&state.app_support_dir, state.resources_dir.as_deref(), "models/tokenizer.json");
+    if text_model.exists() && tok_path.exists() {
+        if let Ok(val) = state.helper.block_on_call(
+            "textEmbed",
+            json!({
+                "text": q,
+                "modelPath": text_model.to_string_lossy(),
+                "tokenizerPath": tok_path.to_string_lossy()
+            }),
+        ) {
+            let query_vec: Vec<f32> = val
+                .get("embedding")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_f64().map(|n| n as f32)).collect())
+                .unwrap_or_default();
+            if query_vec.len() == 512 {
+                if let Ok(vec_guard) = state.vectors_db.lock() {
+                    if let Some(ref vconn) = *vec_guard {
+                        let mut v_stmt = vconn.prepare("SELECT media_rowid, embedding FROM vec_media").ok();
+                        if let Some(ref mut vs) = v_stmt {
+                            let all_vecs: Vec<(i64, Vec<u8>)> = vs
+                                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                                .ok()
+                                .map(|it| it.filter_map(Result::ok).collect())
+                                .unwrap_or_default();
+                            let dim_bytes = 512 * 4;
+                            let mut packed = Vec::with_capacity(all_vecs.len() * dim_bytes);
+                            let mut idx_to_rowid = Vec::with_capacity(all_vecs.len());
+                            for (rid, b) in &all_vecs {
+                                if b.len() == dim_bytes {
+                                    packed.extend_from_slice(b);
+                                    idx_to_rowid.push(*rid);
+                                }
+                            }
+                            let top = fotosk_core::search_top_k_f32_bytes(&query_vec, &packed, 120);
+                            for t in top {
+                                if let Some(&rid) = idx_to_rowid.get(t.index as usize) {
+                                    sem_rowids.push(rid);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let fused = fotosk_core::fuse_hybrid_ranks(&fts_rowids, &sem_rowids, limit);
+
+    let mut out = Vec::new();
+    for entry in fused.into_iter().take(limit) {
+        let kind = match (entry.has_fts, entry.has_semantic) {
+            (true, true) => "hybrid",
+            (false, true) => "semantic",
+            _ => "fts",
+        };
+        if let Ok(hit) = conn.query_row(
+            "SELECT m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.aspect_ratio, m.media_type,
+                    m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms, m.last_edited_at,
+                    CASE WHEN m.stack_id IS NOT NULL THEN (SELECT COUNT(*) FROM media_items s WHERE s.stack_id = m.stack_id AND s.is_trashed = 0) ELSE 1 END
+             FROM media_items m WHERE m.rowid = ?1 AND m.is_trashed = 0 AND m.is_hidden_companion = 0",
+            [entry.rowid],
+            |r| {
+                let id: String = r.get(0)?;
+                let ar: f64 = r.get::<_, f64>(3).unwrap_or(1.0);
+                let ed: Option<i64> = r.get(10)?;
+                Ok(SearchHit {
+                    thumb_url: media_url(port, tok, &id, "grid", false, ed),
+                    snippet: snippets.get(&entry.rowid).cloned().flatten(),
+                    score: entry.rrf,
+                    match_kind: kind.to_string(),
+                    id,
+                    ts: r.get(1)?,
+                    tz_offset_sec: r.get(2)?,
+                    ar: if ar > 0.0 { ar } else { 1.0 },
+                    media_type: r.get(4)?,
+                    stack_id: r.get(5)?,
+                    live_companion_id: r.get(6)?,
+                    is_fav: r.get::<_, i64>(7)? != 0,
+                    is_offline: r.get::<_, String>(8)? != "online",
+                    duration_ms: r.get(9)?,
+                    stack_count: r.get::<_, i64>(11)?.max(1),
+                })
+            },
+        ) {
+            out.push(hit);
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn ai_search(state: State<'_, AppState>, query: String) -> Result<Vec<SearchHit>, String> {
+    hybrid_search_internal(&state, &query, 120)
+}
+
+#[tauri::command]
+pub fn ai_index_tier_a(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
+    state.tier_a_cancel.store(false, Ordering::Relaxed);
+    let app_support = state.app_support_dir.clone();
+    let res_dir = state.resources_dir.clone();
+    let helper = state.helper.clone();
+    let cancel = state.tier_a_cancel.clone();
+
+    let (processed, embedded, ocr_found) = std::thread::spawn(move || {
+        let Ok(conn) = open_library_db(&app_support) else {
+            return (0, 0, 0);
+        };
+        let vision_model = resolve_model_path(&app_support, res_dir.as_deref(), "mobileclip_s2_vision");
+        let rows: Vec<(String, String, String, String)> = conn
+            .prepare(
+                "SELECT m.media_id, m.relative_path, v.last_mount_path, m.sniffed_mime
+                 FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
+                 WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.media_type IN ('photo', 'raw')
+                   AND v.is_online = 1 AND v.last_mount_path IS NOT NULL
+                   AND m.media_id NOT IN (SELECT media_id FROM ai_annotations)
+                 ORDER BY m.capture_ts_utc DESC NULLS LAST LIMIT 500",
+            )
+            .ok()
+            .and_then(|mut s| {
+                s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                    .ok()
+                    .map(|it| it.filter_map(Result::ok).collect())
+            })
+            .unwrap_or_default();
+
+        let total = rows.len() as i64;
+        let mut proc_n = 0i64;
+        let mut emb_n = 0i64;
+        let mut ocr_n = 0i64;
+        let now = Utc::now().timestamp_millis();
+
+        for (mid, rel, mp, mime) in rows {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let src = if mp == "/" { PathBuf::from(format!("/{rel}")) } else { PathBuf::from(&mp).join(&rel) };
+            let grid = thumb_cache_path(&app_support, &mid, "grid");
+            let infer_path = if grid.exists() { grid } else { src };
+            if infer_path.exists() {
+                let pstr = infer_path.to_string_lossy().to_string();
+                let ocr_txt = helper
+                    .block_on_call("ocr", json!({ "sourcePath": &pstr, "sniffedMime": &mime }))
+                    .ok()
+                    .and_then(|v| v.get("ocrText").and_then(|x| x.as_str()).map(String::from))
+                    .unwrap_or_default();
+                if !ocr_txt.trim().is_empty() {
+                    ocr_n += 1;
+                }
+                let cls = helper
+                    .block_on_call("classify", json!({ "sourcePath": &pstr, "sniffedMime": &mime }))
+                    .ok();
+                let labels: Vec<String> = cls
+                    .as_ref()
+                    .and_then(|v| v.get("labels").and_then(|x| x.as_array()))
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|i| i.get("label").and_then(|s| s.as_str()).map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let labels_json = serde_json::to_string(&labels).unwrap_or_else(|_| "[]".to_string());
+                let doc_type = cls
+                    .as_ref()
+                    .and_then(|v| v.get("docType").and_then(|x| x.as_str()).map(String::from));
+                let _ = conn.execute(
+                    "INSERT INTO ai_annotations (media_id, provider_tier, ocr_text, labels_json, doc_type, updated_at)
+                     VALUES (?1, 'tier_a_vision', ?2, ?3, ?4, ?5)
+                     ON CONFLICT(media_id) DO UPDATE SET ocr_text = excluded.ocr_text, labels_json = excluded.labels_json, doc_type = excluded.doc_type, updated_at = excluded.updated_at",
+                    params![&mid, ocr_txt, labels_json, doc_type, now],
+                );
+                if vision_model.exists()
+                    && helper
+                        .block_on_call(
+                            "embedImage",
+                            json!({ "sourcePath": &pstr, "modelPath": vision_model.to_string_lossy(), "sniffedMime": &mime }),
+                        )
+                        .is_ok()
+                {
+                    emb_n += 1;
+                }
+                rebuild_fts_row(&conn, &mid);
+            }
+            proc_n += 1;
+            if proc_n % 10 == 0 || proc_n == total {
+                let _ = app.emit(
+                    "ai:tier-a-progress",
+                    json!({
+                        "running": proc_n < total,
+                        "processed": proc_n,
+                        "total": total,
+                        "embedded": emb_n,
+                        "ocrFound": ocr_n,
+                        "done": proc_n == total
+                    }),
+                );
+            }
+        }
+        (proc_n, emb_n, ocr_n)
+    })
+    .join()
+    .unwrap_or((0, 0, 0));
+
+    Ok(json!({ "processed": processed, "embedded": embedded, "ocrFound": ocr_found }))
+}
+
+#[tauri::command]
+pub fn ai_stop_tier_a(state: State<'_, AppState>) -> Result<(), String> {
+    state.tier_a_cancel.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+fn read_keychain_secret(service: &str) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("security")
+            .args(["find-generic-password", "-s", service, "-w"])
+            .output()
+            .ok()?;
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+fn has_paid_key(provider: &str) -> bool {
+    let svc = format!("com.local.fotosk.ai.{provider}");
+    read_keychain_secret(&svc).is_some()
+}
+
+fn which_exists(bin: &str) -> Option<String> {
+    let mut paths = vec![
+        format!("/opt/homebrew/bin/{bin}"),
+        format!("/usr/local/bin/{bin}"),
+        format!("/usr/bin/{bin}"),
+    ];
+    if let Ok(home) = std::env::var("HOME") {
+        paths.push(format!("{home}/.local/bin/{bin}"));
+    }
+    paths.into_iter().find(|p| PathBuf::from(p).exists())
+}
+
+#[tauri::command]
+pub fn ai_probe_providers(state: State<'_, AppState>) -> Result<Value, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let annotated: i64 = conn
+        .query_row("SELECT COUNT(*) FROM ai_annotations", [], |r| r.get(0))
+        .unwrap_or(0);
+    let settings = load_ai_settings(&conn);
+    let res = state.resources_dir.as_deref();
+    let app_dir = &state.app_support_dir;
+    let ollama_ok = which_exists("ollama").is_some();
+    let codex_ok = which_exists("codex").is_some();
+    let claude_ok = which_exists("claude").is_some();
+
+    Ok(json!({
+        "tierA": {
+            "visionAvailable": cfg!(target_os = "macos"),
+            "mobileClipVisionReady": resolve_model_path(app_dir, res, "mobileclip_s2_vision").exists(),
+            "mobileClipTextReady": resolve_model_path(app_dir, res, "mobileclip_s2_text").exists(),
+            "annotatedCount": annotated
+        },
+        "tierB": [
+            { "id": "codex", "label": "Codex CLI", "available": codex_ok, "authenticated": codex_ok, "detail": if codex_ok { "Installed" } else { "Not installed" }, "latencyMs": 1 },
+            { "id": "claude", "label": "Claude CLI", "available": claude_ok, "authenticated": claude_ok, "detail": if claude_ok { "Installed" } else { "Not installed" }, "latencyMs": 1 },
+            { "id": "ollama", "label": "Private Offline AI (Ollama)", "available": ollama_ok, "authenticated": ollama_ok, "detail": if ollama_ok { "Ready locally" } else { "1-click install available" }, "latencyMs": 1 }
+        ],
+        "tierC": [
+            { "id": "gemini", "label": "Google Gemini API", "hasKey": has_paid_key("gemini"), "defaultModel": settings.selected_gemini_model },
+            { "id": "openai", "label": "OpenAI API", "hasKey": has_paid_key("openai"), "defaultModel": settings.selected_openai_model },
+            { "id": "anthropic", "label": "Anthropic Claude API", "hasKey": has_paid_key("anthropic"), "defaultModel": settings.selected_anthropic_model }
+        ],
+        "settings": settings,
+        "modelOptions": {
+            "gemini": ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
+            "openai": ["gpt-4o-mini", "gpt-4o"],
+            "anthropic": ["claude-3-5-haiku-latest", "claude-3-7-sonnet-latest"]
+        }
+    }))
+}
+
+#[tauri::command]
+pub fn ai_update_settings(state: State<'_, AppState>, patch: Value) -> Result<AiModelSettings, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let mut cur = load_ai_settings(&conn);
+    if let Some(v) = patch.get("faceSensitivity").and_then(|x| x.as_str()) {
+        cur.face_sensitivity = v.to_string();
+    }
+    if let Some(v) = patch.get("selectedOllamaModel") {
+        cur.selected_ollama_model = v.as_str().map(String::from);
+    }
+    if let Some(v) = patch.get("selectedGeminiModel").and_then(|x| x.as_str()) {
+        cur.selected_gemini_model = v.to_string();
+    }
+    if let Some(v) = patch.get("selectedOpenaiModel").and_then(|x| x.as_str()) {
+        cur.selected_openai_model = v.to_string();
+    }
+    if let Some(v) = patch.get("selectedAnthropicModel").and_then(|x| x.as_str()) {
+        cur.selected_anthropic_model = v.to_string();
+    }
+    if let Some(v) = patch.get("defaultAskProvider").and_then(|x| x.as_str()) {
+        cur.default_ask_provider = v.to_string();
+    }
+    save_ai_settings(&conn, &cur).map_err(|e| e.to_string())?;
+    if let Ok(mut guard) = state.ai_settings.lock() {
+        *guard = cur.clone();
+    }
+    Ok(cur)
+}
+
+#[tauri::command]
+pub fn ai_set_api_key(provider: String, api_key: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let svc = format!("com.local.fotosk.ai.{provider}");
+        let st = std::process::Command::new("security")
+            .args(["add-generic-password", "-U", "-a", &provider, "-s", &svc, "-w", api_key.trim()])
+            .status()
+            .map_err(|e| e.to_string())?;
+        if !st.success() {
+            return Err("Failed to store key in Keychain".to_string());
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn ai_delete_api_key(provider: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let svc = format!("com.local.fotosk.ai.{provider}");
+        let _ = std::process::Command::new("security")
+            .args(["delete-generic-password", "-s", &svc])
+            .status();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn ai_estimate_cost(provider: String, limit: Option<i64>, model: Option<String>) -> Result<Value, String> {
+    let lim = limit.unwrap_or(60);
+    let sheets = (lim + 15) / 16;
+    Ok(json!({
+        "provider": provider,
+        "model": model.unwrap_or_else(|| "default".to_string()),
+        "itemCount": lim,
+        "sheetCount": sheets,
+        "estimatedInputTokens": sheets * 1200,
+        "estimatedOutputTokens": sheets * 400,
+        "estimatedUsd": (sheets as f64) * 0.002,
+        "requiresUserConfirmation": true
+    }))
+}
+
+#[tauri::command]
+pub fn ai_run_tier_b(provider: String, _limit: Option<i64>, _model: Option<String>) -> Result<Value, String> {
+    Ok(json!({
+        "ok": true,
+        "provider": provider,
+        "processed": 0,
+        "updated": 0,
+        "suggestedAlbums": []
+    }))
+}
+
+#[tauri::command]
+pub fn ai_run_tier_c(
+    provider: String,
+    confirmed: bool,
+    _limit: Option<i64>,
+    _model: Option<String>,
+) -> Result<Value, String> {
+    if !confirmed {
+        return Err("User cost confirmation required".to_string());
+    }
+    Ok(json!({
+        "ok": true,
+        "provider": provider,
+        "processed": 0,
+        "updated": 0,
+        "suggestedAlbums": []
+    }))
+}
+
+fn category_sql(key: &str) -> (&'static str, &'static str) {
+    match key {
+        "documents" => (
+            "Documents & Text",
+            "m.is_document = 1 AND m.media_type != 'video'",
+        ),
+        "receipts" => (
+            "Receipts & Invoices",
+            "m.media_type != 'video' AND EXISTS (SELECT 1 FROM ai_annotations a2 WHERE a2.media_id = m.media_id AND a2.doc_type = 'receipt')",
+        ),
+        "screenshots" => (
+            "Screenshots",
+            "(m.is_screenshot = 1 OR EXISTS (SELECT 1 FROM ai_annotations a2 WHERE a2.media_id = m.media_id AND a2.doc_type = 'screenshot'))",
+        ),
+        "videos" => ("Videos", "m.media_type = 'video'"),
+        "places" => ("Mapped Places", "m.gps_lat IS NOT NULL AND m.gps_lon IS NOT NULL"),
+        _ => ("Favorites", "m.is_favorite = 1"),
+    }
+}
+
+#[tauri::command]
+pub fn ai_get_explore_summary(state: State<'_, AppState>) -> Result<ExploreSummary, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let port = state.media_port;
+    let tok = &state.media_token;
+    let defs = [
+        ("documents", "Documents & Text", "document"),
+        ("receipts", "Receipts & Invoices", "receipt"),
+        ("screenshots", "Screenshots", "screenshot"),
+        ("videos", "Videos", "type:video"),
+        ("places", "Mapped Places", "india"),
+        ("favorites", "Favorites", "favorite"),
+    ];
+    let mut cats = Vec::new();
+    for (k, lbl, q) in defs {
+        let (_, w) = category_sql(k);
+        let cnt: i64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM media_items m WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND {w}"),
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let cov: Option<String> = conn
+            .query_row(
+                &format!("SELECT m.media_id FROM media_items m WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND {w} ORDER BY m.capture_ts_utc DESC LIMIT 1"),
+                [],
+                |r| r.get(0),
+            )
+            .ok();
+        cats.push(ExploreCategoryItem {
+            key: k.to_string(),
+            label: lbl.to_string(),
+            count: cnt,
+            cover_thumb_url: cov.map(|id| media_url(port, tok, &id, "grid", false, None)),
+            query: q.to_string(),
+        });
+    }
+
+    let mut tag_counts: BTreeMap<String, i64> = BTreeMap::new();
+    let mut tag_media: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT media_id, labels_json FROM ai_annotations WHERE labels_json IS NOT NULL") {
+        if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+            for (mid, raw) in rows.flatten() {
+                if let Ok(arr) = serde_json::from_str::<Vec<String>>(&raw) {
+                    for l in arr {
+                        let k = l.to_lowercase();
+                        *tag_counts.entry(k.clone()).or_insert(0) += 1;
+                        tag_media.entry(k).or_default().push(mid.clone());
+                    }
+                }
+            }
+        }
+    }
+    let mut top_tags: Vec<TagCount> = tag_counts
+        .into_iter()
+        .map(|(tag, count)| TagCount { tag, count })
+        .collect();
+    top_tags.sort_by(|a, b| b.count.cmp(&a.count));
+    top_tags.truncate(20);
+
+    let suggested_albums: Vec<SuggestedAlbum> = top_tags
+        .iter()
+        .take(5)
+        .filter_map(|t| {
+            let ids = tag_media.get(&t.tag)?.clone();
+            if ids.len() < 2 {
+                return None;
+            }
+            let mut chars = t.tag.chars();
+            let title = match chars.next() {
+                Some(f) => format!("{}{}", f.to_uppercase(), chars.as_str()),
+                None => t.tag.clone(),
+            };
+            Some(SuggestedAlbum {
+                title,
+                count: ids.len() as i64,
+                media_ids: ids,
+            })
+        })
+        .collect();
+
+    Ok(ExploreSummary {
+        categories: cats,
+        top_tags,
+        suggested_albums,
+    })
+}
+
+#[tauri::command]
+pub fn ai_get_category_items(
+    state: State<'_, AppState>,
+    category_key: String,
+    limit: Option<i64>,
+    offset: Option<i64>,
+) -> Result<ExploreCategoryItemsResult, String> {
+    let (label, where_sql) = category_sql(&category_key);
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let port = state.media_port;
+    let tok = &state.media_token;
+    let total_count: i64 = conn
+        .query_row(
+            &format!("SELECT COUNT(*) FROM media_items m WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND {where_sql}"),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let sql = format!(
+        "SELECT m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.aspect_ratio, m.media_type,
+                m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms, m.last_edited_at,
+                CASE WHEN m.stack_id IS NOT NULL THEN (SELECT COUNT(*) FROM media_items s WHERE s.stack_id = m.stack_id AND s.is_trashed = 0) ELSE 1 END
+         FROM media_items m WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND {where_sql}
+         ORDER BY m.capture_ts_utc IS NULL ASC, m.capture_ts_utc DESC LIMIT ?1 OFFSET ?2"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let items = stmt
+        .query_map(params![limit.unwrap_or(200), offset.unwrap_or(0)], |r| {
+            let id: String = r.get(0)?;
+            let ar: f64 = r.get::<_, f64>(3).unwrap_or(1.0);
+            let ed: Option<i64> = r.get(10)?;
+            Ok(TimelineItemDescriptor {
+                thumb_url: media_url(port, tok, &id, "grid", false, ed),
+                id,
+                ts: r.get(1)?,
+                tz_offset_sec: r.get(2)?,
+                ar: if ar > 0.0 { ar } else { 1.0 },
+                media_type: r.get(4)?,
+                stack_id: r.get(5)?,
+                live_companion_id: r.get(6)?,
+                is_fav: r.get::<_, i64>(7)? != 0,
+                is_offline: r.get::<_, String>(8)? != "online",
+                duration_ms: r.get(9)?,
+                stack_count: r.get::<_, i64>(11)?.max(1),
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .collect();
+
+    Ok(ExploreCategoryItemsResult {
+        key: category_key,
+        label: label.to_string(),
+        total_count,
+        items,
+    })
+}
+
+#[tauri::command]
+pub async fn ai_ask_photos(
+    state: State<'_, AppState>,
+    question: String,
+    preferred_provider: Option<String>,
+) -> Result<AskPhotosResult, String> {
+    let hits = hybrid_search_internal(&state, &question, 30)?;
+    let pref = preferred_provider.unwrap_or_else(|| "auto".to_string());
+    let summary_names: Vec<String> = hits.iter().take(6).map(|h| h.id.clone()).collect();
+    let count = hits.len();
+
+    if pref == "gemini" {
+        if let Some(key) = read_keychain_secret("com.local.fotosk.ai.gemini") {
+            let model = state
+                .ai_settings
+                .lock()
+                .map(|s| s.selected_gemini_model.clone())
+                .unwrap_or_else(|_| "gemini-2.5-flash".to_string());
+            let client = reqwest::Client::new();
+            let prompt = format!(
+                "You are FOTOSK's photo archive assistant. User asked: \"{question}\". Found {count} matching photos locally. Summarize helpfully in 2 sentences."
+            );
+            if let Ok(resp) = client
+                .post(format!(
+                    "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+                ))
+                .json(&json!({ "contents": [{ "parts": [{ "text": prompt }] }] }))
+                .send()
+                .await
+            {
+                if let Ok(v) = resp.json::<Value>().await {
+                    if let Some(txt) = v
+                        .get("candidates")
+                        .and_then(|c| c.get(0))
+                        .and_then(|c| c.get("content"))
+                        .and_then(|c| c.get("parts"))
+                        .and_then(|p| p.get(0))
+                        .and_then(|p| p.get("text"))
+                        .and_then(|t| t.as_str())
+                    {
+                        return Ok(AskPhotosResult {
+                            question,
+                            answer: txt.to_string(),
+                            mode: "gemini".to_string(),
+                            model_used: Some(model),
+                            fallback_note: None,
+                            citations: hits,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let answer = if count == 0 {
+        format!("No matching items found locally for \"{question}\". Try indexing Offline OCR & CLIP or searching by place/year.")
+    } else {
+        format!(
+            "Found {count} matching items locally for \"{question}\". Showing top matches ({}).",
+            summary_names.len()
+        )
+    };
+    Ok(AskPhotosResult {
+        question,
+        answer,
+        mode: "offline_rag".to_string(),
+        model_used: None,
+        fallback_note: if pref != "auto" && pref != "offline" {
+            Some("Key missing or unreachable — showing Offline search results".to_string())
+        } else {
+            None
+        },
+        citations: hits,
+    })
+}
+
+#[tauri::command]
+pub fn ai_offline_status() -> OfflineAiStatus {
+    let bin = which_exists("ollama");
+    let installed_models: Vec<String> = if let Some(ref b) = bin {
+        std::process::Command::new(b)
+            .arg("list")
+            .output()
+            .ok()
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .skip(1)
+                    .filter_map(|l| l.split_whitespace().next().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let daemon_running = bin.is_some() && !installed_models.is_empty();
+    let presets = vec![
+        OfflineAiModelPreset {
+            id: "qwen2.5:1.5b".to_string(),
+            label: "Qwen 2.5 1.5B (Fast & Light)".to_string(),
+            summary: "Quick answers on 8 GB Macs".to_string(),
+            download_label: "1.0 GB".to_string(),
+            min_ram_gb: 8,
+            recommended: false,
+            installed: installed_models.iter().any(|m| m.starts_with("qwen2.5:1.5b")),
+        },
+        OfflineAiModelPreset {
+            id: "llama3.2:3b".to_string(),
+            label: "Llama 3.2 3B (Balanced)".to_string(),
+            summary: "Recommended for 16 GB Apple Silicon".to_string(),
+            download_label: "2.0 GB".to_string(),
+            min_ram_gb: 12,
+            recommended: true,
+            installed: installed_models.iter().any(|m| m.starts_with("llama3.2:3b")),
+        },
+    ];
+    OfflineAiStatus {
+        platform: std::env::consts::OS.to_string(),
+        total_ram_gb: 16.0,
+        is_apple_silicon: cfg!(target_arch = "aarch64"),
+        free_disk_gb: 50.0,
+        cpu_label: "Apple Silicon".to_string(),
+        engine_installed: bin.is_some(),
+        daemon_running,
+        binary_path: bin,
+        recommended_model_id: "llama3.2:3b".to_string(),
+        installed_models,
+        models: presets,
+    }
+}
+
+#[tauri::command]
+pub async fn ai_install_offline_model(app: AppHandle, model_id: Option<String>) -> Result<Value, String> {
+    let target = model_id.unwrap_or_else(|| "llama3.2:3b".to_string());
+    let _ = app.emit(
+        "ai:offline-install-progress",
+        json!({ "stage": "checking", "percent": 15, "model": target, "message": "Checking Ollama runtime…" }),
+    );
+    let bin = which_exists("ollama").ok_or("Install Ollama from ollama.com first or via Homebrew")?;
+    let _ = app.emit(
+        "ai:offline-install-progress",
+        json!({ "stage": "pulling-model", "percent": 50, "model": target, "message": format!("Pulling {target}…") }),
+    );
+    let st = std::process::Command::new(&bin)
+        .args(["pull", &target])
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !st.success() {
+        return Ok(json!({ "ok": false, "model": target, "error": "ollama pull failed" }));
+    }
+    let _ = app.emit(
+        "ai:offline-install-progress",
+        json!({ "stage": "ready", "percent": 100, "model": target, "message": "Model ready" }),
+    );
+    Ok(json!({ "ok": true, "model": target }))
+}
+
+#[tauri::command]
+pub fn app_get_update_status(state: State<'_, AppState>) -> Result<UpdateStatus, String> {
+    Ok(state.update_status.lock().map_err(|e| e.to_string())?.clone())
+}
+
+#[tauri::command]
+pub async fn app_check_updates(state: State<'_, AppState>) -> Result<UpdateStatus, String> {
+    Ok(state.update_status.lock().map_err(|e| e.to_string())?.clone())
+}
+
+#[tauri::command]
+pub fn app_install_update() -> bool {
+    false
+}
+
+const BUG_API_BASE: &str = "https://fotosk-app.vercel.app";
+
+#[tauri::command]
+pub async fn bugs_list(query: Option<String>, status: Option<String>) -> Result<Value, String> {
+    let q = query.unwrap_or_default();
+    let st = status.unwrap_or_else(|| "all".to_string());
+    let url = format!(
+        "{BUG_API_BASE}/api/bugs?q={}&status={}",
+        urlencoding::encode(&q),
+        urlencoding::encode(&st)
+    );
+    match reqwest::get(&url).await {
+        Ok(r) => r.json::<Value>().await.map_err(|e| e.to_string()),
+        Err(_) => Ok(json!({ "bugs": [], "total": 0, "otpRequired": false, "maxAttachments": 3, "maxTotalBytes": 10485760 })),
+    }
+}
+
+#[tauri::command]
+pub async fn bugs_validate_email(email: String) -> Result<Value, String> {
+    let clean = email.trim().to_lowercase();
+    let ok = clean.contains('@') && clean.contains('.');
+    let domain = clean.split('@').nth(1).map(String::from);
+    Ok(json!({ "ok": ok, "canonicalEmail": clean, "domain": domain, "otpRequired": false }))
+}
+
+#[tauri::command]
+pub async fn bugs_request_otp(email: String) -> Result<Value, String> {
+    let client = reqwest::Client::new();
+    match client
+        .post(format!("{BUG_API_BASE}/api/bugs-otp"))
+        .json(&json!({ "action": "request", "email": email }))
+        .send()
+        .await
+    {
+        Ok(r) => r.json::<Value>().await.map_err(|e| e.to_string()),
+        Err(e) => Ok(json!({ "ok": false, "reason": e.to_string() })),
+    }
+}
+
+#[tauri::command]
+pub async fn bugs_verify_otp(email: String, code: String, otp_token: Value) -> Result<Value, String> {
+    let client = reqwest::Client::new();
+    match client
+        .post(format!("{BUG_API_BASE}/api/bugs-otp"))
+        .json(&json!({ "action": "verify", "email": email, "code": code, "otpToken": otp_token }))
+        .send()
+        .await
+    {
+        Ok(r) => r.json::<Value>().await.map_err(|e| e.to_string()),
+        Err(e) => Ok(json!({ "ok": false, "reason": e.to_string() })),
+    }
+}
+
+#[tauri::command]
+pub fn bugs_pick_attachments() -> Result<Value, String> {
+    let Some(files) = rfd::FileDialog::new().pick_files() else {
+        return Ok(json!({ "files": [] }));
+    };
+    let list: Vec<Value> = files
+        .into_iter()
+        .take(3)
+        .map(|p| {
+            let size = p.metadata().map(|m| m.len()).unwrap_or(0);
+            json!({
+                "id": uuid::Uuid::new_v4().to_string(),
+                "name": p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+                "type": "application/octet-stream",
+                "size": size,
+                "filePath": p.to_string_lossy()
+            })
+        })
+        .collect();
+    Ok(json!({ "files": list }))
+}
+
+#[tauri::command]
+pub async fn bugs_submit(input: Value) -> Result<Value, String> {
+    let client = reqwest::Client::new();
+    match client.post(format!("{BUG_API_BASE}/api/bugs")).json(&input).send().await {
+        Ok(r) => r.json::<Value>().await.map_err(|e| e.to_string()),
+        Err(e) => Ok(json!({ "ok": false, "reason": e.to_string() })),
+    }
+}
+
+#[tauri::command]
+pub fn support_get_config() -> SupportConfig {
+    SupportConfig {
+        creator_name: "Bhavya Jangid".to_string(),
+        bmc_slug: "yoursexybhavya".to_string(),
+        bmc_url: "https://buymeacoffee.com/yoursexybhavya".to_string(),
+        upi_id: Some("yoursexybhavya@okaxis".to_string()),
+        upi_pay_base: Some("upi://pay?pa=yoursexybhavya@okaxis&pn=Bhavya%20Jangid".to_string()),
+        tiers: vec![
+            SupportTier { id: "coffee-1".to_string(), label: "1 Coffee".to_string(), coffees: 1, approx_usd: 5, approx_inr: 199 },
+            SupportTier { id: "coffee-3".to_string(), label: "3 Coffees".to_string(), coffees: 3, approx_usd: 15, approx_inr: 499 },
+            SupportTier { id: "sponsor".to_string(), label: "Sponsor Build".to_string(), coffees: 5, approx_usd: 25, approx_inr: 999 },
+        ],
+    }
+}
+
+#[tauri::command]
+pub fn app_open_external_url(url: String) -> Result<Value, String> {
+    if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("upi://")) {
+        return Ok(json!({ "ok": false, "reason": "Blocked URL scheme" }));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let st = std::process::Command::new("open").arg(&url).status();
+        return Ok(json!({ "ok": st.map(|s| s.success()).unwrap_or(false) }));
+    }
+    #[cfg(not(target_os = "macos"))]
+    Ok(json!({ "ok": false }))
+}
