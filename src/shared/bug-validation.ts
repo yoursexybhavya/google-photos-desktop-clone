@@ -1,3 +1,5 @@
+import { wasmSolvePow } from '../renderer/wasm-bridge';
+
 export const BUG_CATEGORIES = [
   'ui',
   'places',
@@ -159,6 +161,8 @@ async function sha256Hex(input: string): Promise<string> {
 }
 
 export async function solvePowChallenge(nonce: string, difficulty: number): Promise<string> {
+  const solved = await wasmSolvePow(nonce, difficulty);
+  if (solved) return solved;
   const prefix = '0'.repeat(Math.max(1, Math.min(difficulty, 6)));
   let counter = 0;
   while (counter < 2_000_000) {

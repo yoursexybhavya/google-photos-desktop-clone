@@ -1,3 +1,5 @@
+import { getWasm, wasmCurveLut } from '../../wasm-bridge';
+
 /**
  * Dark Studio photo editor — pure state + slider/toggle math.
  *
@@ -613,11 +615,14 @@ export function buildFrameTransform(
 /* --------------------------- curves LUT ----------------------------------- */
 
 /**
- * Monotone-ish sample of the RGB spline → 256-entry per-channel LUT.
- * Used both for the live SVG `feComponentTransfer` preview and the canvas
+ * Computes a 256-entry 0..255 LUT via Catmull-Rom interpolation across control
+ * points (in [0..1] domain, sorted by x). Reused both for SVG preview and
  * export (getImageData → apply LUT → putImageData).
  */
 export function curveLut(points: Array<{ x: number; y: number }>): Uint8Array {
+  if (getWasm()) {
+    return wasmCurveLut(points);
+  }
   const lut = new Uint8Array(256);
   const pts = [...points].sort((a, b) => a.x - b.x);
   if (pts.length === 0) {

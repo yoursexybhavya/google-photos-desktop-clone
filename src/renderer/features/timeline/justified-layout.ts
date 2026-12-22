@@ -3,6 +3,7 @@ import type {
   TimelineGridMode,
   TimelineItemDescriptor,
 } from '../../../shared/platform-bridge';
+import { getWasm, wasmPackJustifiedCoords } from '../../wasm-bridge';
 
 export function getEffectiveRowHeight(level: TimelineBrowseLevel, baseRowHeight: number): number {
   return level === 'days' ? Math.min(340, Math.round(baseRowHeight * 1.25)) : baseRowHeight;
@@ -66,6 +67,31 @@ export function packJustifiedRows(
 ): { rows: PackedRow[]; totalHeight: number } {
   if (items.length === 0 || viewportWidth <= 0) {
     return { rows: [], totalHeight: 0 };
+  }
+
+  if (getWasm()) {
+    const ars = items.map((item) => (gridMode === 'square' ? 1.0 : clampAspectRatio(item.ar)));
+    const packed = wasmPackJustifiedCoords(ars, viewportWidth, targetRowHeight, gap, gridMode === 'square');
+    if (packed) {
+      const rows: PackedRow[] = [];
+      let curRowIdx = -1;
+      let curRow: PackedRow | null = null;
+      for (let i = 0; i < items.length; i++) {
+        const base = i * 5;
+        const x = packed.boxes[base];
+        const y = packed.boxes[base + 1];
+        const width = packed.boxes[base + 2];
+        const height = packed.boxes[base + 3];
+        const rowIdx = packed.boxes[base + 4];
+        if (rowIdx !== curRowIdx || !curRow) {
+          curRow = { y, height, boxes: [] };
+          rows.push(curRow);
+          curRowIdx = rowIdx;
+        }
+        curRow.boxes.push({ item: items[i], x, y, width, height });
+      }
+      return { rows, totalHeight: packed.totalHeight };
+    }
   }
 
   const rows: PackedRow[] = [];

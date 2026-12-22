@@ -6,7 +6,7 @@ DATA_DIR="${GPHOTOS_DATA_DIR:-$HOME/Library/Application Support/GooglePhotosClon
 OUT_DIR="$ROOT_DIR/release/mac-arm64"
 APP_DIR="$OUT_DIR/FOTOSK.app"
 
-echo "1/4 Building renderer bundle + Rust core FFI + Swift helper + Rust Tauri binary..."
+echo "1/4 Building Rust WASM + renderer bundle + Rust core FFI + Swift helper + Rust Tauri binary..."
 (cd "$ROOT_DIR" && npm run build:renderer)
 PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH" cargo build --release --manifest-path "$ROOT_DIR/native/rust/Cargo.toml" -p fotosk-core -p fotosk-ffi
 swift build -c release --package-path "$ROOT_DIR/native/macos"

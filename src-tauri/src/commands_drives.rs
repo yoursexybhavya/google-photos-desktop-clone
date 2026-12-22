@@ -14,16 +14,14 @@ use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 fn free_bytes_for_path(p: &str) -> Option<i64> {
-    let out = std::process::Command::new("df")
-        .args(["-k", p])
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let line = text.lines().nth(1)?;
-    let cols: Vec<&str> = line.split_whitespace().collect();
-    if cols.len() >= 4 {
-        let kb: i64 = cols[3].parse().ok()?;
-        return Some(kb * 1024);
+    use std::ffi::CString;
+    let c_path = CString::new(p).ok()?;
+    unsafe {
+        let mut st: libc::statvfs = std::mem::zeroed();
+        if libc::statvfs(c_path.as_ptr(), &mut st) == 0 {
+            let avail = (st.f_bavail as u64).saturating_mul(st.f_frsize as u64);
+            return Some(avail as i64);
+        }
     }
     None
 }
@@ -221,57 +219,109 @@ pub fn scan_root_internal(
         to_index.push((entry, rel));
     }
 
-    let hashes = if !to_index.is_empty() {
-        let abs_list: Vec<String> = to_index.iter().map(|(e, _)| e.full_path.clone()).collect();
-        fotosk_core::compute_partial_xxh3_batch(&abs_list)
-    } else {
-        Vec::new()
-    };
-    let hash_map: HashMap<String, String> = hashes.into_iter().map(|h| (h.path, h.partial_hash_xxh3)).collect();
-
+    // Blazing-fast parallel Rust metadata + EXIF + ISO-BMFF + partial XXH3 extraction across all cores
     let mut newly_indexed = 0i64;
     let now = Utc::now().timestamp_millis();
-    for batch in to_index.chunks(32) {
-        let batch_paths: Vec<String> = batch.iter().map(|(e, _)| e.full_path.clone()).collect();
-        let metas = helper
-            .block_on_call("extractMetadataBatch", json!({ "paths": batch_paths }))
-            .ok()
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
+    if !to_index.is_empty() {
+        let abs_list: Vec<String> = to_index.iter().map(|(e, _)| e.full_path.clone()).collect();
+        let fast_metas = fotosk_core::extract_fast_metadata_batch(&abs_list);
 
-        for (idx, (entry, rel)) in batch.iter().enumerate() {
-            let meta = metas.get(idx);
-            let mtype = meta
+        // Call Swift ImageIO/AVAsset ONLY for files that need OS codec fallback (HEIC, RAW, exotic videos)
+        let fallback_paths: Vec<String> = fast_metas
+            .iter()
+            .filter(|m| m.needs_helper_fallback)
+            .map(|m| m.path.clone())
+            .collect();
+        let mut helper_by_path: HashMap<String, Value> = HashMap::new();
+        for batch_paths in fallback_paths.chunks(32) {
+            if let Ok(Value::Array(arr)) = helper.block_on_call("extractMetadataBatch", json!({ "paths": batch_paths })) {
+                for item in arr {
+                    if let Some(p) = item.get("path").and_then(|v| v.as_str()) {
+                        helper_by_path.insert(p.to_string(), item);
+                    }
+                }
+            }
+        }
+
+        for (idx, (entry, rel)) in to_index.iter().enumerate() {
+            let fm = &fast_metas[idx];
+            let hm = helper_by_path.get(&entry.full_path);
+
+            let mtype = hm
                 .and_then(|m| m.get("mediaType").and_then(|v| v.as_str()))
-                .unwrap_or(&entry.media_type);
-            let fallback_mime = fotosk_core::sniff_mime(&entry.full_path, &entry.ext);
-            let mime = meta
+                .unwrap_or(&fm.media_type);
+            let mime = hm
                 .and_then(|m| m.get("sniffedMime").and_then(|v| v.as_str()))
-                .unwrap_or(fallback_mime);
-            let width = meta.and_then(|m| m.get("width").and_then(|v| v.as_i64())).unwrap_or(1000).max(1);
-            let height = meta.and_then(|m| m.get("height").and_then(|v| v.as_i64())).unwrap_or(1000).max(1);
+                .unwrap_or(&fm.sniffed_mime);
+            let h_w = hm.and_then(|m| m.get("width").and_then(|v| v.as_i64())).unwrap_or(0);
+            let h_h = hm.and_then(|m| m.get("height").and_then(|v| v.as_i64())).unwrap_or(0);
+            let width = (if fm.width > 0 { fm.width } else { h_w }).max(1);
+            let height = (if fm.height > 0 { fm.height } else { h_h }).max(1);
+            let orient = hm
+                .and_then(|m| m.get("exifOrientation").and_then(|v| v.as_i64()))
+                .unwrap_or(fm.exif_orientation);
+            let duration_ms = fm
+                .duration_ms
+                .or_else(|| hm.and_then(|m| m.get("durationMs").and_then(|v| v.as_i64())));
             let ar = (width as f64) / (height as f64);
-            let phash = hash_map
-                .get(&entry.full_path)
-                .cloned()
-                .unwrap_or_else(|| "0".to_string());
-            let gps_lat = meta.and_then(|m| m.get("gpsLat").and_then(|v| v.as_f64()));
-            let gps_lon = meta.and_then(|m| m.get("gpsLon").and_then(|v| v.as_f64()));
+            let phash = if fm.partial_hash_xxh3.is_empty() {
+                "0".to_string()
+            } else {
+                fm.partial_hash_xxh3.clone()
+            };
+            let gps_lat = fm
+                .gps_lat
+                .or_else(|| hm.and_then(|m| m.get("gpsLat").and_then(|v| v.as_f64())));
+            let gps_lon = fm
+                .gps_lon
+                .or_else(|| hm.and_then(|m| m.get("gpsLon").and_then(|v| v.as_f64())));
+            let geo_src = fm
+                .geo_source
+                .as_deref()
+                .or_else(|| hm.and_then(|m| m.get("geoSource").and_then(|v| v.as_str())))
+                .or_else(|| gps_lat.map(|_| "exif"));
             let s2 = match (gps_lat, gps_lon) {
                 (Some(la), Some(lo)) => Some(fotosk_core::compute_s2_levels(la, lo)),
-                _ => None,
+                _ => fm.s2.clone(),
             };
-            let cam_make = meta.and_then(|m| m.get("cameraMake").and_then(|v| v.as_str()));
-            let cam_model = meta.and_then(|m| m.get("cameraModel").and_then(|v| v.as_str()));
-            let mid = uuid::Uuid::new_v4().to_string();
+            let cam_make = fm
+                .camera_make
+                .as_deref()
+                .or_else(|| hm.and_then(|m| m.get("cameraMake").and_then(|v| v.as_str())));
+            let cam_model = fm
+                .camera_model
+                .as_deref()
+                .or_else(|| hm.and_then(|m| m.get("cameraModel").and_then(|v| v.as_str())));
+            let exif_json = fm
+                .exif_json
+                .as_deref()
+                .or_else(|| hm.and_then(|m| m.get("exifJson").and_then(|v| v.as_str())));
 
+            let helper_ts = hm
+                .and_then(|m| m.get("rawDates"))
+                .and_then(|rd| {
+                    rd.get("dateTimeOriginal")
+                        .or_else(|| rd.get("modifyDate"))
+                        .and_then(|v| v.as_str())
+                        .and_then(|s| fotosk_core::parse_exif_timestamp(s, rd.get("offsetTimeOriginal").and_then(|o| o.as_str())))
+                });
+            let (capture_ts, tz_off, date_src, date_conf) = if let Some((ts, tz)) = helper_ts {
+                (Some(ts), tz, "exif".to_string(), 1.0)
+            } else if let Some(ts) = fm.capture_ts_utc {
+                (Some(ts), fm.tz_offset_sec, fm.date_source.clone(), fm.date_confidence)
+            } else {
+                (Some(entry.mtime_ns / 1_000_000), None, "fs_mtime".to_string(), 0.6)
+            };
+
+            let mid = uuid::Uuid::new_v4().to_string();
             let _ = conn.execute(
                 "INSERT OR IGNORE INTO media_items (
                     media_id, volume_id, root_id, relative_path, filename, extension, sniffed_mime, media_type,
                     size_bytes, fs_mtime_ns, fs_birthtime_ns, partial_hash_xxh3, width, height, aspect_ratio,
-                    capture_ts_utc, date_source, date_confidence, gps_lat, gps_lon, geo_source,
-                    s2_l4, s2_l8, s2_l12, s2_l15, camera_make, camera_model, presence_state, indexed_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 'fs_mtime', 0.6, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, 'online', ?26)",
+                    exif_orientation, duration_ms, capture_ts_utc, tz_offset_sec, date_source, date_confidence,
+                    gps_lat, gps_lon, geo_source, s2_l4, s2_l8, s2_l12, s2_l15, camera_make, camera_model, exif_json,
+                    is_screenshot, presence_state, indexed_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, 'online', ?33)",
                 params![
                     &mid,
                     &volume_id,
@@ -288,16 +338,23 @@ pub fn scan_root_internal(
                     width,
                     height,
                     ar,
-                    Some(entry.mtime_ns / 1_000_000),
+                    orient,
+                    duration_ms,
+                    capture_ts,
+                    tz_off,
+                    date_src,
+                    date_conf,
                     gps_lat,
                     gps_lon,
-                    gps_lat.map(|_| "exif"),
+                    geo_src,
                     s2.as_ref().map(|s| s.s2_l4),
                     s2.as_ref().map(|s| s.s2_l8),
                     s2.as_ref().map(|s| s.s2_l12),
                     s2.as_ref().map(|s| s.s2_l15),
                     cam_make,
                     cam_model,
+                    exif_json,
+                    fm.is_screenshot as i64,
                     now
                 ],
             );
@@ -1036,6 +1093,10 @@ pub fn dupes_run_scan(app: AppHandle, state: State<'_, AppState>) -> Result<Dedu
             }
         }
         let mut exact = 0i64;
+        let mut near = 0i64;
+        let mut png_rejected = 0i64;
+        let mut stacked_ids: HashSet<String> = HashSet::new();
+
         if !was_cancelled {
             let now = Utc::now().timestamp_millis();
             for ((_sz, _ph), mids) in groups {
@@ -1051,20 +1112,111 @@ pub fn dupes_run_scan(app: AppHandle, state: State<'_, AppState>) -> Result<Dedu
                         params![&sid, &top, now],
                     );
                     for mid in mids {
+                        stacked_ids.insert(mid.clone());
                         let _ = conn.execute("UPDATE media_items SET stack_id = ?1 WHERE media_id = ?2", params![&sid, mid]);
                     }
                     exact += 1;
                 }
             }
         }
+
+        // Perceptual near-duplicate & burst pass using multi-core Rust MIH pHash matching + PNG pixel guard
+        if !was_cancelled {
+            let phash_rows: Vec<(String, i64, String, String, Option<String>)> = conn
+                .prepare(
+                    "SELECT m.media_id, m.phash_64, m.relative_path, m.extension, v.last_mount_path
+                     FROM media_items m LEFT JOIN volumes v ON v.volume_id = m.volume_id
+                     WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.phash_64 IS NOT NULL",
+                )
+                .ok()
+                .and_then(|mut s| {
+                    s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+                        .ok()
+                        .map(|it| it.filter_map(Result::ok).collect())
+                })
+                .unwrap_or_default();
+
+            let phash_items: Vec<fotosk_core::PhashItem> = phash_rows
+                .iter()
+                .filter(|(mid, ..)| !stacked_ids.contains(mid))
+                .map(|(mid, ph, ..)| fotosk_core::PhashItem {
+                    id: mid.clone(),
+                    hash: *ph as u64,
+                })
+                .collect();
+
+            let meta_by_id: HashMap<&str, (&str, &str, Option<&str>)> = phash_rows
+                .iter()
+                .map(|(mid, _, rel, ext, mp)| (mid.as_str(), (rel.as_str(), ext.as_str(), mp.as_deref())))
+                .collect();
+
+            let pairs = fotosk_core::find_phash_pairs(&phash_items, 5);
+            let mut parent_uf: Vec<usize> = (0..phash_items.len()).collect();
+            fn uf_find(p: &mut [usize], mut x: usize) -> usize {
+                while p[x] != x {
+                    p[x] = p[p[x]];
+                    x = p[x];
+                }
+                x
+            }
+            for pair in pairs {
+                if cancel.load(Ordering::Relaxed) {
+                    was_cancelled = true;
+                    break;
+                }
+                let a = &phash_items[pair.a_idx as usize];
+                let b = &phash_items[pair.b_idx as usize];
+                let ma = meta_by_id.get(a.id.as_str());
+                let mb = meta_by_id.get(b.id.as_str());
+                if let (Some((ra, ea, Some(mpa))), Some((rb, eb, Some(mpb)))) = (ma, mb) {
+                    if ea.eq_ignore_ascii_case(".png") || eb.eq_ignore_ascii_case(".png") {
+                        let pa = if *mpa == "/" { PathBuf::from(format!("/{ra}")) } else { PathBuf::from(mpa).join(ra) };
+                        let pb = if *mpb == "/" { PathBuf::from(format!("/{rb}")) } else { PathBuf::from(mpb).join(rb) };
+                        if pa.exists() && pb.exists() && fotosk_core::pixels_differ_files(&pa.to_string_lossy(), &pb.to_string_lossy()) {
+                            png_rejected += 1;
+                            continue;
+                        }
+                    }
+                }
+                let rx = uf_find(&mut parent_uf, pair.a_idx as usize);
+                let ry = uf_find(&mut parent_uf, pair.b_idx as usize);
+                if rx != ry {
+                    parent_uf[ry] = rx;
+                }
+            }
+
+            if !was_cancelled {
+                let mut components: HashMap<usize, Vec<String>> = HashMap::new();
+                for i in 0..phash_items.len() {
+                    let r = uf_find(&mut parent_uf, i);
+                    components.entry(r).or_default().push(phash_items[i].id.clone());
+                }
+                let now = Utc::now().timestamp_millis();
+                for (_root, mids) in components {
+                    if mids.len() > 1 {
+                        let sid = uuid::Uuid::new_v4().to_string();
+                        let top = mids[0].clone();
+                        let _ = conn.execute(
+                            "INSERT OR IGNORE INTO media_stacks (stack_id, stack_type, top_pick_media_id, created_at) VALUES (?1, 'near_dup', ?2, ?3)",
+                            params![&sid, &top, now],
+                        );
+                        for mid in mids {
+                            let _ = conn.execute("UPDATE media_items SET stack_id = ?1 WHERE media_id = ?2", params![&sid, mid]);
+                        }
+                        near += 1;
+                    }
+                }
+            }
+        }
+
         let final_st = DedupeScanStatus {
             running: false,
             stage: if was_cancelled { "stopped".to_string() } else { "done".to_string() },
             processed: if was_cancelled { scanned } else { item_total },
             total: item_total,
             exact_groups: exact,
-            near_groups: 0,
-            png_rejected_pairs: 0,
+            near_groups: near,
+            png_rejected_pairs: png_rejected,
             done: !was_cancelled,
             cancelled: was_cancelled,
             error: None,

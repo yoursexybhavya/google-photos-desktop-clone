@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import type { SearchHit } from '../../../shared/platform-bridge';
+import type { SearchHit, TierAProgress } from '../../../shared/platform-bridge';
 import { LightboxModal } from '../lightbox/LightboxModal';
 import { Icon } from '../../icons';
 
@@ -21,6 +21,7 @@ const PREFIX_HINTS: Array<{ label: string; sample: string; title: string }> = [
 export function SearchView({ query, onSelectQuery }: SearchViewProps): React.ReactElement {
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [indexing, setIndexing] = useState(false);
+  const [tierAProgress, setTierAProgress] = useState<TierAProgress | null>(null);
   const [indexNote, setIndexNote] = useState<string | null>(null);
   const [lightboxId, setLightboxId] = useState<string | null>(null);
 
@@ -37,17 +38,52 @@ export function SearchView({ query, onSelectQuery }: SearchViewProps): React.Rea
     void runSearch(query);
   }, [query]);
 
+  useEffect(() => {
+    const syncTierA = () => {
+      void window.gphotos?.getTierAStatus?.().then((p) => {
+        if (p) {
+          setTierAProgress(p);
+          setIndexing(Boolean(p.running));
+        }
+      });
+    };
+    syncTierA();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') syncTierA();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('focus', syncTierA);
+    const unsub = window.gphotos?.onTierAProgress((p) => {
+      setTierAProgress(p);
+      setIndexing(p.running);
+      if (p.done) {
+        setIndexNote(`Indexed ${p.processed} images · ${p.embedded} MobileCLIP vectors · ${p.ocrFound} OCR texts`);
+        if (query.trim()) void runSearch(query);
+      }
+    });
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('focus', syncTierA);
+      unsub?.();
+    };
+  }, [query]);
+
   const handleRunTierA = async () => {
     if (!window.gphotos) return;
     setIndexing(true);
-    try {
-      const stats = await window.gphotos.runTierAIndexing();
-      setIndexNote(`Indexed ${stats.processed} images · ${stats.embedded} MobileCLIP vectors · ${stats.ocrFound} OCR texts`);
+    const initial = await window.gphotos.runTierAIndexing();
+    setTierAProgress(initial);
+    setIndexing(Boolean(initial?.running));
+    if (initial?.done) {
+      setIndexNote(`Indexed ${initial.processed} images · ${initial.embedded} MobileCLIP vectors · ${initial.ocrFound} OCR texts`);
       if (query.trim()) await runSearch(query);
-    } finally {
-      setIndexing(false);
     }
   };
+
+  const tierAPct =
+    tierAProgress && tierAProgress.total > 0
+      ? Math.min(100, Math.round((tierAProgress.processed / tierAProgress.total) * 100))
+      : 0;
 
   return (
     <div data-testid="search-view" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -57,16 +93,56 @@ export function SearchView({ query, onSelectQuery }: SearchViewProps): React.Rea
             ? <><b className="tnum">{hits.length}</b> offline hybrid matches for “{query}”</>
             : 'Type a natural-language query or text from receipts/screenshots above'}
         </div>
-        <button
-          type="button"
-          disabled={indexing}
-          onClick={() => void handleRunTierA()}
-          className="btn btn-accent-ghost btn-sm"
-        >
-          <Icon name="sparkles" size={14} />
-          {indexing ? 'Indexing On-Device…' : 'Index OCR & MobileCLIP-S2'}
-        </button>
+        {indexing ? (
+          <button
+            type="button"
+            onClick={() => void window.gphotos?.stopTierAIndexing()}
+            className="btn btn-sm btn-danger"
+          >
+            Stop Indexing
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void handleRunTierA()}
+            className="btn btn-accent-ghost btn-sm"
+          >
+            <Icon name="sparkles" size={14} />
+            Index OCR &amp; MobileCLIP-S2
+          </button>
+        )}
       </div>
+
+      {indexing && (
+        <div className="task-progress-banner" data-testid="search-tier-a-progress-banner" role="status">
+          <div className="task-progress-head">
+            <span style={{ fontWeight: 600 }}>
+              {tierAProgress && tierAProgress.total > 0
+                ? `Indexing OCR & MobileCLIP · ${tierAProgress.processed.toLocaleString()} / ${tierAProgress.total.toLocaleString()} (${tierAProgress.embedded.toLocaleString()} CLIP · ${tierAProgress.ocrFound.toLocaleString()} OCR)`
+                : 'Preparing on-device OCR & MobileCLIP indexing…'}
+            </span>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+              {tierAProgress && tierAProgress.total > 0 && (
+                <span className="tnum muted">{tierAPct}%</span>
+              )}
+              <button
+                type="button"
+                onClick={() => void window.gphotos?.stopTierAIndexing()}
+                className="btn btn-xs btn-danger"
+              >
+                Stop
+              </button>
+            </div>
+          </div>
+          <div className="psc-bar">
+            {tierAProgress && tierAProgress.total > 0 ? (
+              <div className="psc-fill is-active" style={{ width: `${Math.max(3, tierAPct)}%` }} />
+            ) : (
+              <div className="psc-fill is-active is-indeterminate" />
+            )}
+          </div>
+        </div>
+      )}
 
       {indexNote && <div className="note good">{indexNote}</div>}
 

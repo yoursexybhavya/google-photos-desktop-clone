@@ -401,7 +401,37 @@ async fn media_handler(
             std::fs::create_dir_all(parent).ok();
         }
         let max_edge = if tier == "grid" { 384 } else { 1600 };
-        let quality = if tier == "grid" { 0.78 } else { 0.86 };
+        let quality: f64 = if tier == "grid" { 0.78 } else { 0.86 };
+        let q_u8 = (quality * 100.0).round() as u8;
+
+        // Fast native Rust decode + resize + EXIF orientation + DCT pHash path for standard photos
+        if media_type != "video" && fotosk_core::supports_fast_rust_thumb(&src.to_string_lossy(), Some(&sniffed_mime)) {
+            let src_s = src.to_string_lossy().to_string();
+            let dst_s = out_path.to_string_lossy().to_string();
+            let orient_u = orientation.max(1) as u32;
+            if let Ok(Ok(fast)) = tokio::task::spawn_blocking(move || {
+                fotosk_core::generate_fast_thumbnail(&src_s, &dst_s, max_edge as u32, q_u8, orient_u)
+            })
+            .await
+            {
+                if fast.phash64 != 0 && out_path.exists() {
+                    let app_s = state.app_support_dir.clone();
+                    let mid_c = media_id.clone();
+                    let ph = fast.phash64;
+                    tokio::task::spawn_blocking(move || {
+                        if let Ok(wconn) = crate::db::open_library_db(&app_s) {
+                            let _ = wconn.execute(
+                                "UPDATE media_items SET phash_64 = ?1 WHERE media_id = ?2 AND phash_64 IS NULL",
+                                rusqlite::params![ph, &mid_c],
+                            );
+                        }
+                    });
+                }
+                if out_path.exists() {
+                    return stream_file_response(&headers, &out_path, "image/jpeg", "private, max-age=86400");
+                }
+            }
+        }
 
         let res = state
             .helper

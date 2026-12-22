@@ -5,6 +5,7 @@ members = [
   "crates/fotosk-napi",
   "crates/fotosk-ffi",
 ]
+exclude = ["crates/fotosk-wasm"]
 
 [profile.release]
 opt-level = 3

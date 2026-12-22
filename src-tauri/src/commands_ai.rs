@@ -665,33 +665,372 @@ pub fn ai_estimate_cost(provider: String, limit: Option<i64>, model: Option<Stri
     }))
 }
 
+fn parse_contact_sheet_json(raw: &str) -> Vec<Value> {
+    let trimmed = raw.trim();
+    if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(trimmed) {
+        return arr;
+    }
+    if let (Some(st), Some(en)) = (trimmed.find('['), trimmed.rfind(']')) {
+        if en > st {
+            if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&trimmed[st..=en]) {
+                return arr;
+            }
+        }
+    }
+    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        if let Some(arr) = v.get("items").and_then(|x| x.as_array()) {
+            return arr.clone();
+        }
+    }
+    Vec::new()
+}
+
+fn persist_sheet_annotations(
+    conn: &rusqlite::Connection,
+    tier: &str,
+    items: &[(usize, String, String)],
+    parsed: &[Value],
+) -> (i64, Vec<String>) {
+    let mut updated = 0i64;
+    let mut albums = std::collections::BTreeSet::new();
+    let now = Utc::now().timestamp_millis();
+    for entry in parsed {
+        let Some(tile_idx) = entry.get("tile_index").and_then(|v| v.as_u64()) else {
+            continue;
+        };
+        let Some((_, mid, _)) = items.iter().find(|(idx, ..)| *idx as u64 == tile_idx) else {
+            continue;
+        };
+        let tags: Vec<String> = entry
+            .get("tags")
+            .and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .unwrap_or_default();
+        let tags_json = if tags.is_empty() {
+            None
+        } else {
+            serde_json::to_string(&tags).ok()
+        };
+        let caption = entry.get("scene_caption").and_then(|v| v.as_str()).map(String::from);
+        let doc_type = entry.get("doc_type").and_then(|v| v.as_str()).map(String::from);
+        let q_flag = entry.get("quality_flag").and_then(|v| v.as_str());
+        let q_score = match q_flag {
+            Some("blurry") => 0.35,
+            Some("dark") => 0.45,
+            _ => 0.85,
+        };
+        let _ = conn.execute(
+            "INSERT INTO ai_annotations (media_id, provider_tier, labels_json, caption, doc_type, quality_score, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(media_id) DO UPDATE SET provider_tier = excluded.provider_tier, labels_json = excluded.labels_json, caption = excluded.caption, doc_type = excluded.doc_type, updated_at = excluded.updated_at",
+            params![mid, tier, tags_json, caption, doc_type, q_score, now],
+        );
+        if doc_type.as_deref() == Some("screenshot") {
+            let _ = conn.execute("UPDATE media_items SET is_screenshot = 1, is_document = 0 WHERE media_id = ?1", [mid]);
+        } else if matches!(doc_type.as_deref(), Some("receipt") | Some("document")) {
+            let _ = conn.execute("UPDATE media_items SET is_document = 1 WHERE media_id = ?1 AND media_type != 'video'", [mid]);
+        }
+        if let Some(alb) = entry.get("suggested_album").and_then(|v| v.as_str()) {
+            let tr = alb.trim();
+            if !tr.is_empty() {
+                albums.insert(tr.to_string());
+            }
+        }
+        rebuild_fts_row(conn, mid);
+        updated += 1;
+    }
+    (updated, albums.into_iter().collect())
+}
+
+fn collect_untagged_tiles(
+    conn: &rusqlite::Connection,
+    app_support: &std::path::Path,
+    limit: i64,
+) -> Vec<(usize, String, String)> {
+    let mut stmt = match conn.prepare(
+        "SELECT m.media_id, m.relative_path, v.last_mount_path
+         FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
+         WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.media_type IN ('photo', 'raw')
+           AND (v.is_online = 1 OR m.media_id IS NOT NULL)
+           AND m.media_id NOT IN (SELECT media_id FROM ai_annotations WHERE caption IS NOT NULL)
+         ORDER BY m.capture_ts_utc DESC NULLS LAST LIMIT ?1",
+    ) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    let rows: Vec<(String, String, Option<String>)> = stmt
+        .query_map([limit.clamp(1, 120)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .ok()
+        .map(|it| it.filter_map(Result::ok).collect())
+        .unwrap_or_default();
+
+    let mut tiles = Vec::new();
+    for (mid, rel, mp) in rows {
+        let grid = thumb_cache_path(app_support, &mid, "grid");
+        let chosen = if grid.exists() {
+            Some(grid)
+        } else if let Some(ref mpath) = mp {
+            let src = if mpath == "/" {
+                PathBuf::from(format!("/{rel}"))
+            } else {
+                PathBuf::from(mpath).join(&rel)
+            };
+            if src.exists() { Some(src) } else { None }
+        } else {
+            None
+        };
+        if let Some(p) = chosen {
+            let idx = tiles.len() + 1;
+            tiles.push((idx, mid, p.to_string_lossy().into_owned()));
+        }
+    }
+    tiles
+}
+
 #[tauri::command]
-pub fn ai_run_tier_b(provider: String, _limit: Option<i64>, _model: Option<String>) -> Result<Value, String> {
+pub async fn ai_run_tier_b(
+    state: State<'_, AppState>,
+    provider: String,
+    limit: Option<i64>,
+    model: Option<String>,
+) -> Result<Value, String> {
+    let lim = limit.unwrap_or(30).clamp(1, 90);
+    let app_support = state.app_support_dir.clone();
+    let default_ollama = state
+        .ai_settings
+        .lock()
+        .ok()
+        .and_then(|s| s.selected_ollama_model.clone());
+
+    let tiles = {
+        let conn = open_library_db(&app_support).map_err(|e| e.to_string())?;
+        collect_untagged_tiles(&conn, &app_support, lim)
+    };
+    if tiles.is_empty() {
+        return Ok(json!({ "ok": true, "provider": provider, "processed": 0, "updated": 0, "suggestedAlbums": [] }));
+    }
+
+    let sheet_path = app_support.join("cache/ai-sheet-tier-b.jpg");
+    let cs_tiles: Vec<fotosk_core::ContactSheetTile> = tiles
+        .iter()
+        .map(|(i, _, p)| fotosk_core::ContactSheetTile {
+            index: *i as u32,
+            path: p.clone(),
+        })
+        .collect();
+    let sheet_path_str = sheet_path.to_string_lossy().into_owned();
+    tokio::task::spawn_blocking(move || fotosk_core::compose_contact_sheet(&cs_tiles, &sheet_path_str))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    let prompt = format!(
+        "Analyze this numbered grid of {} photos (numbered 1..{}). Return ONLY a valid JSON array where each element has: {{\"tile_index\": number, \"tags\": string[], \"scene_caption\": string, \"doc_type\": null | \"receipt\" | \"document\" | \"screenshot\", \"suggested_album\": string | null, \"quality_flag\": null | \"blurry\" | \"dark\"}}.",
+        tiles.len(),
+        tiles.len()
+    );
+
+    let raw_out = if provider == "ollama" {
+        let chosen = model.or(default_ollama).unwrap_or_else(|| "llama3.2:3b".to_string());
+        let img_b64 = {
+            use base64::Engine as _;
+            let bytes = std::fs::read(&sheet_path).map_err(|e| e.to_string())?;
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        };
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(90))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let resp = client
+            .post("http://127.0.0.1:11434/api/generate")
+            .json(&json!({ "model": chosen, "prompt": prompt, "images": [img_b64], "format": "json", "stream": false }))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let v = resp.json::<Value>().await.map_err(|e| e.to_string())?;
+        v.get("response").and_then(|x| x.as_str()).unwrap_or("").to_string()
+    } else if provider == "antigravity" {
+        let bin = which_exists("agy").or_else(|| which_exists("antigravity")).ok_or("Antigravity CLI (agy) not found")?;
+        let prompt_full = format!("Inspect image at {} and {prompt}", sheet_path.display());
+        tokio::task::spawn_blocking(move || {
+            let out = std::process::Command::new(bin)
+                .args(["-p", &prompt_full, "--output-format", "text"])
+                .output()
+                .map_err(|e| e.to_string())?;
+            Ok::<_, String>(String::from_utf8_lossy(&out.stdout).to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())??
+    } else if provider == "codex" {
+        let bin = which_exists("codex").ok_or("codex CLI not found")?;
+        let sp = sheet_path.to_string_lossy().into_owned();
+        tokio::task::spawn_blocking(move || {
+            let out = std::process::Command::new(bin)
+                .args(["exec", "-i", &sp, &prompt])
+                .output()
+                .map_err(|e| e.to_string())?;
+            Ok::<_, String>(String::from_utf8_lossy(&out.stdout).to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())??
+    } else {
+        let bin = which_exists("claude").ok_or("claude CLI not found")?;
+        let prompt_full = format!("Inspect {} and {prompt}", sheet_path.display());
+        tokio::task::spawn_blocking(move || {
+            let out = std::process::Command::new(bin)
+                .args(["-p", "--output-format", "json", &prompt_full])
+                .output()
+                .map_err(|e| e.to_string())?;
+            Ok::<_, String>(String::from_utf8_lossy(&out.stdout).to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())??
+    };
+
+    let parsed = parse_contact_sheet_json(&raw_out);
+    let conn = open_library_db(&app_support).map_err(|e| e.to_string())?;
+    let (updated, suggested_albums) = persist_sheet_annotations(&conn, &format!("tier_b_{provider}"), &tiles, &parsed);
     Ok(json!({
         "ok": true,
         "provider": provider,
-        "processed": 0,
-        "updated": 0,
-        "suggestedAlbums": []
+        "processed": tiles.len(),
+        "updated": updated,
+        "suggestedAlbums": suggested_albums
     }))
 }
 
 #[tauri::command]
-pub fn ai_run_tier_c(
+pub async fn ai_run_tier_c(
+    state: State<'_, AppState>,
     provider: String,
     confirmed: bool,
-    _limit: Option<i64>,
-    _model: Option<String>,
+    limit: Option<i64>,
+    model: Option<String>,
 ) -> Result<Value, String> {
     if !confirmed {
         return Err("User cost confirmation required".to_string());
     }
+    let key = read_keychain_secret(&format!("com.local.fotosk.ai.{provider}"))
+        .ok_or_else(|| format!("Missing saved {provider} API key in macOS Keychain"))?;
+    let lim = limit.unwrap_or(30).clamp(1, 30);
+    let app_support = state.app_support_dir.clone();
+    let tiles = {
+        let conn = open_library_db(&app_support).map_err(|e| e.to_string())?;
+        collect_untagged_tiles(&conn, &app_support, lim)
+    };
+    if tiles.is_empty() {
+        return Ok(json!({ "ok": true, "provider": provider, "processed": 0, "updated": 0, "suggestedAlbums": [] }));
+    }
+
+    let sheet_path = app_support.join("cache/ai-sheet-tier-c.jpg");
+    let cs_tiles: Vec<fotosk_core::ContactSheetTile> = tiles
+        .iter()
+        .map(|(i, _, p)| fotosk_core::ContactSheetTile {
+            index: *i as u32,
+            path: p.clone(),
+        })
+        .collect();
+    let sp = sheet_path.to_string_lossy().into_owned();
+    tokio::task::spawn_blocking(move || fotosk_core::compose_contact_sheet(&cs_tiles, &sp))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    let img_b64 = {
+        use base64::Engine as _;
+        let bytes = std::fs::read(&sheet_path).map_err(|e| e.to_string())?;
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    };
+    let prompt = format!(
+        "Analyze this numbered {}x grid ({} photos numbered 1..{}). Return ONLY JSON array of {{\"tile_index\", \"tags\", \"scene_caption\", \"doc_type\", \"suggested_album\", \"quality_flag\"}}.",
+        6,
+        tiles.len(),
+        tiles.len()
+    );
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(90))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let raw_out = if provider == "gemini" {
+        let mdl = model.unwrap_or_else(|| "gemini-2.5-flash".to_string());
+        let resp = client
+            .post(format!("https://generativelanguage.googleapis.com/v1beta/models/{mdl}:generateContent?key={key}"))
+            .json(&json!({
+                "contents": [{ "parts": [
+                    { "text": prompt },
+                    { "inlineData": { "mimeType": "image/jpeg", "data": img_b64 } }
+                ]}]
+            }))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let v = resp.json::<Value>().await.map_err(|e| e.to_string())?;
+        v.get("candidates")
+            .and_then(|c| c.get(0))
+            .and_then(|c| c.get("content"))
+            .and_then(|c| c.get("parts"))
+            .and_then(|p| p.get(0))
+            .and_then(|p| p.get("text"))
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string()
+    } else if provider == "openai" {
+        let mdl = model.unwrap_or_else(|| "gpt-4o-mini".to_string());
+        let resp = client
+            .post("https://api.openai.com/v1/chat/completions")
+            .bearer_auth(&key)
+            .json(&json!({
+                "model": mdl,
+                "messages": [{ "role": "user", "content": [
+                    { "type": "text", "text": prompt },
+                    { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{img_b64}") } }
+                ]}]
+            }))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let v = resp.json::<Value>().await.map_err(|e| e.to_string())?;
+        v.get("choices")
+            .and_then(|c| c.get(0))
+            .and_then(|c| c.get("message"))
+            .and_then(|m| m.get("content"))
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string()
+    } else {
+        let mdl = model.unwrap_or_else(|| "claude-3-5-haiku-latest".to_string());
+        let resp = client
+            .post("https://api.anthropic.com/v1/messages")
+            .header("x-api-key", &key)
+            .header("anthropic-version", "2023-06-01")
+            .json(&json!({
+                "model": mdl,
+                "max_tokens": 1500,
+                "messages": [{ "role": "user", "content": [
+                    { "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": img_b64 } },
+                    { "type": "text", "text": prompt }
+                ]}]
+            }))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let v = resp.json::<Value>().await.map_err(|e| e.to_string())?;
+        v.get("content")
+            .and_then(|c| c.get(0))
+            .and_then(|c| c.get("text"))
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+
+    let parsed = parse_contact_sheet_json(&raw_out);
+    let conn = open_library_db(&app_support).map_err(|e| e.to_string())?;
+    let (updated, suggested_albums) = persist_sheet_annotations(&conn, &format!("tier_c_{provider}"), &tiles, &parsed);
     Ok(json!({
         "ok": true,
         "provider": provider,
-        "processed": 0,
-        "updated": 0,
-        "suggestedAlbums": []
+        "processed": tiles.len(),
+        "updated": updated,
+        "suggestedAlbums": suggested_albums
     }))
 }
 
@@ -1246,6 +1585,35 @@ pub fn app_get_update_status(state: State<'_, AppState>) -> Result<UpdateStatus,
 
 #[tauri::command]
 pub async fn app_check_updates(state: State<'_, AppState>) -> Result<UpdateStatus, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let fetched = client
+        .get("https://fotosk-app.vercel.app/api/latest")
+        .send()
+        .await
+        .ok();
+    if let Some(resp) = fetched {
+        if let Ok(v) = resp.json::<Value>().await {
+            if let Some(ver) = v.get("version").and_then(|x| x.as_str()) {
+                let mut g = state.update_status.lock().map_err(|e| e.to_string())?;
+                g.latest_version = Some(ver.trim_start_matches('v').to_string());
+                g.release_notes = v.get("notes").and_then(|x| x.as_str()).map(String::from);
+                g.download_url = v
+                    .get("macUrl")
+                    .or_else(|| v.get("downloadUrl"))
+                    .and_then(|x| x.as_str())
+                    .map(String::from);
+                g.state = if g.latest_version.as_deref() == Some(g.current_version.as_str()) {
+                    "up_to_date".to_string()
+                } else {
+                    "available".to_string()
+                };
+                return Ok(g.clone());
+            }
+        }
+    }
     Ok(state.update_status.lock().map_err(|e| e.to_string())?.clone())
 }
 
@@ -1273,10 +1641,14 @@ pub async fn bugs_list(query: Option<String>, status: Option<String>) -> Result<
 
 #[tauri::command]
 pub async fn bugs_validate_email(email: String) -> Result<Value, String> {
-    let clean = email.trim().to_lowercase();
-    let ok = clean.contains('@') && clean.contains('.');
-    let domain = clean.split('@').nth(1).map(String::from);
-    Ok(json!({ "ok": ok, "canonicalEmail": clean, "domain": domain, "otpRequired": false }))
+    let res = fotosk_core::validate_email_precheck(&email);
+    Ok(json!({
+        "ok": res.ok,
+        "canonicalEmail": res.canonical_email,
+        "domain": res.domain,
+        "reason": res.reason,
+        "otpRequired": false
+    }))
 }
 
 #[tauri::command]

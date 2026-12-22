@@ -1,3 +1,5 @@
+import { getWasm } from '../../wasm-bridge';
+
 const DEG_TO_RAD = Math.PI / 180;
 
 /**
@@ -10,6 +12,8 @@ export function sphericalCenterDot(
   lat: number,
   lon: number
 ): number {
+  const w = getWasm();
+  if (w) return w.wasm_spherical_center_dot(centerLat, centerLon, lat, lon);
   const phi0 = centerLat * DEG_TO_RAD;
   const phi1 = lat * DEG_TO_RAD;
   const dLambda = (lon - centerLon) * DEG_TO_RAD;
@@ -28,6 +32,8 @@ export function isPointVisibleOnGlobe(
   lat: number,
   lon: number
 ): boolean {
+  const w = getWasm();
+  if (w) return w.wasm_globe_point_visible(centerLat, centerLon, zoom, lat, lon) === 1;
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
   if (zoom >= 6) return true;
   // Perspective horizon margin on finite-distance 3D globe (prevents far-side & limb bleed)

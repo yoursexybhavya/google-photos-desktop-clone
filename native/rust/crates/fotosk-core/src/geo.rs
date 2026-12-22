@@ -21,7 +21,7 @@ const IJ_TO_POS: [[usize; 4]; 4] = [
     [2, 1, 3, 0],
 ];
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct S2Levels {
     pub s2_l4: i64,
     pub s2_l8: i64,

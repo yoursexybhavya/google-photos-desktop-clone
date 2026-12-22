@@ -419,6 +419,127 @@ pub fn places_get_city_items(
 }
 
 #[tauri::command]
-pub fn places_run_estimated(_state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    Ok(serde_json::json!({ "temporalCount": 0, "folderCount": 0 }))
+pub fn places_run_estimated(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let gaz_guard = state.gazetteer_db.lock().map_err(|e| e.to_string())?;
+
+    let mut anchors: Vec<(i64, f64, f64, String, String, String)> = conn
+        .prepare(
+            "SELECT capture_ts_utc, gps_lat, gps_lon, COALESCE(place_country,''), COALESCE(place_region,''), COALESCE(place_city,'')
+             FROM media_items
+             WHERE is_trashed = 0 AND is_hidden_companion = 0 AND gps_lat IS NOT NULL AND gps_lon IS NOT NULL
+               AND capture_ts_utc IS NOT NULL AND geo_source IN ('exif','quicktime','takeout_json','manual','extracted')
+             ORDER BY capture_ts_utc ASC",
+        )
+        .ok()
+        .and_then(|mut s| {
+            s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
+                .ok()
+                .map(|it| it.filter_map(Result::ok).collect())
+        })
+        .unwrap_or_default();
+    anchors.sort_by_key(|a| a.0);
+
+    let targets: Vec<(i64, String, Option<i64>, String)> = conn
+        .prepare(
+            "SELECT rowid, media_id, capture_ts_utc, relative_path
+             FROM media_items
+             WHERE is_trashed = 0 AND is_hidden_companion = 0 AND (gps_lat IS NULL OR gps_lon IS NULL)",
+        )
+        .ok()
+        .and_then(|mut s| {
+            s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .ok()
+                .map(|it| it.filter_map(Result::ok).collect())
+        })
+        .unwrap_or_default();
+
+    let mut temporal_count = 0i64;
+    let mut folder_count = 0i64;
+    let six_h_ms = 6 * 3600 * 1000i64;
+    let day_ms = 24 * 3600 * 1000i64;
+
+    for (rowid, mid, cap_ts, rel_path) in targets {
+        let mut applied: Option<(f64, f64, String, String, String, &'static str, f64)> = None;
+
+        if let Some(ts) = cap_ts {
+            if !anchors.is_empty() {
+                let pos = anchors.partition_point(|a| a.0 < ts);
+                let prev = pos.checked_sub(1).and_then(|i| anchors.get(i));
+                let next = anchors.get(pos);
+                match (prev, next) {
+                    (Some(p), Some(n)) if (ts - p.0) <= day_ms && (n.0 - ts) <= day_ms => {
+                        let span = ((n.0 - p.0).max(1)) as f64;
+                        let t = ((ts - p.0) as f64) / span;
+                        let la = p.1 * (1.0 - t) + n.1 * t;
+                        let lo = p.2 * (1.0 - t) + n.2 * t;
+                        let use_p = t < 0.5;
+                        let ref_a = if use_p { p } else { n };
+                        applied = Some((la, lo, ref_a.3.clone(), ref_a.4.clone(), ref_a.5.clone(), "estimated_temporal", 0.55));
+                    }
+                    (Some(p), _) if (ts - p.0) <= six_h_ms => {
+                        applied = Some((p.1, p.2, p.3.clone(), p.4.clone(), p.5.clone(), "estimated_temporal", 0.48));
+                    }
+                    (_, Some(n)) if (n.0 - ts) <= six_h_ms => {
+                        applied = Some((n.1, n.2, n.3.clone(), n.4.clone(), n.5.clone(), "estimated_temporal", 0.48));
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if applied.is_none() {
+            if let Some(ref gaz) = *gaz_guard {
+                let segments: Vec<&str> = rel_path
+                    .split('/')
+                    .filter(|s| s.len() >= 4 && !s.contains('.'))
+                    .collect();
+                for seg in segments.into_iter().rev() {
+                    let tokens: Vec<String> = seg
+                        .split(|c: char| !c.is_alphabetic())
+                        .filter(|w| w.len() >= 4)
+                        .map(|w| w.to_lowercase())
+                        .collect();
+                    for tok in tokens {
+                        if let Ok(hit) = gaz.query_row(
+                            "SELECT lat, lon, country_name, admin1_name, name FROM cities WHERE lower(ascii_name) = ?1 AND population >= 15000 ORDER BY population DESC LIMIT 1",
+                            [&tok],
+                            |r| Ok((r.get::<_, f64>(0)?, r.get::<_, f64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?)),
+                        ) {
+                            applied = Some((hit.0, hit.1, hit.2, hit.3, hit.4, "estimated_folder", 0.38));
+                            break;
+                        }
+                    }
+                    if applied.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some((la, lo, country, region, city, src, conf)) = applied {
+            let s2 = fotosk_core::compute_s2_levels(la, lo);
+            let _ = conn.execute(
+                "UPDATE media_items SET gps_lat = ?1, gps_lon = ?2, geo_source = ?3, geo_confidence = ?4,
+                 place_country = CASE WHEN ?5 != '' THEN ?5 ELSE place_country END,
+                 place_region = CASE WHEN ?6 != '' THEN ?6 ELSE place_region END,
+                 place_city = CASE WHEN ?7 != '' THEN ?7 ELSE place_city END,
+                 s2_l4 = ?8, s2_l8 = ?9, s2_l12 = ?10, s2_l15 = ?11
+                 WHERE media_id = ?12",
+                params![la, lo, src, conf, country, region, city, s2.s2_l4, s2.s2_l8, s2.s2_l12, s2.s2_l15, &mid],
+            );
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO media_rtree (rowid_ref, min_lat, max_lat, min_lon, max_lon) VALUES (?1, ?2, ?2, ?3, ?3)",
+                params![rowid, la, lo],
+            );
+            crate::commands_timeline::rebuild_fts_row(&conn, &mid);
+            if src == "estimated_temporal" {
+                temporal_count += 1;
+            } else {
+                folder_count += 1;
+            }
+        }
+    }
+
+    Ok(serde_json::json!({ "temporalCount": temporal_count, "folderCount": folder_count }))
 }

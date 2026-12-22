@@ -227,3 +227,56 @@ fn fotosk_core_hash_walk_geo_vector_and_verified_copy() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pure_rust_metadata_phash_dupes_and_thumb_pipeline() {
+    let dir = temp_test_dir("rust_pipeline");
+    let p1 = dir.join("Screenshot_20250601_142030.png");
+    let p2 = dir.join("photo_a.jpg");
+    let t1 = dir.join("thumb1.jpg");
+
+    let mut png_bytes = Vec::new();
+    let img = image::ImageBuffer::from_fn(128, 96, |x, y| {
+        image::Rgb([((x * 2) % 256) as u8, ((y * 3) % 256) as u8, 90])
+    });
+    image::DynamicImage::ImageRgb8(img.clone())
+        .save(&p1)
+        .expect("save png");
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Jpeg)
+        .expect("encode jpg");
+    fs::write(&p2, &png_bytes).expect("write jpg");
+
+    let metas = fotosk_core::extract_fast_metadata_batch(&[
+        p1.to_string_lossy().to_string(),
+        p2.to_string_lossy().to_string(),
+    ]);
+    assert_eq!(metas[0].width, 128);
+    assert_eq!(metas[0].height, 96);
+    assert!(metas[0].is_screenshot);
+    assert_eq!(metas[0].date_source, "filename");
+    assert_eq!(metas[1].width, 128);
+    assert_eq!(metas[1].height, 96);
+
+    let th = fotosk_core::generate_fast_thumbnail(
+        &p2.to_string_lossy(),
+        &t1.to_string_lossy(),
+        64,
+        82,
+        1,
+    )
+    .expect("thumb");
+    assert_ne!(th.phash64, 0);
+
+    let pairs = fotosk_core::find_phash_pairs(
+        &[
+            fotosk_core::PhashItem { id: "a".to_string(), hash: th.phash64 as u64 },
+            fotosk_core::PhashItem { id: "b".to_string(), hash: (th.phash64 as u64) ^ 1 },
+        ],
+        5,
+    );
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(pairs[0].distance, 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}

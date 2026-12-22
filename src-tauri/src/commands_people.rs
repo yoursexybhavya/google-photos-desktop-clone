@@ -774,18 +774,36 @@ pub fn drives_warm_offline_cache(
                         if let Some(p) = dst.parent() {
                             std::fs::create_dir_all(p).ok();
                         }
-                        let _ = helper.block_on_call(
-                            "thumb",
-                            json!({
-                                "sourcePath": src.to_string_lossy(),
-                                "outputPath": dst.to_string_lossy(),
-                                "maxEdgePx": 384,
-                                "quality": 0.78,
-                                "mediaType": mtype,
-                                "orientation": orient,
-                                "sniffedMime": mime
-                            }),
-                        );
+                        let src_s = src.to_string_lossy().to_string();
+                        let dst_s = dst.to_string_lossy().to_string();
+                        let fast_done = mtype != "video"
+                            && fotosk_core::supports_fast_rust_thumb(&src_s, Some(&mime))
+                            && match fotosk_core::generate_fast_thumbnail(&src_s, &dst_s, 384, 78, orient.max(1) as u32) {
+                                Ok(r) => {
+                                    if r.phash64 != 0 {
+                                        let _ = conn.execute(
+                                            "UPDATE media_items SET phash_64 = ?1 WHERE media_id = ?2 AND phash_64 IS NULL",
+                                            params![r.phash64, &mid],
+                                        );
+                                    }
+                                    true
+                                }
+                                Err(_) => false,
+                            };
+                        if !fast_done {
+                            let _ = helper.block_on_call(
+                                "thumb",
+                                json!({
+                                    "sourcePath": src_s,
+                                    "outputPath": dst_s,
+                                    "maxEdgePx": 384,
+                                    "quality": 0.78,
+                                    "mediaType": mtype,
+                                    "orientation": orient,
+                                    "sniffedMime": mime
+                                }),
+                            );
+                        }
                     }
                 }
                 proc_n += 1;

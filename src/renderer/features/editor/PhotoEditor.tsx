@@ -3,6 +3,13 @@ import type { MediaDetail } from '../../../shared/platform-bridge';
 import { Icon, type IconName } from '../../icons';
 import { WindowTrafficLights } from '../../components/WindowTrafficLights';
 import {
+  initFotoskWasm,
+  wasmApplyEditorPixels,
+  wasmAutoAdjust,
+  wasmAutoStraighten,
+  wasmComputeHistogram64,
+} from '../../wasm-bridge';
+import {
   ASPECT_RATIOS,
   FILTER_PRESETS,
   SELECTIVE_SWATCHES,
@@ -387,10 +394,17 @@ function HistogramCanvas({ imageSrc }: { imageSrc: string }): React.ReactElement
         if (!octx) return;
         octx.drawImage(img, 0, 0, 256, 256);
         const data = octx.getImageData(0, 0, 256, 256).data;
-        for (let i = 0; i < data.length; i += 4) {
-          acc.r[Math.min(bins - 1, (data[i] * bins) >> 8)]++;
-          acc.g[Math.min(bins - 1, (data[i + 1] * bins) >> 8)]++;
-          acc.b[Math.min(bins - 1, (data[i + 2] * bins) >> 8)]++;
+        const wasmHist = wasmComputeHistogram64(data);
+        if (wasmHist) {
+          acc.r = wasmHist.r;
+          acc.g = wasmHist.g;
+          acc.b = wasmHist.b;
+        } else {
+          for (let i = 0; i < data.length; i += 4) {
+            acc.r[Math.min(bins - 1, (data[i] * bins) >> 8)]++;
+            acc.g[Math.min(bins - 1, (data[i + 1] * bins) >> 8)]++;
+            acc.b[Math.min(bins - 1, (data[i + 2] * bins) >> 8)]++;
+          }
         }
       } catch {
         return; // tainted canvas — leave the histogram blank
@@ -746,6 +760,16 @@ export function PhotoEditor({ mediaId, initialDetail, onClose, onSaved }: PhotoE
       if (!ctx) return;
       ctx.drawImage(img, 0, 0, S, S);
       const d = ctx.getImageData(0, 0, S, S).data;
+      const wasmFix = wasmAutoStraighten(d, S, S);
+      if (wasmFix !== null) {
+        if (wasmFix === 0) {
+          setToast({ msg: 'Horizon looks level.' });
+          return;
+        }
+        setSt((s) => ({ ...s, crop: { ...s.crop, straighten: Math.round(wasmFix * 10) / 10 } }));
+        setToast({ msg: `Auto straighten ${wasmFix >= 0 ? '+' : ''}${wasmFix.toFixed(1)}°` });
+        return;
+      }
       const lum = new Float32Array(S * S);
       for (let i = 0, p = 0; i < d.length; i += 4, p++) {
         lum[p] = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
@@ -792,6 +816,16 @@ export function PhotoEditor({ mediaId, initialDetail, onClose, onSaved }: PhotoE
       if (!ctx) return;
       ctx.drawImage(img, 0, 0, 128, 128);
       const d = ctx.getImageData(0, 0, 128, 128).data;
+      const wasmAdj = wasmAutoAdjust(d);
+      if (wasmAdj) {
+        setSt((s) => ({
+          ...s,
+          sections: { ...s.sections, light: { ...s.sections.light, enabled: true, auto: true } },
+          values: { ...s.values, ...wasmAdj },
+        }));
+        setToast({ msg: 'Auto adjusted light.' });
+        return;
+      }
       let sum = 0;
       let sumSq = 0;
       const n = d.length / 4;
@@ -905,73 +939,49 @@ export function PhotoEditor({ mediaId, initialDetail, onClose, onSaved }: PhotoE
       ctx.restore();
       ctx.filter = 'none';
 
-      // Combine Curves + Levels + Red-Eye + Spot Retouch LUT in one clean pass
+      // Combine Curves + Levels + Red-Eye + Spot Retouch LUT in Rust WASM
       const curvesActive = isSectionEdited(st, 'curves') && st.sections.curves.enabled;
       const levelsActive = isSectionEdited(st, 'levels') && st.sections.levels.enabled;
       const redEyes = st.sections.redEye.enabled ? st.redEyeSpots ?? [] : [];
       const retouches = st.retouchSpots ?? [];
       if (curvesActive || levelsActive || redEyes.length > 0 || retouches.length > 0) {
-        const master = curvesActive ? curveLut(st.curves.rgb) : null;
-        const chans = curvesActive
-          ? {
-              r: curveLut(st.curves.red),
-              g: curveLut(st.curves.green),
-              b: curveLut(st.curves.blue),
-            }
-          : null;
-        const bPt = (st.values.levelsBlack ?? 0) / 100;
-        const wPt = Math.max(bPt + 0.05, (st.values.levelsWhite ?? 100) / 100);
-        const gamma = Math.max(0.25, Math.min(3.5, 50 / Math.max(10, st.values.levelsGamma ?? 50)));
-        const data = ctx.getImageData(0, 0, exportW, exportH);
-        const px = data.data;
+        await initFotoskWasm();
+        let luts768: Uint8Array | null = null;
         if (curvesActive || levelsActive) {
-          for (let i = 0; i < px.length; i += 4) {
-            for (let c = 0; c < 3; c++) {
-              let v = px[i + c];
+          const master = curvesActive ? curveLut(st.curves.rgb) : null;
+          const chans = curvesActive
+            ? [curveLut(st.curves.red), curveLut(st.curves.green), curveLut(st.curves.blue)]
+            : null;
+          const bPt = (st.values.levelsBlack ?? 0) / 100;
+          const wPt = Math.max(bPt + 0.05, (st.values.levelsWhite ?? 100) / 100);
+          const gamma = Math.max(0.25, Math.min(3.5, 50 / Math.max(10, st.values.levelsGamma ?? 50)));
+          luts768 = new Uint8Array(768);
+          for (let c = 0; c < 3; c++) {
+            for (let i = 0; i < 256; i++) {
+              let v = i;
               if (levelsActive) {
                 const n = Math.max(0, Math.min(1, (v / 255 - bPt) / (wPt - bPt)));
                 v = Math.round(Math.pow(n, gamma) * 255);
               }
-              if (chans && master) {
-                const ch = c === 0 ? chans.r : c === 1 ? chans.g : chans.b;
-                v = master[ch[v]];
-              }
-              px[i + c] = v;
+              if (chans && master) v = master[chans[c][v]];
+              luts768[c * 256 + i] = v;
             }
           }
         }
-        // Apply Red-Eye spot desaturation on exported canvas
-        for (const spot of redEyes) {
-          const cx = Math.round(((spot.x - crop.rect.x) / Math.max(0.01, crop.rect.w)) * exportW);
-          const cy = Math.round(((spot.y - crop.rect.y) / Math.max(0.01, crop.rect.h)) * exportH);
-          const radPx = Math.max(4, Math.round(spot.r * Math.min(exportW, exportH)));
-          for (let dy = -radPx; dy <= radPx; dy++) {
-            for (let dx = -radPx; dx <= radPx; dx++) {
-              const dist = Math.hypot(dx, dy);
-              if (dist > radPx) continue;
-              const tx = cx + dx;
-              const ty = cy + dy;
-              if (tx < 0 || tx >= exportW || ty < 0 || ty >= exportH) continue;
-              const pIdx = (ty * exportW + tx) * 4;
-              const r = px[pIdx];
-              const g = px[pIdx + 1];
-              const b = px[pIdx + 2];
-              if (r > g * 1.15 && r > b * 1.15) {
-                const falloff = 1 - dist / radPx;
-                const dark = Math.round(((g + b) * 0.45));
-                px[pIdx] = Math.round(r * (1 - falloff) + dark * falloff);
-              }
+        const data = ctx.getImageData(0, 0, exportW, exportH);
+        const px = data.data;
+        if (!wasmApplyEditorPixels(px, exportW, exportH, luts768, crop.rect, redEyes, retouches)) {
+          if (luts768) {
+            for (let i = 0; i < px.length; i += 4) {
+              px[i] = luts768[px[i]];
+              px[i + 1] = luts768[256 + px[i + 1]];
+              px[i + 2] = luts768[512 + px[i + 2]];
             }
           }
-        }
-        // Apply Spot Retouch healing on exported canvas
-        if (retouches.length > 0) {
-          const copy = new Uint8ClampedArray(px);
-          for (const spot of retouches) {
+          for (const spot of redEyes) {
             const cx = Math.round(((spot.x - crop.rect.x) / Math.max(0.01, crop.rect.w)) * exportW);
             const cy = Math.round(((spot.y - crop.rect.y) / Math.max(0.01, crop.rect.h)) * exportH);
             const radPx = Math.max(4, Math.round(spot.r * Math.min(exportW, exportH)));
-            const sampleOffset = Math.max(6, Math.round(radPx * 1.35));
             for (let dy = -radPx; dy <= radPx; dy++) {
               for (let dx = -radPx; dx <= radPx; dx++) {
                 const dist = Math.hypot(dx, dy);
@@ -979,13 +989,38 @@ export function PhotoEditor({ mediaId, initialDetail, onClose, onSaved }: PhotoE
                 const tx = cx + dx;
                 const ty = cy + dy;
                 if (tx < 0 || tx >= exportW || ty < 0 || ty >= exportH) continue;
-                const sxPx = Math.min(exportW - 1, Math.max(0, tx + sampleOffset));
-                const tIdx = (ty * exportW + tx) * 4;
-                const sIdx = (ty * exportW + sxPx) * 4;
-                const w = 1 - dist / radPx;
-                const alpha = w * w * 0.88;
-                for (let c = 0; c < 3; c++) {
-                  px[tIdx + c] = Math.round(copy[tIdx + c] * (1 - alpha) + copy[sIdx + c] * alpha);
+                const pIdx = (ty * exportW + tx) * 4;
+                const r = px[pIdx];
+                if (r > px[pIdx + 1] * 1.15 && r > px[pIdx + 2] * 1.15) {
+                  const falloff = 1 - dist / radPx;
+                  const dark = Math.round((px[pIdx + 1] + px[pIdx + 2]) * 0.45);
+                  px[pIdx] = Math.round(r * (1 - falloff) + dark * falloff);
+                }
+              }
+            }
+          }
+          if (retouches.length > 0) {
+            const copy = new Uint8ClampedArray(px);
+            for (const spot of retouches) {
+              const cx = Math.round(((spot.x - crop.rect.x) / Math.max(0.01, crop.rect.w)) * exportW);
+              const cy = Math.round(((spot.y - crop.rect.y) / Math.max(0.01, crop.rect.h)) * exportH);
+              const radPx = Math.max(4, Math.round(spot.r * Math.min(exportW, exportH)));
+              const sampleOffset = Math.max(6, Math.round(radPx * 1.35));
+              for (let dy = -radPx; dy <= radPx; dy++) {
+                for (let dx = -radPx; dx <= radPx; dx++) {
+                  const dist = Math.hypot(dx, dy);
+                  if (dist > radPx) continue;
+                  const tx = cx + dx;
+                  const ty = cy + dy;
+                  if (tx < 0 || tx >= exportW || ty < 0 || ty >= exportH) continue;
+                  const sxPx = Math.min(exportW - 1, Math.max(0, tx + sampleOffset));
+                  const tIdx = (ty * exportW + tx) * 4;
+                  const sIdx = (ty * exportW + sxPx) * 4;
+                  const w = 1 - dist / radPx;
+                  const alpha = w * w * 0.88;
+                  for (let c = 0; c < 3; c++) {
+                    px[tIdx + c] = Math.round(copy[tIdx + c] * (1 - alpha) + copy[sIdx + c] * alpha);
+                  }
                 }
               }
             }

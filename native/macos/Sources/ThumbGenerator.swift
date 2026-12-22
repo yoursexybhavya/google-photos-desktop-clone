@@ -3,6 +3,7 @@ import ImageIO
 import AVFoundation
 import CoreGraphics
 import UniformTypeIdentifiers
+import CRustCore
 
 enum ThumbGenerator {
     static func generate(
@@ -152,7 +153,7 @@ enum ThumbGenerator {
         return CGImageSourceCreateImageAtIndex(dataSrc, 0, nil)
     }
 
-    /// Computes a standard 64-bit 8x8 DCT perceptual hash over a 32x32 grayscale sample.
+    /// Computes a standard 64-bit 8x8 DCT perceptual hash in Rust via `fotosk_dct_phash64_gray32`.
     static func computeDctPhash64(_ image: CGImage) -> Int64 {
         let size = 32
         var pixels = [UInt8](repeating: 0, count: size * size)
@@ -169,44 +170,9 @@ enum ThumbGenerator {
         }
         ctx.interpolationQuality = .low
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
-
-        // Row-wise then column-wise 1D DCT restricted to low-frequency 8x8 block
-        var intermediate = [Double](repeating: 0, count: 8 * size)
-        let n = Double(size)
-        for u in 0..<8 {
-            let cu = u == 0 ? sqrt(1.0 / n) : sqrt(2.0 / n)
-            for y in 0..<size {
-                var sum = 0.0
-                let rowOffset = y * size
-                for x in 0..<size {
-                    sum += Double(pixels[rowOffset + x]) * cos((Double.pi * (2.0 * Double(x) + 1.0) * Double(u)) / (2.0 * n))
-                }
-                intermediate[y * 8 + u] = cu * sum
-            }
+        return pixels.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return 0 }
+            return fotosk_dct_phash64_gray32(base, buf.count)
         }
-
-        var dctVals = [Double](repeating: 0, count: 64)
-        for v in 0..<8 {
-            let cv = v == 0 ? sqrt(1.0 / n) : sqrt(2.0 / n)
-            for u in 0..<8 {
-                var sum = 0.0
-                for y in 0..<size {
-                    sum += intermediate[y * 8 + u] * cos((Double.pi * (2.0 * Double(y) + 1.0) * Double(v)) / (2.0 * n))
-                }
-                dctVals[v * 8 + u] = cv * sum
-            }
-        }
-
-        let ac = Array(dctVals.dropFirst())
-        let sorted = ac.sorted()
-        let median = (sorted[30] + sorted[31]) * 0.5
-
-        var bits: UInt64 = 0
-        for i in 0..<64 {
-            if i > 0 && dctVals[i] > median {
-                bits |= (1 << UInt64(i))
-            }
-        }
-        return Int64(bitPattern: bits)
     }
 }
