@@ -62,7 +62,11 @@ pub async fn app_ping_helper(state: State<'_, AppState>) -> Result<Value, String
 pub fn app_get_status(state: State<'_, AppState>) -> Result<AppStatusSnapshot, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     let media_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM media_items WHERE is_trashed = 0", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM media_items WHERE is_trashed = 0 AND is_hidden_companion = 0 AND presence_state != 'missing'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap_or(0);
     let volumes_count: i64 = conn
         .query_row("SELECT COUNT(*) FROM volumes WHERE is_external = 1", [], |r| r.get(0))
@@ -145,7 +149,13 @@ pub fn app_get_onboarding(state: State<'_, AppState>) -> Result<bool, String> {
             |r| r.get(0),
         )
         .ok();
-    Ok(val.as_deref() == Some("true"))
+    if val.as_deref() == Some("true") {
+        return Ok(true);
+    }
+    let has_media: bool = conn
+        .query_row("SELECT 1 FROM media_items LIMIT 1", [], |_| Ok(true))
+        .unwrap_or(false);
+    Ok(has_media)
 }
 
 #[tauri::command]

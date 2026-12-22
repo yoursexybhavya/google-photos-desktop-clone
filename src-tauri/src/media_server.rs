@@ -505,8 +505,10 @@ async fn media_handler(
                 return stream_file_response(&headers, &tc, "video/mp4", "private, max-age=3600");
             }
             let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-            if ext == "mp4" || ext == "m4v" || ext == "webm" {
-                return stream_file_response(&headers, &src, &sniffed_mime, "private, max-age=3600");
+            // Apple WKWebView/AVFoundation supports MP4, M4V, WebM, and QuickTime MOV (H.264/HEVC) natively with Range seeking
+            if matches!(ext.as_str(), "mp4" | "m4v" | "webm" | "mov") {
+                let mime = if ext == "mov" { "video/quicktime" } else { &sniffed_mime };
+                return stream_file_response(&headers, &src, mime, "private, max-age=3600");
             }
             if let Some(parent) = tc.parent() {
                 std::fs::create_dir_all(parent).ok();
@@ -517,18 +519,30 @@ async fn media_handler(
                 .map(|r| r.join("bin/ffmpeg"))
                 .filter(|p| p.exists())
                 .unwrap_or_else(|| PathBuf::from("ffmpeg"));
+            let src_c = src.clone();
+            let tc_c = tc.clone();
             let tmp = tc.with_extension("part.mp4");
-            let status = std::process::Command::new(ffmpeg_bin)
-                .args([
-                    "-y", "-i", &src.to_string_lossy(),
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
-                    "-movflags", "+faststart",
-                    &tmp.to_string_lossy(),
-                ])
-                .status();
-            if status.map(|s| s.success()).unwrap_or(false) && tmp.exists() {
-                let _ = std::fs::rename(&tmp, &tc);
+            let tmp_c = tmp.clone();
+            let ok = tokio::task::spawn_blocking(move || {
+                let st = std::process::Command::new(ffmpeg_bin)
+                    .args([
+                        "-y", "-i", &src_c.to_string_lossy(),
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+                        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+                        "-movflags", "+faststart",
+                        &tmp_c.to_string_lossy(),
+                    ])
+                    .status();
+                if st.map(|s| s.success()).unwrap_or(false) && tmp_c.exists() {
+                    let _ = std::fs::rename(&tmp_c, &tc_c);
+                    true
+                } else {
+                    false
+                }
+            })
+            .await
+            .unwrap_or(false);
+            if ok && tc.exists() {
                 return stream_file_response(&headers, &tc, "video/mp4", "private, max-age=3600");
             }
             return stream_file_response(&headers, &src, &sniffed_mime, "private, max-age=3600");

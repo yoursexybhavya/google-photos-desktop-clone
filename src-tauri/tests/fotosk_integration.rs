@@ -229,6 +229,39 @@ fn fotosk_core_hash_walk_geo_vector_and_verified_copy() {
 }
 
 #[test]
+fn discover_folder_albums_surfaces_takeout_and_weddings() {
+    let dir = temp_test_dir("folder_albums");
+    let conn = open_library_db(&dir).expect("open_library_db");
+    conn.execute(
+        "INSERT INTO volumes (volume_id, display_name, fs_type, is_external, is_read_only, last_mount_path, is_online, last_seen_at)
+         VALUES ('v1', 'Photos', 'ntfs', 1, 1, '/tmp', 1, 1000)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO watch_roots (root_id, volume_id, relative_root_path, label) VALUES ('r1', 'v1', '', 'Root')",
+        [],
+    )
+    .unwrap();
+    for i in 1..=3 {
+        conn.execute(
+            "INSERT INTO media_items (
+                media_id, volume_id, root_id, relative_path, filename, extension, sniffed_mime,
+                media_type, size_bytes, fs_mtime_ns, partial_hash_xxh3, width, height, aspect_ratio,
+                date_source, date_confidence, is_trashed, is_hidden_companion, presence_state, indexed_at
+             ) VALUES (?1, 'v1', 'r1', ?2, 'a.jpg', '.jpg', 'image/jpeg', 'photo', 100, 1, 'h', 10, 10, 1.0, 'exif', 1.0, 0, 0, 'online', 1000)",
+            rusqlite::params![format!("w{i}"), format!("Weddings/Trinkle Bhua/p{i}.jpg")],
+        )
+        .unwrap();
+    }
+    let albums = fotosk_lib::commands_timeline::discover_folder_albums_conn(&conn, 1234, "tok");
+    assert_eq!(albums.len(), 1);
+    assert_eq!(albums[0].title, "Trinkle Bhua");
+    assert_eq!(albums[0].item_count, 3);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn pure_rust_metadata_phash_dupes_and_thumb_pipeline() {
     let dir = temp_test_dir("rust_pipeline");
     let p1 = dir.join("Screenshot_20250601_142030.png");

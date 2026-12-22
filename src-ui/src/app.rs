@@ -1,0 +1,593 @@
+use leptos::prelude::*;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::spawn_local;
+
+use crate::components::{DiagnosticsModal, SetupGuideModal, WindowTrafficLights};
+use crate::icons::Icon;
+use crate::models::{
+    AppStatusSnapshot, DedupeScanStatus, DrivesSnapshot, FaceScanStatus, FolderAlbumRecord,
+    MapJumpTarget, NavSection, OfflineCacheStats, RealtimeScanStatus, TierAProgress,
+    TimelineBrowseLevel, TimelineFilter, TimelineGridMode,
+};
+use crate::tauri::{
+    format_comma_int, get_initial_theme, set_root_theme, tauri_call, tauri_call_unit, tauri_listen,
+};
+use crate::views::albums::{AlbumDetailView, AlbumsView, FolderAlbumDetailView, UtilitiesView};
+use crate::views::community::{BugReportsView, SupportView};
+use crate::views::drives::{DrivesView, DuplicatesView};
+use crate::views::explore::{ExploreView, SearchView};
+use crate::views::lightbox::LightboxModal;
+use crate::views::people::PeopleGridView;
+use crate::views::places::PlacesMapView;
+use crate::views::sidebar::{AppleSidebar, SidebarSelectOpts};
+use crate::views::timeline::TimelineView;
+
+#[component]
+pub fn App() -> impl IntoView {
+    let nav = RwSignal::new(NavSection::Photos);
+    let filter = RwSignal::new(TimelineFilter::Library);
+    let browse_level = RwSignal::new(TimelineBrowseLevel::Days);
+    let grid_mode = RwSignal::new(TimelineGridMode::Ar);
+    let row_height = RwSignal::new(165.0f64);
+    let refresh_tick = RwSignal::new(0u64);
+
+    let active_album_id = RwSignal::new(None::<String>);
+    let active_folder = RwSignal::new(None::<FolderAlbumRecord>);
+    let show_dupes = RwSignal::new(false);
+    let map_focus = RwSignal::new(None::<MapJumpTarget>);
+
+    let search_query = RwSignal::new(String::new());
+    let search_input = RwSignal::new(String::new());
+    let search_input_ref = NodeRef::<leptos::html::Input>::new();
+
+    let sidebar_collapsed = RwSignal::new(false);
+    let is_fullscreen = RwSignal::new(false);
+    let theme = RwSignal::new(get_initial_theme());
+    set_root_theme(&theme.get_untracked());
+
+    let app_status = RwSignal::new(None::<AppStatusSnapshot>);
+    let drives_snap = RwSignal::new(DrivesSnapshot::default());
+    let show_diagnostics = RwSignal::new(false);
+    let show_setup = RwSignal::new(false);
+
+    if let Some(doc_el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element()) {
+        let is_mac = web_sys::window()
+            .and_then(|w| w.navigator().platform().ok())
+            .map(|p| p.contains("Mac"))
+            .unwrap_or(true);
+        let _ = doc_el.set_attribute("data-platform", if is_mac { "darwin" } else { "win32" });
+    }
+    Effect::new(move |_| {
+        let fs = is_fullscreen.get();
+        if let Some(doc_el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element()) {
+            let _ = doc_el.set_attribute("data-fullscreen", if fs { "true" } else { "false" });
+        }
+    });
+
+    // Lightbox shared overlay state
+    let lightbox_id = RwSignal::new(None::<String>);
+    let lightbox_queue = RwSignal::new(Vec::<String>::new());
+
+    // Global background task statuses for persistent dock
+    let bg_tier_a = RwSignal::new(None::<TierAProgress>);
+    let bg_people = RwSignal::new(None::<FaceScanStatus>);
+    let bg_dupes = RwSignal::new(None::<DedupeScanStatus>);
+    let bg_cache = RwSignal::new(None::<OfflineCacheStats>);
+    let bg_rt = RwSignal::new(None::<RealtimeScanStatus>);
+
+    let refresh_shell = move || {
+        spawn_local(async move {
+            if let Ok(st) = tauri_call::<AppStatusSnapshot>("app_get_status").await {
+                app_status.set(Some(st));
+            }
+            if let Ok(ds) = tauri_call::<DrivesSnapshot>("drives_list").await {
+                drives_snap.set(ds);
+            }
+        });
+    };
+
+    Effect::new(move |_| {
+        refresh_shell();
+        spawn_local(async move {
+            if let Ok(fs) = tauri_call::<bool>("app_is_fullscreen").await {
+                is_fullscreen.set(fs);
+            }
+            if let Ok(done) = tauri_call::<bool>("app_get_onboarding").await {
+                if !done {
+                    show_setup.set(true);
+                }
+            }
+        });
+    });
+
+    // Global Tauri event listeners
+    let l1 = StoredValue::new_local(tauri_listen::<bool>("app:fullscreen-changed", move |v| is_fullscreen.set(v)));
+    let l2 = StoredValue::new_local(tauri_listen::<serde_json::Value>("app:toggle-sidebar", move |_| sidebar_collapsed.update(|v| *v = !*v)));
+    let l3 = StoredValue::new_local(tauri_listen::<serde_json::Value>("drives:updated", move |_| {
+        refresh_shell();
+    }));
+    let l4 = StoredValue::new_local(tauri_listen::<TierAProgress>("ai:tier-a-progress", move |p| {
+        if !p.running && p.done { refresh_tick.update(|n| *n += 1); }
+        bg_tier_a.set(Some(p));
+    }));
+    let l5 = StoredValue::new_local(tauri_listen::<FaceScanStatus>("people:scan-progress", move |p| bg_people.set(Some(p))));
+    let l6 = StoredValue::new_local(tauri_listen::<DedupeScanStatus>("dupes:scan-progress", move |p| bg_dupes.set(Some(p))));
+    let l7 = StoredValue::new_local(tauri_listen::<OfflineCacheStats>("drives:cache-progress", move |p| bg_cache.set(Some(p))));
+    let prev_scanning = RwSignal::new(false);
+    let l8 = StoredValue::new_local(tauri_listen::<RealtimeScanStatus>("drives:scan-status", move |p| {
+        let was_scanning = prev_scanning.get_untracked();
+        prev_scanning.set(p.scanning);
+        if was_scanning && !p.scanning {
+            refresh_shell();
+            refresh_tick.update(|n| *n += 1);
+        }
+        bg_rt.set(Some(p));
+    }));
+
+    // Global keyboard shortcuts (Cmd+F Search, Cmd+\ Toggle Sidebar)
+    let key_cb = StoredValue::new_local(None::<Closure<dyn FnMut(web_sys::KeyboardEvent)>>);
+    Effect::new(move |_| {
+        let Some(win) = web_sys::window() else { return; };
+        let cb = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |ev: web_sys::KeyboardEvent| {
+            let meta = ev.meta_key() || ev.ctrl_key();
+            if meta && ev.key().eq_ignore_ascii_case("f") {
+                ev.prevent_default();
+                if let Some(el) = search_input_ref.get() {
+                    let h: &web_sys::HtmlInputElement = &el;
+                    let _ = h.focus();
+                    h.select();
+                }
+            } else if meta && ev.key() == "\\" {
+                ev.prevent_default();
+                sidebar_collapsed.update(|v| *v = !*v);
+            }
+        });
+        let _ = win.add_event_listener_with_callback("keydown", cb.as_ref().unchecked_ref());
+        key_cb.set_value(Some(cb));
+    });
+
+    on_cleanup(move || {
+        l1.update_value(|v| *v = None);
+        l2.update_value(|v| *v = None);
+        l3.update_value(|v| *v = None);
+        l4.update_value(|v| *v = None);
+        l5.update_value(|v| *v = None);
+        l6.update_value(|v| *v = None);
+        l7.update_value(|v| *v = None);
+        l8.update_value(|v| *v = None);
+        key_cb.update_value(|opt| {
+            if let Some(c) = opt.take() {
+                if let Some(win) = web_sys::window() {
+                    let _ = win.remove_event_listener_with_callback("keydown", c.as_ref().unchecked_ref());
+                }
+            }
+        });
+    });
+
+    let open_lightbox = Callback::new(move |(id, q): (String, Vec<String>)| {
+        lightbox_queue.set(q);
+        lightbox_id.set(Some(id));
+    });
+
+    let navigate_to = move |section: NavSection, filt: TimelineFilter| {
+        nav.set(section);
+        filter.set(filt);
+        active_album_id.set(None);
+        active_folder.set(None);
+        show_dupes.set(false);
+    };
+
+    let header_title = move || -> String {
+        match nav.get() {
+            NavSection::Photos => filter.get().label().to_string(),
+            NavSection::Explore => "Explore & Ask".to_string(),
+            NavSection::People => "People & Pets".to_string(),
+            NavSection::Places => "Places".to_string(),
+            NavSection::Albums => {
+                if active_album_id.get().is_some() {
+                    "Album".to_string()
+                } else if let Some(fa) = active_folder.get() {
+                    fa.title
+                } else {
+                    "Albums".to_string()
+                }
+            }
+            NavSection::Utilities => if show_dupes.get() { "Duplicates".to_string() } else { "Utilities".to_string() },
+            NavSection::Drives => "Drives & Devices".to_string(),
+            NavSection::Bugs => "Bug Reports".to_string(),
+            NavSection::Support => "Support FOTOSK".to_string(),
+            NavSection::Search => format!("Search · {}", search_query.get()),
+        }
+    };
+
+    view! {
+        <div
+            class=move || {
+                let mut cls = String::from("app");
+                if sidebar_collapsed.get() {
+                    cls.push_str(" side-collapsed");
+                }
+                if nav.get() == NavSection::Places {
+                    cls.push_str(" is-places-fullbleed");
+                }
+                cls
+            }
+        >
+            <header class="app-header" data-tauri-drag-region="">
+                <div class="studio-header-left" data-tauri-drag-region="">
+                    <WindowTrafficLights />
+                    <button
+                        type="button"
+                        data-testid="toggle-sidebar-btn"
+                        class="ap-side-toggle"
+                        title=r"Toggle Sidebar (Cmd+\)"
+                        on:click=move |_| sidebar_collapsed.update(|v| *v = !*v)
+                    >
+                        <Icon name="sidebar" size=15 />
+                    </button>
+                    <div class="ap-title-block">
+                        <div class="ap-title">{header_title}</div>
+                        <div class="ap-meta-slot">
+                            {move || app_status.get().map(|st| view! {
+                                <span class="timeline-meta tnum">
+                                    {format!("{} items · {}/{} drives", format_comma_int(st.media_count), st.online_volumes_count, st.volumes_count)}
+                                </span>
+                            })}
+                        </div>
+                    </div>
+                </div>
+
+                {move || (nav.get() == NavSection::Photos).then(|| view! {
+                    <div class="ap-tools-slot">
+                        <div class="ap-tools-cluster">
+                            <div class="timeline-segmented ap-pill" role="tablist" aria-label="Timeline granularity">
+                                {[
+                                    (TimelineBrowseLevel::Years, "Years"),
+                                    (TimelineBrowseLevel::Months, "Months"),
+                                    (TimelineBrowseLevel::Days, "Days"),
+                                    (TimelineBrowseLevel::All, "All Photos"),
+                                ].into_iter().map(|(lvl, lbl)| view! {
+                                    <button
+                                        type="button"
+                                        role="tab"
+                                        aria-selected=move || if browse_level.get() == lvl { "true" } else { "false" }
+                                        class=move || if browse_level.get() == lvl { "is-active" } else { "" }
+                                        on:click=move |_| browse_level.set(lvl)
+                                    >{lbl}</button>
+                                }).collect_view()}
+                            </div>
+
+                            <div class="ap-pill ap-zoom-pill">
+                                <button
+                                    type="button"
+                                    class="ap-zoom-btn"
+                                    aria-label="Zoom out"
+                                    on:click=move |_| row_height.update(|h| *h = (*h - 24.0).max(96.0))
+                                >"−"</button>
+                                <label class="zoom-label">
+                                    <input
+                                        type="range"
+                                        min="96"
+                                        max="280"
+                                        step="12"
+                                        prop:value=move || row_height.get()
+                                        on:input=move |ev| {
+                                            if let Ok(v) = event_target_value(&ev).parse::<f64>() {
+                                                row_height.set(v);
+                                            }
+                                        }
+                                        aria-label="Grid thumbnail size"
+                                    />
+                                </label>
+                                <button
+                                    type="button"
+                                    class="ap-zoom-btn"
+                                    aria-label="Zoom in"
+                                    on:click=move |_| row_height.update(|h| *h = (*h + 24.0).min(280.0))
+                                >"+"</button>
+                            </div>
+
+                            <div class="ap-pill ap-actions-pill">
+                                <button
+                                    type="button"
+                                    class=move || if grid_mode.get() == TimelineGridMode::Square { "ap-icon-btn timeline-grid-toggle is-square" } else { "ap-icon-btn timeline-grid-toggle" }
+                                    title="Toggle Aspect Ratio vs Square Grid"
+                                    on:click=move |_| grid_mode.update(|g| *g = if *g == TimelineGridMode::Ar { TimelineGridMode::Square } else { TimelineGridMode::Ar })
+                                >
+                                    <Icon name=if grid_mode.get() == TimelineGridMode::Ar { "aspectRect" } else { "apps" } size=14 />
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                })}
+
+                <div class="studio-header-right">
+                    <div class="search-wrap">
+                        <form
+                            class="search-pill"
+                            on:submit=move |ev| {
+                                ev.prevent_default();
+                                let q = search_input.get_untracked().trim().to_string();
+                                if !q.is_empty() {
+                                    search_query.set(q);
+                                    nav.set(NavSection::Search);
+                                }
+                            }
+                        >
+                            <Icon name="search" size=14 />
+                            <input
+                                node_ref=search_input_ref
+                                type="search"
+                                data-testid="global-search-input"
+                                placeholder="Search photos, people, places…"
+                                prop:value=move || search_input.get()
+                                on:input=move |ev| search_input.set(event_target_value(&ev))
+                            />
+                            <span class="kbd">"⌘F"</span>
+                        </form>
+                    </div>
+                </div>
+            </header>
+
+            <div class="app-body">
+                <AppleSidebar
+                    section=nav.read_only()
+                    photos_filter=filter.read_only()
+                    utilities_dup_mode=show_dupes.read_only()
+                    collapsed=sidebar_collapsed.read_only()
+                    theme=theme.read_only()
+                    on_select=Callback::new(move |(sec, opts): (NavSection, SidebarSelectOpts)| {
+                        if let Some(f) = opts.filter {
+                            navigate_to(sec, f);
+                        } else {
+                            nav.set(sec);
+                            active_album_id.set(None);
+                            active_folder.set(None);
+                            show_dupes.set(opts.duplicates);
+                        }
+                    })
+                    on_toggle_theme=Callback::new(move |_| {
+                        let next = if theme.get_untracked() == "dark" { "light" } else { "dark" };
+                        set_root_theme(next);
+                        theme.set(next.to_string());
+                    })
+                    on_diagnostics=Callback::new(move |_| show_diagnostics.set(true))
+                />
+
+                <main class="app-main">
+                    {move || match nav.get() {
+                        NavSection::Photos => view! {
+                            <TimelineView
+                                filter=filter.into()
+                                grid_mode=grid_mode.into()
+                                browse_level=browse_level.into()
+                                row_height=row_height.into()
+                                refresh_tick=refresh_tick.into()
+                                on_set_browse_level=Callback::new(move |l| browse_level.set(l))
+                                on_open_lightbox=open_lightbox
+                                on_mutated=move |_| {
+                                    refresh_tick.update(|n| *n += 1);
+                                    refresh_shell();
+                                }
+                                on_open_drives=move |_| navigate_to(NavSection::Drives, TimelineFilter::Library)
+                            />
+                        }.into_any(),
+
+                        NavSection::Explore => view! {
+                            <ExploreView
+                                on_open_lightbox=open_lightbox
+                                on_search_tag=move |tag: String| {
+                                    search_input.set(tag.clone());
+                                    search_query.set(tag);
+                                    nav.set(NavSection::Search);
+                                }
+                                on_mutated=move |_| {
+                                    refresh_tick.update(|n| *n += 1);
+                                    refresh_shell();
+                                }
+                            />
+                        }.into_any(),
+
+                        NavSection::People => view! {
+                            <PeopleGridView
+                                on_open_lightbox=open_lightbox
+                                on_mutated=move |_| {
+                                    refresh_tick.update(|n| *n += 1);
+                                    refresh_shell();
+                                }
+                            />
+                        }.into_any(),
+
+                        NavSection::Places => view! {
+                            <PlacesMapView
+                                focus_target=map_focus.into()
+                                on_back=move |_| navigate_to(NavSection::Photos, TimelineFilter::Library)
+                                on_open_lightbox=open_lightbox
+                            />
+                        }.into_any(),
+
+                        NavSection::Albums => {
+                            if let Some(aid) = active_album_id.get() {
+                                view! {
+                                    <AlbumDetailView
+                                        album_id=aid
+                                        on_back=move |_| active_album_id.set(None)
+                                        on_deleted=move |_| {
+                                            active_album_id.set(None);
+                                            refresh_shell();
+                                        }
+                                        on_open_lightbox=open_lightbox
+                                    />
+                                }.into_any()
+                            } else if let Some(fa) = active_folder.get() {
+                                view! {
+                                    <FolderAlbumDetailView
+                                        folder=fa
+                                        on_back=move |_| active_folder.set(None)
+                                        on_pinned_to_album=move |aid| {
+                                            active_folder.set(None);
+                                            active_album_id.set(Some(aid));
+                                            refresh_shell();
+                                        }
+                                        on_open_lightbox=open_lightbox
+                                    />
+                                }.into_any()
+                            } else {
+                                view! {
+                                    <AlbumsView
+                                        on_open_album=move |aid| active_album_id.set(Some(aid))
+                                        on_open_folder=move |fa| active_folder.set(Some(fa))
+                                        on_navigate_filter=move |f| navigate_to(NavSection::Photos, f)
+                                        on_go_library=move |_| navigate_to(NavSection::Photos, TimelineFilter::Library)
+                                    />
+                                }.into_any()
+                            }
+                        }
+
+                        NavSection::Utilities => {
+                            if show_dupes.get() {
+                                view! {
+                                    <DuplicatesView
+                                        on_open_lightbox=open_lightbox
+                                        on_mutated=move |_| {
+                                            refresh_tick.update(|n| *n += 1);
+                                            refresh_shell();
+                                        }
+                                    />
+                                }.into_any()
+                            } else {
+                                view! {
+                                    <UtilitiesView
+                                        on_open_filter=move |f| navigate_to(NavSection::Photos, f)
+                                        on_open_duplicates=move |_| show_dupes.set(true)
+                                        on_open_drives=move |_| navigate_to(NavSection::Drives, TimelineFilter::Library)
+                                    />
+                                }.into_any()
+                            }
+                        }
+
+                        NavSection::Drives => view! {
+                            <DrivesView
+                                on_mutated=move |_| {
+                                    refresh_tick.update(|n| *n += 1);
+                                    refresh_shell();
+                                }
+                            />
+                        }.into_any(),
+
+                        NavSection::Bugs => view! { <BugReportsView /> }.into_any(),
+                        NavSection::Support => view! { <SupportView /> }.into_any(),
+
+                        NavSection::Search => view! {
+                            <SearchView
+                                query=search_query.into()
+                                on_select_query=move |q: String| {
+                                    search_input.set(q.clone());
+                                    search_query.set(q);
+                                }
+                                on_open_lightbox=open_lightbox
+                            />
+                        }.into_any(),
+                    }}
+                </main>
+            </div>
+
+            {move || {
+                let mut tasks: Vec<(&'static str, String, &'static str, i64)> = Vec::new();
+                if let Some(t) = bg_tier_a.get().filter(|x| x.running) {
+                    let pct = if t.total > 0 { ((t.processed * 100) / t.total).clamp(0, 100) } else { 0 };
+                    tasks.push(("Scenes & OCR", format!("{} / {}", format_comma_int(t.processed), format_comma_int(t.total)), "ai_stop_tier_a", pct));
+                }
+                if let Some(p) = bg_people.get().filter(|x| x.running) {
+                    let pct = if p.total_online_eligible > 0 { ((p.scanned_online * 100) / p.total_online_eligible).clamp(0, 100) } else { 0 };
+                    tasks.push(("Face Scan", format!("{} / {}", format_comma_int(p.scanned_online), format_comma_int(p.total_online_eligible)), "people_stop_scan", pct));
+                }
+                if let Some(d) = bg_dupes.get().filter(|x| x.running) {
+                    let pct = if d.total > 0 { ((d.processed * 100) / d.total).clamp(0, 100) } else { 0 };
+                    tasks.push(("Duplicates", format!("{} / {}", format_comma_int(d.processed), format_comma_int(d.total)), "dupes_stop_scan", pct));
+                }
+                if let Some(c) = bg_cache.get().filter(|x| x.warming) {
+                    let pct = if c.warm_total > 0 { ((c.warm_processed * 100) / c.warm_total).clamp(0, 100) } else { 0 };
+                    tasks.push(("Offline Cache", format!("{} / {}", format_comma_int(c.warm_processed), format_comma_int(c.warm_total)), "drives_stop_offline_cache", pct));
+                }
+                if let Some(r) = bg_rt.get().filter(|x| x.scanning) {
+                    tasks.push(("Drive Scan", r.active_label.unwrap_or_else(|| "Scanning…".to_string()), "drives_stop_scan", -1));
+                }
+                (!tasks.is_empty()).then(|| view! {
+                    <div class="bg-task-dock" data-testid="bg-task-dock">
+                        {tasks.into_iter().map(|(label, detail, stop_cmd, pct)| view! {
+                            <div class="bg-task-item">
+                                <div class="bg-task-row">
+                                    <span class="bg-task-title">{label}</span>
+                                    <span class="bg-task-meta tnum">{detail}</span>
+                                    <button
+                                        type="button"
+                                        class="btn btn-xs btn-danger"
+                                        on:click=move |_| spawn_local(async move { let _ = tauri_call_unit(stop_cmd).await; })
+                                    >"Stop"</button>
+                                </div>
+                                <div class="psc-bar">
+                                    <div
+                                        class=if pct < 0 { "psc-fill is-active is-indeterminate" } else { "psc-fill is-active" }
+                                        style=if pct < 0 { String::new() } else { format!("width:{}%", pct.max(3)) }
+                                    />
+                                </div>
+                            </div>
+                        }).collect_view()}
+                    </div>
+                })
+            }}
+
+            {move || lightbox_id.get().map(|mid| {
+                let sig = Signal::derive(move || lightbox_id.get().unwrap_or_default());
+                let _ = mid;
+                view! {
+                    <LightboxModal
+                        media_id=sig
+                        on_close=move |_| lightbox_id.set(None)
+                        on_navigate=move |delta| {
+                            let cur = lightbox_id.get_untracked().unwrap_or_default();
+                            let q = lightbox_queue.get_untracked();
+                            if let Some(idx) = q.iter().position(|x| x == &cur) {
+                                let next_idx = idx as i32 + delta;
+                                if next_idx >= 0 && (next_idx as usize) < q.len() {
+                                    lightbox_id.set(Some(q[next_idx as usize].clone()));
+                                }
+                            }
+                        }
+                        on_mutated=move |_| {
+                            refresh_tick.update(|n| *n += 1);
+                            refresh_shell();
+                        }
+                        on_open_on_map=move |(lat, lon, z)| {
+                            lightbox_id.set(None);
+                            map_focus.set(Some(MapJumpTarget { lat, lon, zoom: Some(z) }));
+                            nav.set(NavSection::Places);
+                        }
+                    />
+                }
+            })}
+
+            {move || show_setup.get().then(|| view! {
+                <SetupGuideModal
+                    on_close=Callback::new(move |_| show_setup.set(false))
+                    on_go_to_drives=Callback::new(move |_| {
+                        show_setup.set(false);
+                        navigate_to(NavSection::Drives, TimelineFilter::Library);
+                    })
+                />
+            })}
+
+            {move || show_diagnostics.get().then(|| view! {
+                <DiagnosticsModal
+                    on_close=Callback::new(move |_| show_diagnostics.set(false))
+                    on_open_setup=Callback::new(move |_| {
+                        show_diagnostics.set(false);
+                        show_setup.set(true);
+                    })
+                />
+            })}
+        </div>
+    }
+}

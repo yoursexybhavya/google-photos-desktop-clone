@@ -57,7 +57,7 @@ fn main() {
 
     if smoke_mode {
         let media_count: i64 = db
-            .query_row("SELECT COUNT(*) FROM media_items WHERE is_trashed = 0", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM media_items WHERE is_trashed = 0 AND is_hidden_companion = 0 AND presence_state != 'missing'", [], |r| r.get(0))
             .unwrap_or(0);
         let online_vols: i64 = db
             .query_row("SELECT COUNT(*) FROM volumes WHERE is_external = 1 AND is_online = 1", [], |r| r.get(0))
@@ -272,6 +272,9 @@ fn main() {
             commands_timeline::albums_add_items,
             commands_timeline::albums_remove_items,
             commands_timeline::albums_get_items,
+            commands_timeline::albums_get_overview,
+            commands_timeline::albums_get_folder_items,
+            commands_timeline::albums_save_folder_as_album,
             commands_timeline::collections_get_counts,
             commands_timeline::export_pick_destination,
             commands_timeline::export_album,

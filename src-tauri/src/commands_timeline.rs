@@ -1,10 +1,10 @@
 use crate::db::AppState;
 use crate::media_server::{media_url, pick_cached_cover_id, thumb_cache_path};
 use crate::models::{
-    AlbumRecord, CopyImageResult, DownloadItemResult, ExifDetails, ExtractLocationResult,
-    ExtractedLocationCandidate, MediaDetail, RevealInFinderResult, SetMediaLocationInput,
-    SmartCollectionCounts, StackMemberDetail, TimelineBucket, TimelineItemDescriptor,
-    TimelineLevelSummary, UpdateMediaMetadataInput,
+    AlbumRecord, AlbumsOverview, CopyImageResult, DownloadItemResult, ExifDetails,
+    ExtractLocationResult, ExtractedLocationCandidate, FolderAlbumRecord, MediaDetail,
+    RevealInFinderResult, SetMediaLocationInput, SmartCollectionCounts, StackMemberDetail,
+    TimelineBucket, TimelineItemDescriptor, TimelineLevelSummary, UpdateMediaMetadataInput,
 };
 use base64::Engine as _;
 use chrono::Utc;
@@ -1379,6 +1379,256 @@ pub fn collections_get_counts(state: State<'_, AppState>) -> Result<SmartCollect
         },
     )
     .map_err(|e| e.to_string())
+}
+
+pub fn discover_folder_albums_conn(conn: &Connection, port: u16, tok: &str) -> Vec<FolderAlbumRecord> {
+    struct Acc {
+        volume_id: String,
+        volume_name: String,
+        rel_prefix: String,
+        title: String,
+        parent: String,
+        count: i64,
+        cover_id: Option<String>,
+        cover_edited: Option<i64>,
+        latest_ts: Option<i64>,
+    }
+    let mut map: std::collections::HashMap<String, Acc> = std::collections::HashMap::new();
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT m.media_id, m.volume_id, v.display_name, m.relative_path, m.capture_ts_utc, m.last_edited_at
+         FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
+         WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing'",
+    ) else {
+        return Vec::new();
+    };
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, Option<i64>>(5)?,
+            ))
+        })
+        .ok();
+    if let Some(it) = rows {
+        for (mid, vid, vname, rel, ts, ed) in it.flatten() {
+            let trimmed = rel.trim_start_matches('/');
+            let parts: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+            if parts.len() <= 1 {
+                continue;
+            }
+            let first = parts[0];
+            if matches!(
+                first,
+                "_Exact Duplicates Archive" | ".Trashes" | ".Trash" | ".Spotlight-V100" | "$RECYCLE.BIN"
+            ) || first.starts_with('.')
+            {
+                continue;
+            }
+            // Group depth-2 folder when nested (e.g. Weddings/Trinkle Bhua, Takeout/Trip), else depth-1
+            let (rel_prefix, title, parent) = if parts.len() >= 3 {
+                (
+                    format!("{}/{}", parts[0], parts[1]),
+                    parts[1].to_string(),
+                    parts[0].to_string(),
+                )
+            } else {
+                (parts[0].to_string(), parts[0].to_string(), String::new())
+            };
+            let key = format!("{vid}||{rel_prefix}");
+            let entry = map.entry(key).or_insert_with(|| Acc {
+                volume_id: vid,
+                volume_name: vname,
+                rel_prefix,
+                title,
+                parent,
+                count: 0,
+                cover_id: None,
+                cover_edited: None,
+                latest_ts: None,
+            });
+            entry.count += 1;
+            let newer = match (entry.latest_ts, ts) {
+                (None, Some(_)) => true,
+                (Some(cur), Some(cand)) => cand > cur,
+                _ => entry.cover_id.is_none(),
+            };
+            if newer {
+                entry.latest_ts = ts.or(entry.latest_ts);
+                entry.cover_id = Some(mid);
+                entry.cover_edited = ed;
+            }
+        }
+    }
+    let mut out: Vec<FolderAlbumRecord> = map
+        .into_iter()
+        .filter(|(_, a)| a.count >= 2)
+        .map(|(folder_key, a)| {
+            let subtitle = if a.parent.is_empty() {
+                a.volume_name.clone()
+            } else {
+                format!("{} · {}", a.parent, a.volume_name)
+            };
+            FolderAlbumRecord {
+                folder_key,
+                volume_id: a.volume_id,
+                volume_name: a.volume_name,
+                rel_prefix: a.rel_prefix,
+                title: a.title,
+                subtitle,
+                item_count: a.count,
+                cover_thumb_url: a
+                    .cover_id
+                    .as_ref()
+                    .map(|id| media_url(port, tok, id, "grid", false, a.cover_edited)),
+                latest_ts: a.latest_ts,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| b.item_count.cmp(&a.item_count).then_with(|| a.title.cmp(&b.title)));
+    out.truncate(80);
+    out
+}
+
+#[tauri::command]
+pub fn albums_get_overview(state: State<'_, AppState>) -> Result<AlbumsOverview, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let port = state.media_port;
+    let tok = &state.media_token;
+    let mut stmt = conn
+        .prepare(
+            "SELECT a.album_id, a.title, a.description, a.cover_media_id, a.sort_mode, a.created_at, a.updated_at,
+                    COUNT(CASE WHEN m.is_trashed = 0 THEN 1 ELSE NULL END) AS item_count,
+                    (SELECT ai2.media_id FROM album_items ai2 JOIN media_items m2 ON m2.media_id = ai2.media_id
+                     WHERE ai2.album_id = a.album_id AND m2.is_trashed = 0 ORDER BY ai2.sort_order ASC, ai2.added_at ASC LIMIT 1) AS first_media_id,
+                    (SELECT m3.is_trashed FROM media_items m3 WHERE m3.media_id = a.cover_media_id) AS cover_trashed
+             FROM albums a LEFT JOIN album_items ai ON ai.album_id = a.album_id LEFT JOIN media_items m ON m.media_id = ai.media_id
+             WHERE a.is_smart = 0 GROUP BY a.album_id ORDER BY a.updated_at DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            let explicit: Option<String> = r.get(3)?;
+            let first: Option<String> = r.get(8)?;
+            let trashed: i64 = r.get::<_, Option<i64>>(9)?.unwrap_or(0);
+            let eff = if explicit.is_some() && trashed == 0 { explicit } else { first };
+            Ok(AlbumRecord {
+                album_id: r.get(0)?,
+                title: r.get(1)?,
+                description: r.get(2)?,
+                cover_thumb_url: eff.as_ref().map(|id| media_url(port, tok, id, "grid", false, None)),
+                cover_media_id: eff,
+                sort_mode: r.get(4)?,
+                created_at: r.get(5)?,
+                updated_at: r.get(6)?,
+                item_count: r.get(7)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let virtual_albums: Vec<AlbumRecord> = rows.filter_map(Result::ok).collect();
+    let folder_albums = discover_folder_albums_conn(&conn, port, tok);
+    drop(stmt);
+    drop(conn);
+    let smart_counts = collections_get_counts(state)?;
+    Ok(AlbumsOverview {
+        virtual_albums,
+        folder_albums,
+        smart_counts,
+    })
+}
+
+#[tauri::command]
+pub fn albums_get_folder_items(
+    state: State<'_, AppState>,
+    folder_key: String,
+    limit: Option<i64>,
+) -> Result<Vec<TimelineItemDescriptor>, String> {
+    let Some((vol_id, rel_prefix)) = folder_key.split_once("||") else {
+        return Err("Invalid folder key".to_string());
+    };
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let port = state.media_port;
+    let tok = &state.media_token;
+    let pat = format!("{}/%", rel_prefix.trim_start_matches('/').trim_end_matches('/'));
+    let lim = limit.unwrap_or(5000).clamp(1, 20000);
+    let mut stmt = conn
+        .prepare(
+            "SELECT m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.aspect_ratio, m.media_type,
+                    m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms, m.last_edited_at,
+                    CASE WHEN m.stack_id IS NOT NULL THEN (SELECT COUNT(*) FROM media_items s WHERE s.stack_id = m.stack_id AND s.is_trashed = 0) ELSE 1 END
+             FROM media_items m
+             WHERE m.volume_id = ?1 AND m.relative_path LIKE ?2 AND m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing'
+             ORDER BY m.capture_ts_utc IS NULL ASC, m.capture_ts_utc DESC, m.media_id DESC LIMIT ?3",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![vol_id, &pat, lim], |r| {
+            let id: String = r.get(0)?;
+            let ar: f64 = r.get::<_, f64>(3).unwrap_or(1.0);
+            let ed: Option<i64> = r.get(10)?;
+            Ok(TimelineItemDescriptor {
+                thumb_url: media_url(port, tok, &id, "grid", false, ed),
+                id,
+                ts: r.get(1)?,
+                tz_offset_sec: r.get(2)?,
+                ar: if ar > 0.0 { ar } else { 1.0 },
+                media_type: r.get(4)?,
+                stack_id: r.get(5)?,
+                stack_count: r.get::<_, i64>(11)?.max(1),
+                live_companion_id: r.get(6)?,
+                is_fav: r.get::<_, i64>(7)? != 0,
+                is_offline: r.get::<_, String>(8)? != "online",
+                duration_ms: r.get(9)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rows.filter_map(Result::ok).collect())
+}
+
+#[tauri::command]
+pub fn albums_save_folder_as_album(
+    state: State<'_, AppState>,
+    folder_key: String,
+    title: String,
+) -> Result<String, String> {
+    let Some((vol_id, rel_prefix)) = folder_key.split_once("||") else {
+        return Err("Invalid folder key".to_string());
+    };
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let pat = format!("{}/%", rel_prefix.trim_start_matches('/').trim_end_matches('/'));
+    let mut stmt = conn
+        .prepare(
+            "SELECT media_id FROM media_items
+             WHERE volume_id = ?1 AND relative_path LIKE ?2 AND is_trashed = 0 AND is_hidden_companion = 0 AND presence_state != 'missing'
+             ORDER BY capture_ts_utc ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let ids: Vec<String> = stmt
+        .query_map(params![vol_id, &pat], |r| r.get(0))
+        .map_err(|e| e.to_string())?
+        .filter_map(Result::ok)
+        .collect();
+    drop(stmt);
+
+    let album_id = uuid::Uuid::new_v4().to_string();
+    let now = Utc::now().timestamp_millis();
+    let clean = if title.trim().is_empty() { rel_prefix } else { title.trim() };
+    conn.execute(
+        "INSERT INTO albums (album_id, title, description, cover_media_id, sort_mode, is_smart, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, 'date_asc', 0, ?5, ?5)",
+        params![&album_id, clean, format!("Imported folder album: {rel_prefix}"), ids.first().cloned(), now],
+    )
+    .map_err(|e| e.to_string())?;
+    for (idx, mid) in ids.iter().enumerate() {
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO album_items (album_id, media_id, sort_order, added_at) VALUES (?1, ?2, ?3, ?4)",
+            params![&album_id, mid, idx as i64, now],
+        );
+    }
+    Ok(album_id)
 }
 
 #[tauri::command]

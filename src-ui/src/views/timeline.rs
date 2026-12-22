@@ -1,0 +1,613 @@
+use leptos::prelude::*;
+use std::collections::{HashMap, HashSet};
+use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::spawn_local;
+
+use crate::icons::Icon;
+use crate::models::{
+    TimelineBrowseLevel, TimelineBucket, TimelineFilter, TimelineGridMode, TimelineItemDescriptor,
+    TimelineLevelSummary,
+};
+use crate::tauri::{format_comma_int, format_duration, tauri_invoke, tauri_invoke_unit};
+use crate::views::albums::AddToAlbumModal;
+use crate::wasm_dsp::{
+    estimate_bucket_height, get_effective_row_height, pack_day_groups, DayGroup,
+};
+
+#[derive(Clone, PartialEq)]
+struct BucketLayout {
+    bucket: TimelineBucket,
+    top: f64,
+    height: f64,
+}
+
+#[component]
+pub fn TimelineView(
+    filter: Signal<TimelineFilter>,
+    grid_mode: Signal<TimelineGridMode>,
+    browse_level: Signal<TimelineBrowseLevel>,
+    row_height: Signal<f64>,
+    refresh_tick: Signal<u64>,
+    on_set_browse_level: Callback<TimelineBrowseLevel>,
+    #[prop(into)] on_open_lightbox: Callback<(String, Vec<String>)>,
+    #[prop(into)] on_mutated: Callback<()>,
+    #[prop(into)] on_open_drives: Callback<()>,
+) -> impl IntoView {
+    let buckets = RwSignal::new(Vec::<TimelineBucket>::new());
+    let bucket_items = RwSignal::new(HashMap::<String, Vec<TimelineItemDescriptor>>::new());
+    let in_flight = RwSignal::new(HashSet::<String>::new());
+    let failed_keys = RwSignal::new(HashSet::<String>::new());
+    let level_summaries = RwSignal::new(Vec::<TimelineLevelSummary>::new());
+    let loading_buckets = RwSignal::new(true);
+    let timeline_error = RwSignal::new(None::<String>);
+    let selected_ids = RwSignal::new(HashSet::<String>::new());
+    let show_album_modal = RwSignal::new(false);
+    let hovered_scrubber = RwSignal::new(None::<String>);
+
+    let scroll_el_ref = NodeRef::<leptos::html::Div>::new();
+    let scroll_top = RwSignal::new(0.0f64);
+    let vp_height = RwSignal::new(820.0f64);
+    let vp_width = RwSignal::new(1080.0f64);
+
+    let measure_scroll_el = move || {
+        let Some(el) = scroll_el_ref.get_untracked() else {
+            return;
+        };
+        let html: &web_sys::HtmlElement = &el;
+        let rect = html.get_bounding_client_rect();
+        if rect.width() > 80.0 {
+            let w = (rect.width() - 44.0).max(240.0);
+            if (vp_width.get_untracked() - w).abs() > 2.0 {
+                vp_width.set(w);
+            }
+        }
+        if rect.height() > 80.0 && (vp_height.get_untracked() - rect.height()).abs() > 2.0 {
+            vp_height.set(rect.height());
+        }
+    };
+
+    // Re-measure whenever scroll element attaches or browse level changes
+    Effect::new(move |_| {
+        let _ = scroll_el_ref.get();
+        let _ = browse_level.get();
+        let _ = buckets.get();
+        measure_scroll_el();
+    });
+
+    // Window resize listener so justified rows reflow smoothly when window resizes
+    let resize_cb = StoredValue::new_local(None::<Closure<dyn FnMut()>>);
+    Effect::new(move |_| {
+        let Some(win) = web_sys::window() else {
+            return;
+        };
+        let cb = Closure::<dyn FnMut()>::new(move || measure_scroll_el());
+        let _ = win.add_event_listener_with_callback("resize", cb.as_ref().unchecked_ref());
+        resize_cb.set_value(Some(cb));
+    });
+    on_cleanup(move || {
+        resize_cb.update_value(|opt| {
+            if let Some(c) = opt.take() {
+                if let Some(win) = web_sys::window() {
+                    let _ = win.remove_event_listener_with_callback("resize", c.as_ref().unchecked_ref());
+                }
+            }
+        });
+    });
+
+    // Reload buckets or level summaries when filter, browse_level, or refresh_tick changes
+    Effect::new(move |_| {
+        let f = filter.get();
+        let lvl = browse_level.get();
+        let _ = refresh_tick.get();
+        loading_buckets.set(true);
+        timeline_error.set(None);
+        bucket_items.set(HashMap::new());
+        in_flight.set(HashSet::new());
+        failed_keys.set(HashSet::new());
+        selected_ids.set(HashSet::new());
+
+        spawn_local(async move {
+            let f_str = f.as_str().to_string();
+            if matches!(lvl, TimelineBrowseLevel::Years | TimelineBrowseLevel::Months) {
+                match tauri_invoke::<_, Vec<TimelineLevelSummary>>(
+                    "timeline_get_level_summaries",
+                    &serde_json::json!({ "level": lvl.as_str(), "viewFilter": f_str }),
+                )
+                .await
+                {
+                    Ok(sums) => level_summaries.set(sums),
+                    Err(e) => timeline_error.set(Some(e)),
+                }
+            }
+            match tauri_invoke::<_, Vec<TimelineBucket>>(
+                "timeline_get_buckets",
+                &serde_json::json!({ "viewFilter": f.as_str() }),
+            )
+            .await
+            {
+                Ok(b) => buckets.set(b),
+                Err(e) => {
+                    timeline_error.set(Some(e));
+                    buckets.set(Vec::new());
+                }
+            }
+            loading_buckets.set(false);
+        });
+    });
+
+    let layout_info = Memo::new(move |_| {
+        let b_list = buckets.get();
+        let loaded = bucket_items.get();
+        let w = vp_width.get();
+        let rh = get_effective_row_height(browse_level.get(), row_height.get());
+        let gm = grid_mode.get();
+        let headerless = browse_level.get() == TimelineBrowseLevel::All;
+
+        let mut cursor = 0.0f64;
+        let mut layouts = Vec::with_capacity(b_list.len());
+        let mut packed_map: HashMap<String, (Vec<DayGroup>, i32)> = HashMap::new();
+
+        for b in b_list {
+            let h = if let Some(items) = loaded.get(&b.bucket_key) {
+                let (groups, total_h) = pack_day_groups(items, w, rh, 3.0, gm, headerless);
+                let out_h = (total_h as f64).max(40.0);
+                packed_map.insert(b.bucket_key.clone(), (groups, total_h));
+                out_h
+            } else {
+                estimate_bucket_height(b.count, w, rh, gm, headerless)
+            };
+            layouts.push(BucketLayout {
+                bucket: b,
+                top: cursor,
+                height: h,
+            });
+            cursor += h;
+        }
+        (layouts, cursor, packed_map)
+    });
+
+    // Fetch visible buckets (+/- 1 neighbor buffer)
+    Effect::new(move |_| {
+        let lvl = browse_level.get();
+        if matches!(lvl, TimelineBrowseLevel::Years | TimelineBrowseLevel::Months) {
+            return;
+        }
+        let f = filter.get();
+        let (layouts, _, _) = layout_info.get();
+        if layouts.is_empty() {
+            return;
+        }
+        let top = scroll_top.get();
+        let vh = vp_height.get();
+        let win_start = (top - vh).max(0.0);
+        let win_end = top + vh * 2.0;
+
+        let mut vis_indices = Vec::new();
+        for (i, bl) in layouts.iter().enumerate() {
+            if bl.top + bl.height >= win_start && bl.top <= win_end {
+                vis_indices.push(i);
+            }
+        }
+        if vis_indices.is_empty() {
+            vis_indices.push(0);
+        }
+        let first_idx = vis_indices.first().copied().unwrap_or(0).saturating_sub(1);
+        let last_idx = (vis_indices.last().copied().unwrap_or(0) + 1).min(layouts.len().saturating_sub(1));
+
+        let loaded_now = bucket_items.get_untracked();
+        let inflight_now = in_flight.get_untracked();
+        let failed_now = failed_keys.get_untracked();
+
+        for i in first_idx..=last_idx {
+            let b = &layouts[i].bucket;
+            let key = b.bucket_key.clone();
+            if loaded_now.contains_key(&key) || inflight_now.contains(&key) || failed_now.contains(&key) {
+                continue;
+            }
+            in_flight.update(|s| {
+                s.insert(key.clone());
+            });
+            let offset = b.start_offset;
+            let limit = b.count.clamp(1, 2000);
+            let f_str = f.as_str().to_string();
+            spawn_local(async move {
+                match tauri_invoke::<_, Vec<TimelineItemDescriptor>>(
+                    "timeline_get_range",
+                    &serde_json::json!({
+                        "offset": offset,
+                        "limit": limit,
+                        "viewFilter": f_str,
+                    }),
+                )
+                .await
+                {
+                    Ok(items) => {
+                        bucket_items.update(|map| {
+                            map.insert(key.clone(), items);
+                        });
+                    }
+                    Err(e) => {
+                        web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(&format!(
+                            "timeline_get_range({key}) failed: {e}"
+                        )));
+                        failed_keys.update(|s| {
+                            s.insert(key.clone());
+                        });
+                        timeline_error.set(Some(e));
+                    }
+                }
+                in_flight.update(|s| {
+                    s.remove(&key);
+                });
+            });
+        }
+    });
+
+    let total_count_memo = Memo::new(move |_| -> i64 {
+        buckets.get().iter().map(|b| b.count).sum()
+    });
+
+    let all_ordered_ids = Memo::new(move |_| -> Vec<String> {
+        let (layouts, _, _) = layout_info.get();
+        let loaded = bucket_items.get();
+        let mut out = Vec::new();
+        for l in &layouts {
+            if let Some(items) = loaded.get(&l.bucket.bucket_key) {
+                for it in items {
+                    out.push(it.id.clone());
+                }
+            }
+        }
+        out
+    });
+
+    let run_bulk = move |cmd: &'static str, value: bool| {
+        let ids: Vec<String> = selected_ids.get_untracked().into_iter().collect();
+        if ids.is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            if tauri_invoke_unit(cmd, &serde_json::json!({ "mediaIds": ids, "value": value })).await.is_ok() {
+                selected_ids.set(HashSet::new());
+                on_mutated.run(());
+            }
+        });
+    };
+
+    view! {
+        <div class="timeline-root" data-testid="timeline-view">
+            {move || timeline_error.get().map(|err| view! {
+                <div class="note error" style="margin:12px 18px 0">{format!("Timeline load error: {err}")}</div>
+            })}
+
+            {move || {
+                let sel_count = selected_ids.get().len();
+                (sel_count > 0).then(|| {
+                    let is_trash = filter.get() == TimelineFilter::Trash;
+                    view! {
+                        <div class="selection-bar show" data-testid="timeline-selection-bar">
+                            <span class="sb-count">{format!("{sel_count} selected")}</span>
+                            <span class="sb-sep" />
+                            <button type="button" on:click=move |_| run_bulk("timeline_set_favorite", true)>
+                                <Icon name="star" size=14 />"Favorite"
+                            </button>
+                            <button type="button" data-testid="selection-add-album-btn" on:click=move |_| show_album_modal.set(true)>
+                                <Icon name="plus" size=14 />"Add to Album"
+                            </button>
+                            <button type="button" on:click=move |_| run_bulk("timeline_set_archived", true)>
+                                <Icon name="archive" size=14 />"Archive"
+                            </button>
+                            <button
+                                type="button"
+                                class="danger"
+                                on:click=move |_| run_bulk("timeline_set_trashed", !is_trash)
+                            >
+                                <Icon name="trash" size=14 />
+                                {if is_trash { "Restore" } else { "Trash" }}
+                            </button>
+                            <button type="button" on:click=move |_| selected_ids.set(HashSet::new())>"Clear"</button>
+                        </div>
+                    }
+                })
+            }}
+
+            {move || {
+                let lvl = browse_level.get();
+                if matches!(lvl, TimelineBrowseLevel::Years | TimelineBrowseLevel::Months) {
+                    let sums = level_summaries.get();
+                    if sums.is_empty() && loading_buckets.get() {
+                        return view! { <div class="main-scroll"><div class="timeline-loading-state">"Loading timeline…"</div></div> }.into_any();
+                    }
+                    if sums.is_empty() {
+                        return view! {
+                            <div class="main-scroll">
+                                <div class="empty-state"><div class="es-title">"Nothing in this view yet"</div>"Try switching filters or scanning a drive."</div>
+                            </div>
+                        }.into_any();
+                    }
+                    return view! {
+                        <div class="main-scroll">
+                            <div class="timeline-summary-grid" data-testid="timeline-level-grid">
+                                {sums.into_iter().map(|s| {
+                                    let fmk = s.first_month_key.clone();
+                                    let lvl_cur = lvl;
+                                    view! {
+                                        <button
+                                            type="button"
+                                            class="timeline-summary-card"
+                                            on:click=move |_| {
+                                                let target_lvl = if lvl_cur == TimelineBrowseLevel::Years {
+                                                    TimelineBrowseLevel::Months
+                                                } else {
+                                                    TimelineBrowseLevel::Days
+                                                };
+                                                on_set_browse_level.run(target_lvl);
+                                                if target_lvl == TimelineBrowseLevel::Days {
+                                                    let mk = fmk.clone();
+                                                    let (layouts, _, _) = layout_info.get_untracked();
+                                                    if let Some(found) = layouts.iter().find(|l| l.bucket.bucket_key == mk) {
+                                                        scroll_top.set(found.top);
+                                                        if let Some(el) = scroll_el_ref.get() {
+                                                            let h: &web_sys::HtmlElement = &el;
+                                                            h.set_scroll_top(found.top as i32);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        >
+                                            {match s.cover_thumb_url {
+                                                Some(u) => view! { <img src=u loading="lazy" alt="" /> }.into_any(),
+                                                None => view! { <div class="tsc-placeholder" /> }.into_any(),
+                                            }}
+                                            <div class="tsc-overlay">
+                                                <span class="tsc-label">{s.label}</span>
+                                                <span class="tsc-count tnum">{format_comma_int(s.count)}</span>
+                                            </div>
+                                        </button>
+                                    }
+                                }).collect_view()}
+                            </div>
+                        </div>
+                    }.into_any();
+                }
+
+                let is_empty = buckets.get().is_empty();
+                if loading_buckets.get() && is_empty {
+                    return view! { <div class="main-scroll"><div class="timeline-loading-state">"Loading timeline…"</div></div> }.into_any();
+                }
+                if is_empty {
+                    return view! {
+                        <div class="main-scroll">
+                            <div class="empty-state" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
+                                <div>
+                                    <div class="es-title">{format!("No items in {}", filter.get().label())}</div>
+                                    <div>"Connect an external drive or add a folder to scan."</div>
+                                </div>
+                                <button type="button" class="btn btn-sm btn-primary" on:click=move |_| on_open_drives.run(())>
+                                    <Icon name="drives" size=14 />"Open Drives & Devices"
+                                </button>
+                            </div>
+                        </div>
+                    }.into_any();
+                }
+
+                // Persistent scroll container so scrolling & bucket hydration never tear down scroll_el_ref
+                view! {
+                    <div class="timeline-stage">
+                        <div
+                            node_ref=scroll_el_ref
+                            class="timeline-scroll"
+                            on:scroll=move |ev| {
+                                if let Some(target) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok()) {
+                                    scroll_top.set(target.scroll_top() as f64);
+                                    let rect = target.get_bounding_client_rect();
+                                    if rect.width() > 80.0 {
+                                        let w = (rect.width() - 44.0).max(240.0);
+                                        if (vp_width.get_untracked() - w).abs() > 2.0 {
+                                            vp_width.set(w);
+                                        }
+                                    }
+                                    if rect.height() > 80.0 {
+                                        vp_height.set(rect.height());
+                                    }
+                                }
+                            }
+                        >
+                            <div
+                                class="timeline-canvas"
+                                style=move || format!("height:{:.0}px", layout_info.get().1)
+                            >
+                                {move || {
+                                    let (layouts, _, packed_map) = layout_info.get();
+                                    let top = scroll_top.get();
+                                    let vh = vp_height.get();
+                                    let overscan = vh * 1.1;
+                                    let vis_min = (top - overscan).max(0.0);
+                                    let vis_max = top + vh + overscan;
+                                    let ord_ids = all_ordered_ids.get();
+
+                                    layouts
+                                        .into_iter()
+                                        .enumerate()
+                                        .filter(|(_, bl)| bl.top + bl.height >= vis_min && bl.top <= vis_max)
+                                        .map(|(bidx, bl)| {
+                                            let bkey = bl.bucket.bucket_key.clone();
+                                            let blabel = bl.bucket.label.clone();
+                                            let bcount = bl.bucket.count;
+                                            let packed = packed_map.get(&bkey).cloned();
+                                            let ord_for_bucket = ord_ids.clone();
+
+                                            view! {
+                                                <div
+                                                    class="timeline-bucket"
+                                                    data-bucket=bkey
+                                                    style=format!("position:absolute;top:{:.0}px;left:0;right:0;height:{:.0}px", bl.top, bl.height)
+                                                >
+                                                    {match packed {
+                                                        None => view! {
+                                                            <div class="bucket-placeholder">
+                                                                <span>{format!("{blabel} · {} items…", format_comma_int(bcount))}</span>
+                                                            </div>
+                                                        }.into_any(),
+                                                        Some((groups, _)) => {
+                                                            let mut group_top = 0i32;
+                                                            view! {
+                                                                <div>
+                                                                    {groups.into_iter().map(|g| {
+                                                                        let y_base = group_top;
+                                                                        group_top += g.total_height;
+                                                                        let show_head = !g.label.is_empty();
+                                                                        let row_y_offset = if show_head { 38 } else { 0 };
+                                                                        let group_count: usize = g.rows.iter().map(|r| r.boxes.len()).sum();
+                                                                        let ord = ord_for_bucket.clone();
+                                                                        view! {
+                                                                            <div class="day-group" style=format!("top:{y_base}px;height:{}px", g.total_height)>
+                                                                                {show_head.then(|| view! {
+                                                                                    <div class="day-header">
+                                                                                        <span>{g.label.clone()}</span>
+                                                                                        <span class="dh-count">{format_comma_int(group_count as i64)}</span>
+                                                                                    </div>
+                                                                                })}
+                                                                                {g.rows.into_iter().flat_map(|row| row.boxes).map(move |bx| {
+                                                                                    let it = bx.item;
+                                                                                    let iid_click = it.id.clone();
+                                                                                    let iid_sel = it.id.clone();
+                                                                                    let iid_cls = it.id.clone();
+                                                                                    let iid_chk = it.id.clone();
+                                                                                    let is_stk = it.stack_count > 1;
+                                                                                    let ord2 = ord.clone();
+                                                                                    let top_px = row_y_offset + bx.y;
+                                                                                    view! {
+                                                                                        <div
+                                                                                            data-testid=format!("tl-tile-{bidx}")
+                                                                                            class=move || {
+                                                                                                let mut c = String::from("photo-tile");
+                                                                                                if selected_ids.get().contains(&iid_cls) {
+                                                                                                    c.push_str(" is-selected");
+                                                                                                }
+                                                                                                if is_stk {
+                                                                                                    c.push_str(" is-stacked");
+                                                                                                }
+                                                                                                c
+                                                                                            }
+                                                                                            style=format!("left:{}px;top:{}px;width:{}px;height:{}px", bx.x, top_px, bx.width, bx.height)
+                                                                                            on:click=move |_| on_open_lightbox.run((iid_click.clone(), ord2.clone()))
+                                                                                        >
+                                                                                            <img src=it.thumb_url loading="lazy" decoding="async" alt="" />
+                                                                                            <button
+                                                                                                type="button"
+                                                                                                class=move || if selected_ids.get().contains(&iid_chk) { "tile-select is-on" } else { "tile-select" }
+                                                                                                aria-label="Select item"
+                                                                                                on:click=move |ev| {
+                                                                                                    ev.stop_propagation();
+                                                                                                    selected_ids.update(|s| {
+                                                                                                        if !s.insert(iid_sel.clone()) {
+                                                                                                            s.remove(&iid_sel);
+                                                                                                        }
+                                                                                                    });
+                                                                                                }
+                                                                                            />
+                                                                                            {(it.media_type == "video" || it.stack_count > 1 || it.is_fav).then(|| view! {
+                                                                                                <div class="tile-badges">
+                                                                                                    {(it.media_type == "video").then(|| view! {
+                                                                                                        <span class="tile-badge video">{format!("▶ {}", format_duration(it.duration_ms))}</span>
+                                                                                                    })}
+                                                                                                    {(it.stack_count > 1).then(|| view! {
+                                                                                                        <span class="tile-badge stack">{format!("×{}", it.stack_count)}</span>
+                                                                                                    })}
+                                                                                                    {it.is_fav.then(|| view! {
+                                                                                                        <span class="tile-badge">"★"</span>
+                                                                                                    })}
+                                                                                                </div>
+                                                                                            })}
+                                                                                            {it.is_offline.then(|| view! {
+                                                                                                <span class="offline-badge" title="Cached preview — drive offline"><Icon name="cloud" size=10 /></span>
+                                                                                            })}
+                                                                                        </div>
+                                                                                    }
+                                                                                }).collect_view()}
+                                                                            </div>
+                                                                        }
+                                                                    }).collect_view()}
+                                                                </div>
+                                                            }.into_any()
+                                                        }
+                                                    }}
+                                                </div>
+                                            }
+                                        })
+                                        .collect_view()
+                                }}
+                            </div>
+                        </div>
+
+                        {move || {
+                            let (layouts, _, _) = layout_info.get();
+                            (layouts.len() > 2).then(|| {
+                                let step = (layouts.len() / 24).max(1);
+                                let marks: Vec<(String, f64)> = layouts.iter().enumerate()
+                                    .filter(|(i, _)| i % step == 0)
+                                    .map(|(_, l)| {
+                                        let short_y: String = l.bucket.bucket_key.chars().take(4).collect();
+                                        let lbl = if short_y.chars().all(|c| c.is_ascii_digit()) && short_y.len() == 4 {
+                                            short_y
+                                        } else {
+                                            l.bucket.label.clone()
+                                        };
+                                        (lbl, l.top)
+                                    })
+                                    .collect();
+                                view! {
+                                    <div class="date-scrubber" aria-label="Date scrubber">
+                                        {hovered_scrubber.get().map(|lbl| view! { <div class="scrub-tooltip">{lbl}</div> })}
+                                        <div class="scrub-track">
+                                            {marks.into_iter().map(|(lbl, y_top)| {
+                                                let l1 = lbl.clone();
+                                                let l2 = lbl.clone();
+                                                let disp = lbl.clone();
+                                                view! {
+                                                    <button
+                                                        type="button"
+                                                        class="scrub-tick"
+                                                        title=l2
+                                                        on:mouseenter=move |_| hovered_scrubber.set(Some(l1.clone()))
+                                                        on:mouseleave=move |_| hovered_scrubber.set(None)
+                                                        on:click=move |_| {
+                                                            scroll_top.set(y_top);
+                                                            if let Some(el) = scroll_el_ref.get() {
+                                                                let h: &web_sys::HtmlElement = &el;
+                                                                h.set_scroll_top(y_top as i32);
+                                                            }
+                                                        }
+                                                    >{disp}</button>
+                                                }
+                                            }).collect_view()}
+                                        </div>
+                                    </div>
+                                }
+                            })
+                        }}
+                    </div>
+                }.into_any()
+            }}
+
+            <div class="sr-only" data-testid="timeline-total-count">{move || total_count_memo.get()}</div>
+
+            {move || show_album_modal.get().then(|| {
+                let ids: Vec<String> = selected_ids.get_untracked().into_iter().collect();
+                view! {
+                    <AddToAlbumModal
+                        media_ids=ids
+                        on_close=move |_| show_album_modal.set(false)
+                        on_done=move |_| {
+                            show_album_modal.set(false);
+                            selected_ids.set(HashSet::new());
+                            on_mutated.run(());
+                        }
+                    />
+                }
+            })}
+        </div>
+    }
+}

@@ -1,0 +1,616 @@
+use leptos::prelude::*;
+use std::collections::HashSet;
+use wasm_bindgen_futures::spawn_local;
+
+use crate::icons::Icon;
+use crate::models::{
+    FaceScanStatus, MergeCandidateRecord, PersonClusterRecord, PersonFaceSample,
+    TimelineGridMode, TimelineItemDescriptor,
+};
+use crate::tauri::{format_comma_int, tauri_call, tauri_invoke, tauri_invoke_unit, tauri_listen};
+use crate::wasm_dsp::pack_justified_rows;
+
+#[component]
+pub fn PeopleGridView(
+    #[prop(into)] on_open_lightbox: Callback<(String, Vec<String>)>,
+    #[prop(into)] on_mutated: Callback<()>,
+) -> impl IntoView {
+    let clusters = RwSignal::new(Vec::<PersonClusterRecord>::new());
+    let visible_limit = RwSignal::new(120usize);
+    let selected_id = RwSignal::new(None::<String>);
+    let show_pets = RwSignal::new(false);
+    let include_hidden = RwSignal::new(false);
+    let scan_status = RwSignal::new(None::<FaceScanStatus>);
+    let reclustering = RwSignal::new(false);
+    let resetting = RwSignal::new(false);
+    let status_msg = RwSignal::new(None::<String>);
+
+    let reload = move || {
+        let sp = show_pets.get_untracked();
+        let ih = include_hidden.get_untracked();
+        spawn_local(async move {
+            if let Ok(list) = tauri_invoke::<_, Vec<PersonClusterRecord>>(
+                "people_list_clusters",
+                &serde_json::json!({ "showPets": sp, "includeHidden": ih }),
+            )
+            .await
+            {
+                clusters.set(list);
+            }
+            if let Ok(st) = tauri_call::<FaceScanStatus>("people_get_scan_status").await {
+                scan_status.set(Some(st));
+            }
+        });
+    };
+
+    Effect::new(move |_| {
+        let _ = show_pets.get();
+        let _ = include_hidden.get();
+        reload();
+    });
+
+    let listener = StoredValue::new_local(tauri_listen::<FaceScanStatus>("people:scan-progress", move |st| {
+        let done = !st.running && st.faces_in_run > 0;
+        scan_status.set(Some(st));
+        if done {
+            reload();
+        }
+    }));
+    on_cleanup(move || listener.update_value(|v| *v = None));
+
+    view! {
+        <div class="page-scroll">
+            {move || {
+                if let Some(sid) = selected_id.get() {
+                    if let Some(cluster) = clusters.get_untracked().into_iter().find(|c| c.cluster_id == sid) {
+                        let all = clusters.get_untracked();
+                        return view! {
+                            <PersonDetailView
+                                cluster=cluster
+                                all_clusters=all
+                                on_back=move |_| { selected_id.set(None); reload(); }
+                                on_updated=move |focus| {
+                                    reload();
+                                    on_mutated.run(());
+                                    if let Some(fid) = focus {
+                                        selected_id.set(Some(fid));
+                                    }
+                                }
+                                on_open_lightbox=on_open_lightbox
+                            />
+                        }.into_any();
+                    }
+                }
+
+                view! {
+                    <div data-testid="people-grid-view" style="display:flex;flex-direction:column;gap:16px">
+                        <div class="page-head" style="margin-bottom:0">
+                            <div>
+                                <h2>"People & Pets"</h2>
+                                <div class="muted">"On-device Apple Vision & 5-point ArcFace face groups"</div>
+                            </div>
+                        </div>
+
+                        <div class="people-toolbar">
+                            <div class="people-filters">
+                                <label class="provider-row" style="cursor:pointer;width:auto">
+                                    <input
+                                        type="checkbox"
+                                        prop:checked=move || show_pets.get()
+                                        on:change=move |ev| show_pets.set(event_target_checked(&ev))
+                                    />
+                                    <span>"Pets"</span>
+                                </label>
+                                <label class="provider-row" style="cursor:pointer;width:auto">
+                                    <input
+                                        type="checkbox"
+                                        prop:checked=move || include_hidden.get()
+                                        on:change=move |ev| include_hidden.set(event_target_checked(&ev))
+                                    />
+                                    <span>"Show hidden"</span>
+                                </label>
+                                {move || {
+                                    let count = clusters.with(|v| v.len());
+                                    let faces_total = scan_status.with(|s| s.as_ref().map(|x| x.faces_total).unwrap_or(0));
+                                    (count > 0).then(|| view! {
+                                        <span class="people-summary-pill tnum">
+                                            {format!("{count} people · {} faces", format_comma_int(faces_total))}
+                                        </span>
+                                    })
+                                }}
+                            </div>
+
+                            {move || {
+                                let st = scan_status.get();
+                                let scanning = st.as_ref().map(|x| x.running).unwrap_or(false);
+                                let total_online = st.as_ref().map(|x| x.total_online_eligible).unwrap_or(0);
+                                let remaining_online = st.as_ref().map(|x| x.remaining_online).unwrap_or(0);
+                                let faces_total = st.as_ref().map(|x| x.faces_total).unwrap_or(0);
+                                view! {
+                                    <div class="people-actions">
+                                        {(faces_total > 0 && !scanning).then(|| view! {
+                                            <>
+                                                <button
+                                                    type="button"
+                                                    data-testid="people-recluster-btn"
+                                                    class="btn btn-sm"
+                                                    disabled=move || reclustering.get() || resetting.get()
+                                                    on:click=move |_| {
+                                                        reclustering.set(true);
+                                                        spawn_local(async move {
+                                                            let _ = tauri_call::<serde_json::Value>("people_recluster").await;
+                                                            reclustering.set(false);
+                                                            reload();
+                                                        });
+                                                    }
+                                                ><Icon name="people" size=14 />"Re-cluster"</button>
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-sm"
+                                                    disabled=move || resetting.get() || reclustering.get()
+                                                    on:click=move |_| {
+                                                        resetting.set(true);
+                                                        spawn_local(async move {
+                                                            if let Ok(ns) = tauri_call::<FaceScanStatus>("people_reset_scan").await {
+                                                                scan_status.set(Some(ns));
+                                                                status_msg.set(Some("Face index reset. Click Scan Faces to rebuild.".to_string()));
+                                                            }
+                                                            resetting.set(false);
+                                                            reload();
+                                                        });
+                                                    }
+                                                ><Icon name="refresh" size=14 />"Rebuild Faces"</button>
+                                            </>
+                                        })}
+
+                                        {if scanning {
+                                            view! {
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-danger btn-sm"
+                                                    on:click=move |_| spawn_local(async move {
+                                                        if let Ok(ns) = tauri_call::<FaceScanStatus>("people_stop_scan").await {
+                                                            scan_status.set(Some(ns));
+                                                        }
+                                                    })
+                                                >"Stop Scan"</button>
+                                            }.into_any()
+                                        } else {
+                                            view! {
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-accent-ghost"
+                                                    disabled=move || resetting.get() || (total_online > 0 && remaining_online == 0)
+                                                    on:click=move |_| {
+                                                        let inc = show_pets.get_untracked();
+                                                        spawn_local(async move {
+                                                            if let Ok(ns) = tauri_invoke::<_, FaceScanStatus>(
+                                                                "people_start_scan",
+                                                                &serde_json::json!({ "includePets": inc }),
+                                                            ).await {
+                                                                scan_status.set(Some(ns));
+                                                            }
+                                                        });
+                                                    }
+                                                >
+                                                    <Icon name="scan" size=15 />
+                                                    {if remaining_online > 0 {
+                                                        format!("Scan Faces ({} left)", format_comma_int(remaining_online))
+                                                    } else if total_online > 0 {
+                                                        "All Online Photos Scanned".to_string()
+                                                    } else {
+                                                        "Scan Faces (On-Device)".to_string()
+                                                    }}
+                                                </button>
+                                            }.into_any()
+                                        }}
+                                    </div>
+                                }
+                            }}
+                        </div>
+
+                        {move || {
+                            let st = scan_status.get();
+                            st.as_ref()
+                                .filter(|s| s.running || s.last_error.is_some() || s.unscanned_offline > 0 || (s.total_online_eligible > 0 && s.remaining_online > 0))
+                                .map(|s| {
+                                    let pct = if s.total_online_eligible > 0 {
+                                        ((s.scanned_online * 100) / s.total_online_eligible).clamp(0, 100)
+                                    } else {
+                                        0
+                                    };
+                                    view! {
+                                        <div class="people-scan-card">
+                                            <div class="psc-top">
+                                                <div class="psc-title">
+                                                    <strong>
+                                                        {if s.running {
+                                                            "Scanning faces locally with Apple Vision + 5-point ArcFace…".to_string()
+                                                        } else if s.remaining_online == 0 {
+                                                            "Face index up to date for connected drives".to_string()
+                                                        } else {
+                                                            format!("{} online photos waiting for face detection", format_comma_int(s.remaining_online))
+                                                        }}
+                                                    </strong>
+                                                    <span class="tnum muted">{format!("{} / {} ({pct}%)", format_comma_int(s.scanned_online), format_comma_int(s.total_online_eligible))}</span>
+                                                </div>
+                                                <div class="psc-bar"><div class=if s.running { "psc-fill is-active" } else { "psc-fill" } style=format!("width:{pct}%") /></div>
+                                                {(s.unscanned_offline > 0).then(|| view! {
+                                                    <div class="psc-sub">
+                                                        {format!("{} photos live on disconnected hard drives — existing face clusters stay cached locally.", format_comma_int(s.unscanned_offline))}
+                                                    </div>
+                                                })}
+                                                {s.last_error.clone().map(|e| view! { <div class="note error">{e}</div> })}
+                                            </div>
+                                        </div>
+                                    }
+                                })
+                        }}
+
+                        {move || status_msg.get().map(|m| view! { <div class="note good">{m}</div> })}
+
+                        {move || {
+                            let list = clusters.get();
+                            if list.is_empty() {
+                                view! { <div class="empty-state">"No face groups detected yet. Click “Scan Faces” above."</div> }.into_any()
+                            } else {
+                                let total_people = list.len();
+                                let cap = visible_limit.get().min(total_people);
+                                let shown: Vec<PersonClusterRecord> = list.into_iter().take(cap).collect();
+                                view! {
+                                    <>
+                                        <div class="people-grid">
+                                            {shown.into_iter().map(|c| {
+                                                let cid = c.cluster_id.clone();
+                                                let testid = format!("person-card-{}", c.cluster_id);
+                                                let init = c.name.as_deref().and_then(|n| n.chars().next()).unwrap_or('?').to_uppercase().to_string();
+                                                let name_lbl = c.name.clone().unwrap_or_else(|| if c.entity_type == "pet" { "Unnamed pet".to_string() } else { "Add a name".to_string() });
+                                                let is_unnamed = c.name.is_none();
+                                                view! {
+                                                    <button
+                                                        type="button"
+                                                        data-testid=testid
+                                                        class=if c.hide_mode != "none" { "person-card is-hidden-mode" } else { "person-card" }
+                                                        on:click=move |_| selected_id.set(Some(cid.clone()))
+                                                    >
+                                                        <div class="face-avatar">
+                                                            {match c.cover_face_url {
+                                                                Some(u) => view! { <img src=u alt="" /> }.into_any(),
+                                                                None => view! { <span class="face-avatar-fallback">{init}</span> }.into_any(),
+                                                            }}
+                                                        </div>
+                                                        <div class=if is_unnamed { "pc-name truncate is-unnamed" } else { "pc-name truncate" }>{name_lbl}</div>
+                                                        <div class="pc-sub tnum">{format!("{} faces", c.face_count)}</div>
+                                                    </button>
+                                                }
+                                            }).collect_view()}
+                                        </div>
+                                        {(cap < total_people).then(|| view! {
+                                            <div style="display:flex;justify-content:center;padding:8px 0">
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-sm"
+                                                    on:click=move |_| visible_limit.update(|n| *n += 180)
+                                                >
+                                                    {format!("Show More People ({cap} / {total_people})")}
+                                                </button>
+                                            </div>
+                                        })}
+                                    </>
+                                }.into_any()
+                            }
+                        }}
+                    </div>
+                }.into_any()
+            }}
+        </div>
+    }
+}
+
+#[component]
+fn PersonDetailView(
+    cluster: PersonClusterRecord,
+    all_clusters: Vec<PersonClusterRecord>,
+    #[prop(into)] on_back: Callback<()>,
+    #[prop(into)] on_updated: Callback<Option<String>>,
+    #[prop(into)] on_open_lightbox: Callback<(String, Vec<String>)>,
+) -> impl IntoView {
+    let tab = RwSignal::new("photos");
+    let items = RwSignal::new(Vec::<TimelineItemDescriptor>::new());
+    let faces = RwSignal::new(Vec::<PersonFaceSample>::new());
+    let selected_faces = RwSignal::new(HashSet::<String>::new());
+    let name_input = RwSignal::new(cluster.name.clone().unwrap_or_default());
+    let merge_prompt = RwSignal::new(None::<(PersonClusterRecord, String)>);
+    let merge_picker_open = RwSignal::new(false);
+    let merge_candidates = RwSignal::new(Vec::<MergeCandidateRecord>::new());
+    let merge_search = RwSignal::new(String::new());
+    let selected_merge_ids = RwSignal::new(HashSet::<String>::new());
+
+    let cid = cluster.cluster_id.clone();
+    let cid_load = cid.clone();
+    let load_all = Callback::new(move |_: ()| {
+        let id = cid_load.clone();
+        spawn_local(async move {
+            if let Ok(m) = tauri_invoke::<_, Vec<TimelineItemDescriptor>>("people_get_media", &serde_json::json!({ "clusterId": id })).await {
+                items.set(m);
+            }
+            if let Ok(f) = tauri_invoke::<_, Vec<PersonFaceSample>>("people_get_faces", &serde_json::json!({ "clusterId": id })).await {
+                faces.set(f);
+            }
+        });
+    });
+
+    Effect::new(move |_| {
+        load_all.run(());
+    });
+
+    let cid_ren = cid.clone();
+    let cid_merge = cid.clone();
+    let cid_pick = cid.clone();
+    let cid_split = cid.clone();
+    let cid_hide = cid.clone();
+    let cid_batch = cid.clone();
+    let cluster_self = StoredValue::new(cluster.clone());
+
+    view! {
+        <div data-testid="person-detail-view" style="display:flex;flex-direction:column;gap:14px">
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
+                <div style="display:flex;align-items:center;gap:12px">
+                    <button type="button" class="back-link" on:click=move |_| on_back.run(())>
+                        <Icon name="chevronLeft" size=15 />"People"
+                    </button>
+                    <div class="face-avatar" style="width:48px;height:48px;margin:0">
+                        {cluster.cover_face_url.map(|u| view! { <img src=u alt="" /> })}
+                    </div>
+                    <form
+                        on:submit=move |ev| {
+                            ev.prevent_default();
+                            let n = name_input.get_untracked().trim().to_string();
+                            if n.is_empty() { return; }
+                            let id = cid_ren.clone();
+                            spawn_local(async move {
+                                if let Ok(v) = tauri_invoke::<_, serde_json::Value>(
+                                    "people_rename",
+                                    &serde_json::json!({ "clusterId": id, "name": n, "confirmMerge": false }),
+                                ).await {
+                                    if v.get("status").and_then(|x| x.as_str()) == Some("merge_required") {
+                                        if let Ok(tc) = serde_json::from_value::<PersonClusterRecord>(v["targetCluster"].clone()) {
+                                            merge_prompt.set(Some((tc, n)));
+                                        }
+                                    } else {
+                                        on_updated.run(None);
+                                    }
+                                }
+                            });
+                        }
+                        style="display:flex;gap:6px"
+                    >
+                        <input
+                            type="text"
+                            class="input"
+                            placeholder="Add a name…"
+                            prop:value=move || name_input.get()
+                            on:input=move |ev| name_input.set(event_target_value(&ev))
+                            style="font-size:15px;font-weight:600;max-width:220px"
+                        />
+                        <button type="submit" class="btn btn-accent-ghost btn-sm">"Save"</button>
+                    </form>
+                </div>
+
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                    <button type="button" class=move || if tab.get() == "photos" { "pill is-active" } else { "pill" } on:click=move |_| tab.set("photos")>
+                        {move || format!("Photos ({})", items.get().len())}
+                    </button>
+                    <button type="button" class=move || if tab.get() == "faces" { "pill is-active" } else { "pill" } on:click=move |_| tab.set("faces")>
+                        {move || format!("Review Faces ({})", faces.get().len())}
+                    </button>
+                    {(all_clusters.len() > 1).then(|| view! {
+                        <button
+                            type="button"
+                            data-testid="open-merge-picker-btn"
+                            class="btn btn-sm"
+                            on:click=move |_| {
+                                merge_picker_open.set(true);
+                                selected_merge_ids.set(HashSet::new());
+                                let id = cid_pick.clone();
+                                spawn_local(async move {
+                                    if let Ok(list) = tauri_invoke::<_, Vec<MergeCandidateRecord>>("people_get_merge_candidates", &serde_json::json!({ "clusterId": id })).await {
+                                        merge_candidates.set(list);
+                                    }
+                                });
+                            }
+                        ><Icon name="people" size=14 />"Merge into…"</button>
+                    })}
+                    <select
+                        class="input"
+                        style="width:auto;padding:6px 28px 6px 10px"
+                        prop:value=cluster.hide_mode
+                        on:change=move |ev| {
+                            let hm = event_target_value(&ev);
+                            let id = cid_hide.clone();
+                            spawn_local(async move {
+                                let _ = tauri_invoke_unit("people_set_hide_mode", &serde_json::json!({ "clusterId": id, "hideMode": hm })).await;
+                                on_updated.run(None);
+                                if hm == "blocked" { on_back.run(()); }
+                            });
+                        }
+                    >
+                        <option value="none">"Visible"</option>
+                        <option value="show_less">"Show less"</option>
+                        <option value="blocked">"Hide person"</option>
+                    </select>
+                </div>
+            </div>
+
+            {move || if tab.get() == "faces" {
+                let sel_cnt = selected_faces.get().len();
+                view! {
+                    <div style="display:flex;flex-direction:column;gap:10px">
+                        {(sel_cnt > 0).then(|| {
+                            let id = cid_split.clone();
+                            view! {
+                                <div class="selection-bar is-inline show">
+                                    <span class="sb-count tnum">{format!("{sel_cnt} selected")}</span>
+                                    <button type="button" on:click=move |_| {
+                                        let fids: Vec<String> = selected_faces.get_untracked().into_iter().collect();
+                                        let id2 = id.clone();
+                                        spawn_local(async move {
+                                            let _ = tauri_invoke_unit("people_split_faces", &serde_json::json!({ "clusterId": id2, "faceIds": fids })).await;
+                                            selected_faces.set(HashSet::new());
+                                            load_all.run(());
+                                            on_updated.run(None);
+                                        });
+                                    }>"Split into separate person"</button>
+                                    <button type="button" on:click=move |_| selected_faces.set(HashSet::new())>"Clear"</button>
+                                </div>
+                            }
+                        })}
+                        <div class="face-grid">
+                            {faces.get().into_iter().map(|f| {
+                                let fid = f.face_id.clone();
+                                let fid_cls = f.face_id.clone();
+                                view! {
+                                    <button
+                                        type="button"
+                                        class=move || if selected_faces.get().contains(&fid_cls) { "face-tile is-selected" } else { "face-tile" }
+                                        on:click=move |_| selected_faces.update(|s| {
+                                            if !s.insert(fid.clone()) { s.remove(&fid); }
+                                        })
+                                    >
+                                        <img src=f.face_url alt=f.filename />
+                                    </button>
+                                }
+                            }).collect_view()}
+                        </div>
+                    </div>
+                }.into_any()
+            } else {
+                let list = items.get();
+                let ids: Vec<String> = list.iter().map(|i| i.id.clone()).collect();
+                let (rows, total_h) = pack_justified_rows(&list, 920.0, 200.0, 4.0, TimelineGridMode::Ar);
+                view! {
+                    <div class="justified-canvas" style=format!("position:relative;height:{total_h}px;width:100%")>
+                        {rows.into_iter().flat_map(|r| r.boxes).map(move |bx| {
+                            let id = bx.item.id.clone();
+                            let ord = ids.clone();
+                            view! {
+                                <div
+                                    class="photo-tile"
+                                    style=format!("left:{}px;top:{}px;width:{}px;height:{}px;border-radius:8px", bx.x, bx.y, bx.width, bx.height)
+                                    on:click=move |_| on_open_lightbox.run((id.clone(), ord.clone()))
+                                >
+                                    <img src=bx.item.thumb_url loading="lazy" alt="" />
+                                </div>
+                            }
+                        }).collect_view()}
+                    </div>
+                }.into_any()
+            }}
+
+            {move || merge_picker_open.get().then(|| {
+                let q = merge_search.get().to_lowercase();
+                let list: Vec<MergeCandidateRecord> = merge_candidates
+                    .get()
+                    .into_iter()
+                    .filter(|c| q.is_empty() || c.name.as_deref().unwrap_or("unnamed").to_lowercase().contains(&q))
+                    .take(120)
+                    .collect();
+                let id_batch = cid_batch.clone();
+                view! {
+                    <div class="modal-backdrop" on:click=move |_| merge_picker_open.set(false)>
+                        <div class="modal merge-picker-modal" data-testid="merge-picker-modal" on:click=move |ev| ev.stop_propagation()>
+                            <div class="mp-head">
+                                <div style="font-size:15px;font-weight:700">"Select groups to merge at once"</div>
+                                <button type="button" class="btn btn-ghost btn-sm" on:click=move |_| merge_picker_open.set(false)><Icon name="x" size=14 /></button>
+                            </div>
+                            <input
+                                type="search"
+                                data-testid="merge-picker-search"
+                                class="input"
+                                placeholder="Filter by person name…"
+                                prop:value=move || merge_search.get()
+                                on:input=move |ev| merge_search.set(event_target_value(&ev))
+                            />
+                            <div class="mp-grid">
+                                {list.into_iter().map(|c| {
+                                    let cid_t = c.cluster_id.clone();
+                                    let cid_c = c.cluster_id.clone();
+                                    let cid_s = c.cluster_id.clone();
+                                    let is_sel = move || selected_merge_ids.get().contains(&cid_c);
+                                    view! {
+                                        <button
+                                            type="button"
+                                            data-testid=format!("merge-candidate-{}", c.cluster_id)
+                                            class=move || if is_sel() { "mp-card is-selected" } else { "mp-card" }
+                                            on:click=move |_| selected_merge_ids.update(|s| {
+                                                if !s.insert(cid_t.clone()) { s.remove(&cid_t); }
+                                            })
+                                        >
+                                            <span class=move || if selected_merge_ids.get().contains(&cid_s) { "mp-check is-checked" } else { "mp-check" }>
+                                                <Icon name="check" size=11 />
+                                            </span>
+                                            <div class="face-avatar mp-avatar">
+                                                {c.cover_face_url.map(|u| view! { <img src=u loading="lazy" alt="" /> })}
+                                            </div>
+                                            <div class="mp-name truncate">{c.name.unwrap_or_else(|| "Unnamed".to_string())}</div>
+                                            <div class="muted tnum" style="font-size:11px">{format!("{} faces", c.face_count)}</div>
+                                        </button>
+                                    }
+                                }).collect_view()}
+                            </div>
+                            <div class="modal-foot">
+                                <button type="button" class="btn btn-ghost" on:click=move |_| merge_picker_open.set(false)>"Cancel"</button>
+                                <button
+                                    type="button"
+                                    class="btn btn-primary"
+                                    disabled=move || selected_merge_ids.get().is_empty()
+                                    on:click=move |_| {
+                                        let src: Vec<String> = selected_merge_ids.get_untracked().into_iter().collect();
+                                        let tgt = id_batch.clone();
+                                        spawn_local(async move {
+                                            let _ = tauri_invoke_unit("people_merge_batch", &serde_json::json!({ "sourceIds": src, "targetId": tgt })).await;
+                                            merge_picker_open.set(false);
+                                            load_all.run(());
+                                            on_updated.run(None);
+                                        });
+                                    }
+                                >"Merge Selected"</button>
+                            </div>
+                        </div>
+                    </div>
+                }
+            })}
+
+            {move || merge_prompt.get().map(|(target, pname)| {
+                let id_c = cid_merge.clone();
+                let sc = cluster_self.get_value();
+                view! {
+                    <div data-testid="merge-confirm-modal" class="modal-backdrop" on:click=move |_| merge_prompt.set(None)>
+                        <div class="modal" style="width:400px" on:click=move |ev| ev.stop_propagation()>
+                            <div style="font-size:17px;font-weight:700">"Is this the same person?"</div>
+                            <div style="font-size:13px;color:var(--ink-2)">{format!("Merge all faces into {pname} ({} + {} faces)?", sc.face_count, target.face_count)}</div>
+                            <div class="modal-foot">
+                                <button type="button" class="btn btn-ghost" on:click=move |_| merge_prompt.set(None)>"Cancel"</button>
+                                <button
+                                    type="button"
+                                    data-testid="confirm-merge-btn"
+                                    class="btn btn-primary"
+                                    on:click=move |_| {
+                                        let id2 = id_c.clone();
+                                        let n2 = pname.clone();
+                                        spawn_local(async move {
+                                            let _ = tauri_invoke::<_, serde_json::Value>("people_rename", &serde_json::json!({ "clusterId": id2, "name": n2, "confirmMerge": true })).await;
+                                            merge_prompt.set(None);
+                                            on_updated.run(None);
+                                            on_back.run(());
+                                        });
+                                    }
+                                >"Yes, same person"</button>
+                            </div>
+                        </div>
+                    </div>
+                }
+            })}
+        </div>
+    }
+}

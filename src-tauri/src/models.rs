@@ -239,6 +239,28 @@ pub struct SmartCollectionCounts {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FolderAlbumRecord {
+    pub folder_key: String,
+    pub volume_id: String,
+    pub volume_name: String,
+    pub rel_prefix: String,
+    pub title: String,
+    pub subtitle: String,
+    pub item_count: i64,
+    pub cover_thumb_url: Option<String>,
+    pub latest_ts: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumsOverview {
+    pub virtual_albums: Vec<AlbumRecord>,
+    pub folder_albums: Vec<FolderAlbumRecord>,
+    pub smart_counts: SmartCollectionCounts,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ExportResult {
     pub dest_dir: String,
     pub exported_count: i64,
