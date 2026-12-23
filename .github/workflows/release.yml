@@ -14,16 +14,23 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - uses: astral-sh/setup-uv@v5
-      - run: npm ci
-      - run: npm run typecheck && npm run build
-      - run: swift build -c release --package-path native/macos
-      - name: Prepare bundle & archive
+      - run: cargo test --manifest-path src-tauri/Cargo.toml && cargo test --release --manifest-path native/rust/Cargo.toml
+      - name: Stage CoreML models, geo assets & package pure-Rust FOTOSK.app
         run: |
-          bash scripts/bundle-macos.sh
+          DATA_DIR="$HOME/Library/Application Support/GooglePhotosClone"
+          uv run scripts/build-geo-assets.py --out-dir "$DATA_DIR"
+          uv run scripts/prepare-models.py --target all --format coreml --out-dir "$DATA_DIR"
+          bash scripts/bundle-rust-macos.sh
           cd release/mac-arm64
           ditto -c -k --sequesterRsrc --keepParent "FOTOSK.app" "FOTOSK-mac-arm64.zip"
       - uses: softprops/action-gh-release@v2
@@ -35,15 +42,25 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          node-version: '22'
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk,tauri-cli
       - uses: astral-sh/setup-uv@v5
-      - run: npm ci
-      - run: uv sync --directory native/windows/worker
-      - run: npm run build
-      - run: npx electron-builder --config electron-builder.win.yml --win
+      - name: Verify pure-Rust Windows crates
+        shell: pwsh
+        run: |
+          cargo test --release --manifest-path native/rust/Cargo.toml -p fotosk-core -p fotosk-win-helper
+          cargo test --manifest-path src-tauri/Cargo.toml --no-run
+      - name: Package pure-Rust Windows installers & portable archive
+        shell: pwsh
+        run: pwsh ./scripts/bundle-rust-windows.ps1
       - uses: softprops/action-gh-release@v2
         with:
-          files: release-win/*.exe
+          files: |
+            release/win-x64/*.exe
+            release/win-x64/*.msi
+            release/win-x64/FOTOSK-Portable-win-x64.zip
           generate_release_notes: true

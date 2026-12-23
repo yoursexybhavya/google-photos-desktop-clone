@@ -475,3 +475,59 @@ fn dupes_list_groups_single_join_groups_cleanly_and_excludes_singletons() {
     assert!(groups[0].members[0].thumb_url.contains("41234/media/m_0000_a"));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn timeline_sort_subfilter_batch_shift_and_quick_rotate_work() {
+    let dir = temp_test_dir("timeline_parity_ops");
+    let conn = open_library_db(&dir).expect("open_library_db");
+    let src_dir = dir.join("photos");
+    fs::create_dir_all(&src_dir).unwrap();
+    let img_path = src_dir.join("rect.jpg");
+    // Create a non-square 40x20 RGB JPEG so 90-degree rotation visibly swaps width/height to 20x40.
+    let img = image::RgbImage::from_fn(40, 20, |x, _| {
+        if x < 20 { image::Rgb([220, 40, 40]) } else { image::Rgb([40, 40, 220]) }
+    });
+    img.save(&img_path).unwrap();
+
+    conn.execute(
+        "INSERT INTO volumes (volume_id, display_name, fs_type, is_external, is_read_only, last_mount_path, is_online, last_seen_at)
+         VALUES ('v1', 'Photos', 'apfs', 0, 0, ?1, 1, 1000)",
+        [src_dir.to_string_lossy().to_string()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO watch_roots (root_id, volume_id, relative_root_path, label) VALUES ('r1', 'v1', '', 'Root')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO media_items (
+            media_id, volume_id, root_id, relative_path, filename, extension, sniffed_mime,
+            media_type, size_bytes, fs_mtime_ns, partial_hash_xxh3, width, height, aspect_ratio,
+            capture_ts_utc, date_source, date_confidence, is_favorite, is_trashed, is_hidden_companion, presence_state, indexed_at
+         ) VALUES ('m_rot', 'v1', 'r1', 'rect.jpg', 'rect.jpg', '.jpg', 'image/jpeg', 'photo', 512, 1, 'h1', 40, 20, 2.0, 1700000000000, 'exif', 1.0, 1, 0, 0, 'online', 1000)",
+        [],
+    )
+    .unwrap();
+
+    let w_fav = fotosk_lib::commands_timeline::build_timeline_where_sql("library", Some("favorites"));
+    assert!(w_fav.contains("m.is_favorite = 1"));
+    let w_ed = fotosk_lib::commands_timeline::build_timeline_where_sql("library", Some("edited"));
+    assert!(w_ed.contains("m.last_edited_at IS NOT NULL"));
+    assert!(fotosk_lib::commands_timeline::build_timeline_order_sql(Some("oldest"), "m.capture_ts_utc").contains("ASC"));
+    assert!(fotosk_lib::commands_timeline::build_timeline_order_sql(Some("filename"), "m.capture_ts_utc").contains("LOWER(m.filename)"));
+
+    let shifted = fotosk_lib::commands_timeline::batch_shift_date_conn(&conn, &["m_rot".to_string()], 3600).unwrap();
+    assert_eq!(shifted, 1);
+    let (new_ts, off): (i64, i64) = conn
+        .query_row("SELECT capture_ts_utc, date_offset_sec FROM media_items WHERE media_id = 'm_rot'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(new_ts, 1700003600000);
+    assert_eq!(off, 3600);
+
+    let rotated_path = fotosk_lib::commands_timeline::quick_rotate_conn(&conn, &dir, "m_rot", -90).unwrap();
+    assert!(rotated_path.exists());
+    let (rw, rh) = image::image_dimensions(&rotated_path).unwrap();
+    assert_eq!((rw, rh), (20, 40));
+    let _ = fs::remove_dir_all(&dir);
+}

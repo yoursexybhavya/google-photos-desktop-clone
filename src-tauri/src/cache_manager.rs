@@ -141,6 +141,21 @@ pub fn enforce_cache_budgets(app_support_dir: &Path) -> CachePruneReport {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            for sub in ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", "GraphiteDawnCache"] {
+                let stale = PathBuf::from(&local).join("FOTOSK").join(sub);
+                if stale.exists() {
+                    let sz = dir_size_bytes(&stale);
+                    if fs::remove_dir_all(&stale).is_ok() {
+                        report.bytes_freed += sz;
+                    }
+                }
+            }
+        }
+    }
+
     let cache_root = app_support_dir.join("cache");
     if cache_root.exists() {
         report.app_cache_bytes_before = dir_size_bytes(&cache_root);

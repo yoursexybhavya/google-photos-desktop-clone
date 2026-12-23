@@ -14,16 +14,47 @@ use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 fn free_bytes_for_path(p: &str) -> Option<i64> {
-    use std::ffi::CString;
-    let c_path = CString::new(p).ok()?;
-    unsafe {
-        let mut st: libc::statvfs = std::mem::zeroed();
-        if libc::statvfs(c_path.as_ptr(), &mut st) == 0 {
-            let avail = (st.f_bavail as u64).saturating_mul(st.f_frsize as u64);
-            return Some(avail as i64);
+    #[cfg(unix)]
+    {
+        use std::ffi::CString;
+        let c_path = CString::new(p).ok()?;
+        unsafe {
+            let mut st: libc::statvfs = std::mem::zeroed();
+            if libc::statvfs(c_path.as_ptr(), &mut st) == 0 {
+                let avail = (st.f_bavail as u64).saturating_mul(st.f_frsize as u64);
+                return Some(avail as i64);
+            }
+        }
+        None
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let wide: Vec<u16> = std::ffi::OsStr::new(p)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut free_avail: u64 = 0;
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free_avail,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if ok != 0 {
+            Some(free_avail as i64)
+        } else {
+            None
         }
     }
-    None
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = p;
+        None
+    }
 }
 
 pub fn sync_volumes_from_helper(conn: &Connection, helper: &crate::helper::HelperClient) {
@@ -599,7 +630,12 @@ pub fn drives_open_path(target_path: String) -> Result<Value, String> {
         let st = std::process::Command::new("open").arg(&target_path).status();
         return Ok(json!({ "ok": st.map(|s| s.success()).unwrap_or(false) }));
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let st = std::process::Command::new("explorer.exe").arg(&target_path).spawn();
+        return Ok(json!({ "ok": st.is_ok() }));
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     Ok(json!({ "ok": false, "error": "Unsupported platform" }))
 }
 

@@ -1,11 +1,15 @@
 use leptos::prelude::*;
-use std::collections::HashSet;
 use wasm_bindgen_futures::spawn_local;
 
+use crate::components::SelectionActionBar;
 use crate::icons::Icon;
 use crate::models::{
     AlbumRecord, AlbumsOverview, ExportResult, FolderAlbumRecord, SmartCollectionCounts,
     TimelineFilter, TimelineItemDescriptor,
+};
+use crate::selection::{
+    install_marquee_drag, register_grid_shortcuts, ClientRectBox, GridShortcutsBridge,
+    MarqueeOverlay, SelectionController,
 };
 use crate::tauri::{format_comma_int, tauri_call, tauri_invoke, tauri_invoke_unit};
 
@@ -413,8 +417,20 @@ pub fn FolderAlbumDetailView(
     let error = RwSignal::new(None::<String>);
     let fkey = folder.folder_key.clone();
     let ftitle = folder.title.clone();
+    let reload_tick = RwSignal::new(0u64);
+    let bridge = use_context::<GridShortcutsBridge>();
+    let sel = if let Some(ref b) = bridge {
+        SelectionController::new_with_mode(b.active_select_mode)
+    } else {
+        SelectionController::new()
+    };
+    let scroll_ref = NodeRef::<leptos::html::Div>::new();
+    let marquee_rect = RwSignal::new(None::<ClientRectBox>);
+    let start_slideshow = use_context::<Callback<Vec<String>>>()
+        .unwrap_or_else(|| Callback::new(|_| {}));
 
     Effect::new(move |_| {
+        let _ = reload_tick.get();
         let key = fkey.clone();
         loading.set(true);
         spawn_local(async move {
@@ -430,6 +446,16 @@ pub fn FolderAlbumDetailView(
             loading.set(false);
         });
     });
+
+    register_grid_shortcuts(
+        sel,
+        std::rc::Rc::new(move || items.get_untracked().iter().map(|i| i.id.clone()).collect()),
+        on_open_lightbox,
+        RwSignal::new(false),
+        RwSignal::new(false),
+        Callback::new(move |_| reload_tick.update(|n| *n += 1)),
+    );
+    install_marquee_drag(scroll_ref, sel, marquee_rect);
 
     let fk_pin = folder.folder_key.clone();
     let ft_pin = folder.title.clone();
@@ -455,7 +481,17 @@ pub fn FolderAlbumDetailView(
     };
 
     view! {
-        <div data-testid="folder-album-detail-view" class="page-scroll">
+        <div
+            node_ref=scroll_ref
+            data-testid="folder-album-detail-view"
+            class=move || if sel.select_mode.get() { "page-scroll select-mode-on" } else { "page-scroll" }
+        >
+            <SelectionActionBar
+                sel=sel
+                on_mutated=move |_| reload_tick.update(|n| *n += 1)
+                on_open_slideshow=start_slideshow
+            />
+            <MarqueeOverlay rect=marquee_rect />
             <div class="sub-head">
                 <button type="button" class="btn btn-sm" on:click=move |_| on_back.run(())>
                     <Icon name="chevronLeft" size=15 />
@@ -494,10 +530,34 @@ pub fn FolderAlbumDetailView(
                     <div class="person-grid">
                         {list.into_iter().map(|it| {
                             let iid = it.id.clone();
+                            let iid_attr = it.id.clone();
+                            let iid_sel = it.id.clone();
+                            let iid_cls = it.id.clone();
+                            let iid_chk = it.id.clone();
                             let all_ids = std::rc::Rc::clone(&ids);
+                            let all_ids2 = std::rc::Rc::clone(&ids);
                             view! {
-                                <div class="tl-tile" on:click=move |_| on_open_lightbox.run((iid.clone(), (*all_ids).clone()))>
-                                    <img src=it.thumb_url loading="lazy" alt="" />
+                                <div
+                                    class=move || if sel.selected_ids.get().contains(&iid_cls) { "tl-tile is-selected" } else { "tl-tile" }
+                                    data-media-id=iid_attr
+                                    on:click=move |ev| {
+                                        let id_c = iid.clone();
+                                        let list = (*all_ids).clone();
+                                        sel.handle_tile_click(&id_c, &list, &ev, || {
+                                            on_open_lightbox.run((iid.clone(), (*all_ids).clone()));
+                                        });
+                                    }
+                                >
+                                    <img src=it.thumb_url loading="lazy" draggable="false" alt="" />
+                                    <button
+                                        type="button"
+                                        class=move || if sel.selected_ids.get().contains(&iid_chk) { "sel-check is-on" } else { "sel-check" }
+                                        aria-label="Select item"
+                                        on:click=move |ev| {
+                                            ev.stop_propagation();
+                                            sel.toggle_single(&iid_sel, &(*all_ids2), ev.shift_key());
+                                        }
+                                    />
                                     {it.is_offline.then(|| view! { <span class="badge-offline" title="Cached preview — drive offline"><Icon name="cloud" size=10 /></span> })}
                                     {it.is_fav.then(|| view! { <span class="badge-fav">"★"</span> })}
                                     {(it.media_type == "video").then(|| view! { <span class="badge-pill">"▶ Video"</span> })}
@@ -522,12 +582,32 @@ pub fn AlbumDetailView(
     let items = RwSignal::new(Vec::<TimelineItemDescriptor>::new());
     let loading = RwSignal::new(true);
     let title_draft = RwSignal::new(String::new());
-    let selected = RwSignal::new(HashSet::<String>::new());
+    let bridge = use_context::<GridShortcutsBridge>();
+    let sel = if let Some(ref b) = bridge {
+        SelectionController::new_with_mode(b.active_select_mode)
+    } else {
+        SelectionController::new()
+    };
+    let selected = sel.selected_ids;
+    let scroll_ref = NodeRef::<leptos::html::Div>::new();
+    let marquee_rect = RwSignal::new(None::<ClientRectBox>);
+    let start_slideshow = use_context::<Callback<Vec<String>>>()
+        .unwrap_or_else(|| Callback::new(|_| {}));
     let export_msg = RwSignal::new(None::<String>);
     let error = RwSignal::new(None::<String>);
     let confirm_delete = RwSignal::new(false);
     let refresh_tick = RwSignal::new(0u64);
     let aid_effect = album_id.clone();
+
+    register_grid_shortcuts(
+        sel,
+        std::rc::Rc::new(move || items.get_untracked().iter().map(|i| i.id.clone()).collect()),
+        on_open_lightbox,
+        RwSignal::new(false),
+        RwSignal::new(false),
+        Callback::new(move |_| refresh_tick.update(|n| *n += 1)),
+    );
+    install_marquee_drag(scroll_ref, sel, marquee_rect);
 
     Effect::new(move |_| {
         let _ = refresh_tick.get();
@@ -559,7 +639,12 @@ pub fn AlbumDetailView(
     let aid_rem = album_id.clone();
 
     view! {
-        <div data-testid="album-detail-view" class="page-scroll">
+        <div
+            node_ref=scroll_ref
+            data-testid="album-detail-view"
+            class=move || if sel.select_mode.get() { "page-scroll select-mode-on" } else { "page-scroll" }
+        >
+            <MarqueeOverlay rect=marquee_rect />
             <div class="sub-head">
                 <button type="button" data-testid="album-back-btn" class="btn btn-sm" on:click=move |_| on_back.run(())>
                     <Icon name="chevronLeft" size=15 />
@@ -619,6 +704,20 @@ pub fn AlbumDetailView(
                     <option value="capture_asc">"Date · Oldest first"</option>
                     <option value="added_desc">"Added · Latest first"</option>
                 </select>
+
+                <button
+                    type="button"
+                    data-testid="album-slideshow-btn"
+                    class="btn btn-sm"
+                    on:click=move |_| {
+                        let list: Vec<String> = items.get_untracked().into_iter().map(|i| i.id).collect();
+                        if !list.is_empty() {
+                            start_slideshow.run(list);
+                        }
+                    }
+                >
+                    <Icon name="play" size=14 />"Slideshow"
+                </button>
 
                 <button
                     type="button"
@@ -687,35 +786,25 @@ pub fn AlbumDetailView(
             {move || export_msg.get().map(|m| view! { <div class="note good" style="margin-bottom:12px">{m}</div> })}
             {move || error.get().map(|e| view! { <div class="note error" style="margin-bottom:12px">{e}</div> })}
 
-            {move || {
-                let sel_count = selected.get().len();
-                (sel_count > 0).then(|| {
-                    let id = aid_rem.clone();
-                    view! {
-                        <div class="selection-bar show is-inline" style="margin-bottom:12px">
-                            <strong>{format!("{sel_count} selected")}</strong>
-                            <button
-                                type="button"
-                                data-testid="album-remove-selected-btn"
-                                class="btn btn-sm btn-danger"
-                                on:click=move |_| {
-                                    let ids: Vec<String> = selected.get_untracked().into_iter().collect();
-                                    let id2 = id.clone();
-                                    spawn_local(async move {
-                                        if tauri_invoke_unit("albums_remove_items", &serde_json::json!({ "albumId": id2, "mediaIds": ids })).await.is_ok() {
-                                            selected.set(HashSet::new());
-                                            refresh_tick.update(|n| *n += 1);
-                                        }
-                                    });
+            {
+                let id_rem = aid_rem.clone();
+                view! {
+                    <SelectionActionBar
+                        sel=sel
+                        on_remove_from_album=Callback::new(move |ids: Vec<String>| {
+                            let id2 = id_rem.clone();
+                            spawn_local(async move {
+                                if tauri_invoke_unit("albums_remove_items", &serde_json::json!({ "albumId": id2, "mediaIds": ids })).await.is_ok() {
+                                    sel.clear();
+                                    refresh_tick.update(|n| *n += 1);
                                 }
-                            >
-                                "Remove from Album"
-                            </button>
-                            <button type="button" class="btn btn-sm" on:click=move |_| selected.set(HashSet::new())>"Clear"</button>
-                        </div>
-                    }
-                })
-            }}
+                            });
+                        })
+                        on_mutated=move |_| refresh_tick.update(|n| *n += 1)
+                        on_open_slideshow=start_slideshow
+                    />
+                }
+            }
 
             {move || {
                 if loading.get() {
@@ -734,31 +823,35 @@ pub fn AlbumDetailView(
                     <div class="person-grid">
                         {list.into_iter().map(|it| {
                             let iid = it.id.clone();
+                            let iid_attr = it.id.clone();
                             let iid_sel = it.id.clone();
+                            let iid_cls = it.id.clone();
                             let iid_chk = it.id.clone();
                             let all_ids = std::rc::Rc::clone(&ids);
-                            let is_sel = move || selected.get().contains(&iid_chk);
+                            let all_ids2 = std::rc::Rc::clone(&ids);
+                            let is_sel = move || selected.get().contains(&iid_cls);
                             view! {
                                 <div
                                     class=move || if is_sel() { "tl-tile is-selected" } else { "tl-tile" }
-                                    on:click=move |_| on_open_lightbox.run((iid.clone(), (*all_ids).clone()))
+                                    data-media-id=iid_attr
+                                    on:click=move |ev| {
+                                        let id_c = iid.clone();
+                                        let list = (*all_ids).clone();
+                                        sel.handle_tile_click(&id_c, &list, &ev, || {
+                                            on_open_lightbox.run((iid.clone(), (*all_ids).clone()));
+                                        });
+                                    }
                                 >
-                                    <img src=it.thumb_url loading="lazy" alt="" />
+                                    <img src=it.thumb_url loading="lazy" draggable="false" alt="" />
                                     <button
                                         type="button"
-                                        class="sel-check"
+                                        class=move || if selected.get().contains(&iid_chk) { "sel-check is-on" } else { "sel-check" }
                                         aria-label="Select item"
                                         on:click=move |ev| {
                                             ev.stop_propagation();
-                                            selected.update(|set| {
-                                                if !set.insert(iid_sel.clone()) {
-                                                    set.remove(&iid_sel);
-                                                }
-                                            });
+                                            sel.toggle_single(&iid_sel, &(*all_ids2), ev.shift_key());
                                         }
-                                    >
-                                        {move || if selected.get().contains(&it.id) { "✓" } else { "" }}
-                                    </button>
+                                    />
                                     {(it.media_type == "video").then(|| view! { <span class="badge-pill">"▶"</span> })}
                                 </div>
                             }
@@ -940,11 +1033,11 @@ pub fn UtilitiesView(
 
                         <button type="button" class="util-card" on:click=move |_| on_open_filter.run(TimelineFilter::Archive)>
                             <div class="uc-top">
-                                <span class="uc-ic"><Icon name="archive" size=18 /></span>
+                                <span class="uc-ic"><Icon name="eyeSlash" size=18 /></span>
                                 <span class="tnum" style="font-weight:700">{format_comma_int(c.archive)}</span>
                             </div>
-                            <div class="uc-title">"Archive"</div>
-                            <div class="uc-sub">"Items tucked out of main timeline"</div>
+                            <div class="uc-title">"Hidden & Archive"</div>
+                            <div class="uc-sub">"Hidden items kept off main timeline (⌘L)"</div>
                         </button>
 
                         <button type="button" class="util-card" on:click=move |_| on_open_filter.run(TimelineFilter::Trash)>

@@ -15,7 +15,9 @@ use fotosk_lib::models::{DedupeScanStatus, FaceScanStatus, OfflineCacheStats, Re
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "macos")]
 use tauri::menu::{MenuBuilder, SubmenuBuilder};
+#[allow(unused_imports)]
 use tauri::{Emitter, Manager};
 
 fn resolve_resources_dir() -> Option<PathBuf> {
@@ -24,6 +26,13 @@ fn resolve_resources_dir() -> Option<PathBuf> {
             let mac_res = dir.join("../Resources");
             if mac_res.exists() {
                 return Some(mac_res);
+            }
+            let win_res = dir.join("resources");
+            if win_res.exists() {
+                return Some(win_res);
+            }
+            if dir.join("assets").exists() || dir.join("gazetteer.sqlite").exists() {
+                return Some(dir.to_path_buf());
             }
         }
     }
@@ -150,38 +159,41 @@ fn main() {
         .setup(move |app| {
             let handle = app.handle().clone();
 
-            // Build native macOS menu bar with Cmd+\ Toggle Sidebar & Edit clipboard shortcuts
-            let app_sub = SubmenuBuilder::new(app, "FOTOSK")
-                .about(None)
-                .separator()
-                .hide()
-                .hide_others()
-                .show_all()
-                .separator()
-                .quit()
-                .build()?;
-            let edit_sub = SubmenuBuilder::new(app, "Edit")
-                .undo()
-                .redo()
-                .separator()
-                .cut()
-                .copy()
-                .paste()
-                .select_all()
-                .build()?;
-            let view_sub = SubmenuBuilder::new(app, "View")
-                .text("toggle-sidebar", "Toggle Sidebar")
-                .build()?;
-            let menu = MenuBuilder::new(app)
-                .items(&[&app_sub, &edit_sub, &view_sub])
-                .build()?;
-            app.set_menu(menu)?;
+            #[cfg(target_os = "macos")]
+            {
+                // Build native macOS menu bar with Cmd+\ Toggle Sidebar & Edit clipboard shortcuts
+                let app_sub = SubmenuBuilder::new(app, "FOTOSK")
+                    .about(None)
+                    .separator()
+                    .hide()
+                    .hide_others()
+                    .show_all()
+                    .separator()
+                    .quit()
+                    .build()?;
+                let edit_sub = SubmenuBuilder::new(app, "Edit")
+                    .undo()
+                    .redo()
+                    .separator()
+                    .cut()
+                    .copy()
+                    .paste()
+                    .select_all()
+                    .build()?;
+                let view_sub = SubmenuBuilder::new(app, "View")
+                    .text("toggle-sidebar", "Toggle Sidebar")
+                    .build()?;
+                let menu = MenuBuilder::new(app)
+                    .items(&[&app_sub, &edit_sub, &view_sub])
+                    .build()?;
+                app.set_menu(menu)?;
 
-            app.on_menu_event(|app_h, ev| {
-                if ev.id() == "toggle-sidebar" {
-                    let _ = app_h.emit("app:toggle-sidebar", ());
-                }
-            });
+                app.on_menu_event(|app_h, ev| {
+                    if ev.id() == "toggle-sidebar" {
+                        let _ = app_h.emit("app:toggle-sidebar", ());
+                    }
+                });
+            }
 
             // Background helper warmup & real-time drive mount listener (never blocks UI paint)
             let h_clone = helper.clone();
@@ -202,11 +214,11 @@ fn main() {
 
             Ok(())
         })
-        .on_window_event(|window, event| {
+        .on_window_event(|_window, _event| {
             #[cfg(target_os = "macos")]
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = _event {
                 api.prevent_close();
-                let _ = window.hide();
+                let _ = _window.hide();
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -266,6 +278,8 @@ fn main() {
             commands_timeline::timeline_set_favorite,
             commands_timeline::timeline_set_archived,
             commands_timeline::timeline_set_trashed,
+            commands_timeline::timeline_batch_shift_date,
+            commands_timeline::media_quick_rotate,
             commands_timeline::albums_list,
             commands_timeline::albums_create,
             commands_timeline::albums_rename,
@@ -341,11 +355,11 @@ fn main() {
         .expect("build tauri app");
 
     let _ = app_support_dir;
-    app.run(|app_handle, event| {
+    app.run(|_app_handle, _event| {
         #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen { has_visible_windows, .. } = event {
+        if let tauri::RunEvent::Reopen { has_visible_windows, .. } = _event {
             if !has_visible_windows {
-                if let Some(w) = app_handle.get_webview_window("main") {
+                if let Some(w) = _app_handle.get_webview_window("main") {
                     let _ = w.show();
                     let _ = w.set_focus();
                 }

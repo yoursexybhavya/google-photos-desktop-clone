@@ -2,10 +2,15 @@ use leptos::prelude::*;
 use std::collections::HashSet;
 use wasm_bindgen_futures::spawn_local;
 
+use crate::components::SelectionActionBar;
 use crate::icons::Icon;
 use crate::models::{
     FaceScanStatus, MergeCandidateRecord, PersonClusterRecord, PersonFaceSample,
     TimelineGridMode, TimelineItemDescriptor,
+};
+use crate::selection::{
+    install_marquee_drag, register_grid_shortcuts, ClientRectBox, GridShortcutsBridge,
+    MarqueeOverlay, SelectionController,
 };
 use crate::tauri::{format_comma_int, tauri_call, tauri_invoke, tauri_invoke_unit, tauri_listen};
 use crate::wasm_dsp::pack_justified_rows;
@@ -347,6 +352,16 @@ fn PersonDetailView(
     let merge_candidates = RwSignal::new(Vec::<MergeCandidateRecord>::new());
     let merge_search = RwSignal::new(String::new());
     let selected_merge_ids = RwSignal::new(HashSet::<String>::new());
+    let bridge = use_context::<GridShortcutsBridge>();
+    let sel = if let Some(ref b) = bridge {
+        SelectionController::new_with_mode(b.active_select_mode)
+    } else {
+        SelectionController::new()
+    };
+    let grid_ref = NodeRef::<leptos::html::Div>::new();
+    let marquee_rect = RwSignal::new(None::<ClientRectBox>);
+    let start_slideshow = use_context::<Callback<Vec<String>>>()
+        .unwrap_or_else(|| Callback::new(|_| {}));
 
     let cid = cluster.cluster_id.clone();
     let cid_load = cid.clone();
@@ -374,8 +389,34 @@ fn PersonDetailView(
     let cid_batch = cid.clone();
     let cluster_self = StoredValue::new(cluster.clone());
 
+    register_grid_shortcuts(
+        sel,
+        std::rc::Rc::new(move || items.get_untracked().iter().map(|i| i.id.clone()).collect()),
+        on_open_lightbox,
+        RwSignal::new(false),
+        RwSignal::new(false),
+        Callback::new(move |_| {
+            load_all.run(());
+            on_updated.run(None);
+        }),
+    );
+    install_marquee_drag(grid_ref, sel, marquee_rect);
+
     view! {
-        <div data-testid="person-detail-view" style="display:flex;flex-direction:column;gap:14px">
+        <div
+            data-testid="person-detail-view"
+            class=move || if sel.select_mode.get() { "select-mode-on" } else { "" }
+            style="display:flex;flex-direction:column;gap:14px"
+        >
+            <SelectionActionBar
+                sel=sel
+                on_mutated=move |_| {
+                    load_all.run(());
+                    on_updated.run(None);
+                }
+                on_open_slideshow=start_slideshow
+            />
+            <MarqueeOverlay rect=marquee_rect />
             <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
                 <div style="display:flex;align-items:center;gap:12px">
                     <button type="button" class="back-link" on:click=move |_| on_back.run(())>
@@ -511,17 +552,42 @@ fn PersonDetailView(
                 let ids = std::rc::Rc::new(list.iter().map(|i| i.id.clone()).collect::<Vec<String>>());
                 let (rows, total_h) = pack_justified_rows(&list, 920.0, 200.0, 4.0, TimelineGridMode::Ar);
                 view! {
-                    <div class="justified-canvas" style=format!("position:relative;height:{total_h}px;width:100%")>
+                    <div
+                        node_ref=grid_ref
+                        class="justified-canvas"
+                        style=format!("position:relative;height:{total_h}px;width:100%")
+                    >
                         {rows.into_iter().flat_map(|r| r.boxes).map(move |bx| {
                             let id = bx.item.id.clone();
+                            let id_attr = bx.item.id.clone();
+                            let id_cls = bx.item.id.clone();
+                            let id_sel = bx.item.id.clone();
+                            let id_chk = bx.item.id.clone();
                             let ord = std::rc::Rc::clone(&ids);
+                            let ord2 = std::rc::Rc::clone(&ids);
                             view! {
                                 <div
-                                    class="photo-tile"
+                                    class=move || if sel.selected_ids.get().contains(&id_cls) { "photo-tile is-selected" } else { "photo-tile" }
+                                    data-media-id=id_attr
                                     style=format!("left:{}px;top:{}px;width:{}px;height:{}px;border-radius:8px", bx.x, bx.y, bx.width, bx.height)
-                                    on:click=move |_| on_open_lightbox.run((id.clone(), (*ord).clone()))
+                                    on:click=move |ev| {
+                                        let id_c = id.clone();
+                                        let list = (*ord).clone();
+                                        sel.handle_tile_click(&id_c, &list, &ev, || {
+                                            on_open_lightbox.run((id.clone(), (*ord).clone()));
+                                        });
+                                    }
                                 >
-                                    <img src=bx.item.thumb_url loading="lazy" alt="" />
+                                    <img src=bx.item.thumb_url loading="lazy" draggable="false" alt="" />
+                                    <button
+                                        type="button"
+                                        class=move || if sel.selected_ids.get().contains(&id_chk) { "tile-select is-on" } else { "tile-select" }
+                                        aria-label="Select item"
+                                        on:click=move |ev| {
+                                            ev.stop_propagation();
+                                            sel.toggle_single(&id_sel, &(*ord2), ev.shift_key());
+                                        }
+                                    />
                                 </div>
                             }
                         }).collect_view()}

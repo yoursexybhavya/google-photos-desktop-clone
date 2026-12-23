@@ -4,6 +4,7 @@ members = [
   "crates/fotosk-core",
   "crates/fotosk-napi",
   "crates/fotosk-ffi",
+  "crates/fotosk-win-helper",
 ]
 exclude = ["crates/fotosk-wasm"]
 

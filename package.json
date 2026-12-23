@@ -6,14 +6,15 @@
   "description": "Local-first Rust/Tauri photo & drive archive manager (macOS & Windows)",
   "scripts": {
     "typecheck": "PATH=\"/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH\" cargo check --target wasm32-unknown-unknown --manifest-path src-ui/Cargo.toml",
-    "build:renderer": "PATH=\"/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH\" trunk build --config src-ui/Trunk.toml --release && python3 -c \"import pathlib,re; d=pathlib.Path('dist'); p=d/'index.html'; s=p.read_text().replace(' crossorigin=\\\"anonymous\\\"',''); m=re.search(r'<script type=\\\"module\\\">(.*?)</script>',s,re.S); body=(m.group(1).strip() if m else '').splitlines(); imps='\\n'.join(l for l in body if l.startswith('import ')); rest='\\n'.join(l for l in body if not l.startswith('import ')).replace('throw error;','document.body.innerHTML=\\\"<pre style=color:#ff8080;padding:24px>\\\"+(error&&error.stack?error.stack:error)+\\\"</pre>\\\";throw error;'); d.joinpath('trunk-boot.mjs').write_text(imps+'\\n(async ()=>{\\n'+rest+'\\n})();\\n') if m else None; s=s.replace(m.group(0),'<script type=\\\"module\\\" src=\\\"./trunk-boot.mjs\\\"></script>') if m else s; p.write_text(s)\"",
+    "build:renderer": "PATH=\"/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH\" trunk build --config src-ui/Trunk.toml --release && python3 scripts/postprocess-trunk.py",
     "build": "npm run build:renderer",
     "build:helper": "swift build --package-path native/macos",
     "build:rust": "PATH=\"/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH\" cargo build --release --manifest-path native/rust/Cargo.toml && cp native/rust/target/release/libfotosk_napi.dylib native/rust/fotosk_native.node",
     "test:rust": "PATH=\"/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH\" cargo test --manifest-path src-tauri/Cargo.toml && PATH=\"/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH\" cargo test --release --manifest-path native/rust/Cargo.toml && PATH=\"/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH\" cargo test --manifest-path src-ui/Cargo.toml && PATH=\"/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH\" cargo test --manifest-path native/rust/crates/fotosk-wasm/Cargo.toml && PATH=\"/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH\" cargo check --target wasm32-unknown-unknown --manifest-path src-ui/Cargo.toml",
     "build:rust-app": "PATH=\"/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH\" cargo build --release --manifest-path src-tauri/Cargo.toml",
     "package:rust-mac": "bash scripts/bundle-rust-macos.sh",
-    "package:win": "npx electron-builder --config electron-builder.win.yml --win",
+    "package:rust-win": "pwsh scripts/bundle-rust-windows.ps1",
+    "package:win": "pwsh scripts/bundle-rust-windows.ps1",
     "smoke": "GPHOTOS_SMOKE_TEST=1 /Applications/FOTOSK.app/Contents/MacOS/FOTOSK"
   },
   "dependencies": {

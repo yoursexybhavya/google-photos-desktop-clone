@@ -47,19 +47,31 @@ pub struct HelperClient {
 }
 
 pub fn resolve_helper_binary(resources_dir: Option<&Path>) -> Option<PathBuf> {
+    let bin_name = if cfg!(target_os = "windows") {
+        "fotosk-win-helper.exe"
+    } else {
+        "gphotos-macos-helper"
+    };
     let mut candidates = Vec::new();
     if let Some(res) = resources_dir {
-        candidates.push(res.join("bin/gphotos-macos-helper"));
+        candidates.push(res.join("bin").join(bin_name));
+        candidates.push(res.join(bin_name));
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("gphotos-macos-helper"));
-            candidates.push(dir.join("../Resources/bin/gphotos-macos-helper"));
+            candidates.push(dir.join(bin_name));
+            candidates.push(dir.join("bin").join(bin_name));
+            candidates.push(dir.join("../Resources/bin").join(bin_name));
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("native/macos/.build/release/gphotos-macos-helper"));
-        candidates.push(cwd.join("native/macos/.build/debug/gphotos-macos-helper"));
+        if cfg!(target_os = "windows") {
+            candidates.push(cwd.join("native/rust/target/release").join(bin_name));
+            candidates.push(cwd.join("native/rust/target/debug").join(bin_name));
+        } else {
+            candidates.push(cwd.join("native/macos/.build/release").join(bin_name));
+            candidates.push(cwd.join("native/macos/.build/debug").join(bin_name));
+        }
     }
     candidates.into_iter().find(|p| p.exists())
 }
@@ -86,13 +98,24 @@ impl HelperClient {
         if guard.is_some() {
             return Ok(());
         }
-        let bin = resolve_helper_binary(self.resources_dir.as_deref())
-            .ok_or_else(|| "Swift helper binary (gphotos-macos-helper) not found".to_string())?;
+        let bin = resolve_helper_binary(self.resources_dir.as_deref()).ok_or_else(|| {
+            if cfg!(target_os = "windows") {
+                "Windows helper binary (fotosk-win-helper.exe) not found".to_string()
+            } else {
+                "Swift helper binary (gphotos-macos-helper) not found".to_string()
+            }
+        })?;
 
-        let mut child = Command::new(&bin)
-            .stdin(Stdio::piped())
+        let mut cmd = Command::new(&bin);
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed to spawn {}: {e}", bin.display()))?;
 

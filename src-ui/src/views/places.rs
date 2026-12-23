@@ -4,10 +4,15 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
+use crate::components::SelectionActionBar;
 use crate::icons::Icon;
 use crate::models::{
     LocationSearchHit, MapBounds, MapConfig, MapJumpTarget, PlaceCluster, PlaceDirectoryEntry,
     PlacesTimelineItem,
+};
+use crate::selection::{
+    install_marquee_drag, register_grid_shortcuts, ClientRectBox, GridShortcutsBridge,
+    MarqueeOverlay, SelectionController,
 };
 use crate::tauri::{format_comma_int, tauri_call, tauri_invoke, tauri_listen};
 
@@ -109,6 +114,16 @@ pub fn PlacesMapView(
     let directory = RwSignal::new(Vec::<PlaceDirectoryEntry>::new());
     let selected_place = RwSignal::new(None::<PlaceDirectoryEntry>);
     let selected_items = RwSignal::new(Vec::<PlacesTimelineItem>::new());
+    let bridge = use_context::<GridShortcutsBridge>();
+    let sel = if let Some(ref b) = bridge {
+        SelectionController::new_with_mode(b.active_select_mode)
+    } else {
+        SelectionController::new()
+    };
+    let places_grid_ref = NodeRef::<leptos::html::Div>::new();
+    let marquee_rect = RwSignal::new(None::<ClientRectBox>);
+    let start_slideshow = use_context::<Callback<Vec<String>>>()
+        .unwrap_or_else(|| Callback::new(|_| {}));
 
     Effect::new(move |_| {
         spawn_local(async move {
@@ -346,6 +361,7 @@ pub fn PlacesMapView(
     });
 
     let open_place = move |p: PlaceDirectoryEntry| {
+        sel.clear();
         if let Some(id) = map_id.get_untracked() {
             if view_mode.get_untracked() != "grid" && p.lat.is_finite() && p.lon.is_finite() {
                 flyTo(id, p.lon, p.lat, 12.2, 900);
@@ -361,6 +377,16 @@ pub fn PlacesMapView(
             }
         });
     };
+
+    register_grid_shortcuts(
+        sel,
+        std::rc::Rc::new(move || selected_items.get_untracked().into_iter().map(|i| i.id).collect()),
+        on_open_lightbox,
+        RwSignal::new(false),
+        RwSignal::new(false),
+        Callback::new(|_| {}),
+    );
+    install_marquee_drag(places_grid_ref, sel, marquee_rect);
 
     let sorted_places = move || -> Vec<PlaceDirectoryEntry> {
         let q = place_filter.get().trim().to_lowercase();
@@ -383,7 +409,16 @@ pub fn PlacesMapView(
     };
 
     view! {
-        <div data-testid="places-view" class="places-view apple-maps-fullbleed">
+        <div
+            data-testid="places-view"
+            class=move || if sel.select_mode.get() { "places-view apple-maps-fullbleed select-mode-on" } else { "places-view apple-maps-fullbleed" }
+        >
+            <SelectionActionBar
+                sel=sel
+                on_mutated=Callback::new(|_| {})
+                on_open_slideshow=start_slideshow
+            />
+            <MarqueeOverlay rect=marquee_rect />
             <div
                 node_ref=container_ref
                 data-testid="places-map-container"
@@ -600,15 +635,40 @@ pub fn PlacesMapView(
                                     </button>
                                     <strong>{sp.city}</strong>
                                 </div>
-                                <div class="places-grid-photos">
+                                <div node_ref=places_grid_ref class="places-grid-photos">
                                     {let ids = std::rc::Rc::new(ids);
                                     list.into_iter().take(120).map(|it| {
                                         let id = it.id.clone();
+                                        let id_attr = it.id.clone();
+                                        let id_cls = it.id.clone();
+                                        let id_sel = it.id.clone();
+                                        let id_chk = it.id.clone();
                                         let ord = std::rc::Rc::clone(&ids);
+                                        let ord2 = std::rc::Rc::clone(&ids);
                                         view! {
-                                            <button type="button" class="places-grid-tile" on:click=move |_| on_open_lightbox.run((id.clone(), (*ord).clone()))>
-                                                <img src=it.thumb_url loading="lazy" alt="" />
-                                            </button>
+                                            <div
+                                                role="button"
+                                                data-media-id=id_attr
+                                                class=move || if sel.selected_ids.get().contains(&id_cls) { "places-grid-tile tl-tile is-selected" } else { "places-grid-tile tl-tile" }
+                                                on:click=move |ev| {
+                                                    let id_c = id.clone();
+                                                    let list = (*ord).clone();
+                                                    sel.handle_tile_click(&id_c, &list, &ev, || {
+                                                        on_open_lightbox.run((id.clone(), (*ord).clone()));
+                                                    });
+                                                }
+                                            >
+                                                <img src=it.thumb_url loading="lazy" draggable="false" alt="" />
+                                                <button
+                                                    type="button"
+                                                    class=move || if sel.selected_ids.get().contains(&id_chk) { "sel-check is-on" } else { "sel-check" }
+                                                    aria-label="Select item"
+                                                    on:click=move |ev| {
+                                                        ev.stop_propagation();
+                                                        sel.toggle_single(&id_sel, &(*ord2), ev.shift_key());
+                                                    }
+                                                />
+                                            </div>
                                         }
                                     }).collect_view()}
                                 </div>

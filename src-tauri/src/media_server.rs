@@ -359,17 +359,14 @@ async fn media_handler(
     let raw = q.raw.as_deref() == Some("1");
 
     if tier == "grid" || tier == "preview" {
-        if tier == "grid" && !unedited {
-            let is_edited = state
-                .edited_media_ids
-                .lock()
-                .map(|g| g.contains(&media_id))
-                .unwrap_or(false);
-            if !is_edited {
-                let fast = thumb_cache_path(&state.app_support_dir, &media_id, "grid");
-                if fast.exists() {
-                    return stream_file_response(&headers, &fast, "image/jpeg", "private, max-age=86400");
-                }
+        let edit_path = state.app_support_dir.join("edits").join(format!("{media_id}.jpg"));
+        if !unedited && edit_path.exists() {
+            return stream_file_response(&headers, &edit_path, "image/jpeg", "private, no-cache");
+        }
+        if tier == "grid" {
+            let fast = thumb_cache_path(&state.app_support_dir, &media_id, "grid");
+            if fast.exists() {
+                return stream_file_response(&headers, &fast, "image/jpeg", "private, max-age=86400");
             }
         }
 

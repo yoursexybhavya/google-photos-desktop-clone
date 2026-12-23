@@ -608,6 +608,20 @@ fn read_keychain_secret(service: &str) -> Option<String> {
             }
         }
     }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let path = crate::db::default_app_support_dir().join("secrets.json");
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                if let Some(s) = val.get(service).and_then(|v| v.as_str()) {
+                    let trimmed = s.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_string());
+                    }
+                }
+            }
+        }
+    }
     None
 }
 
@@ -616,51 +630,94 @@ fn has_paid_key(provider: &str) -> bool {
     read_keychain_secret(&svc).is_some()
 }
 
+fn user_home_dir() -> Option<String> {
+    std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+}
+
 fn enriched_path_env() -> String {
-    let mut parts = vec![
-        "/opt/homebrew/bin".to_string(),
-        "/usr/local/bin".to_string(),
-        "/usr/bin".to_string(),
-        "/bin".to_string(),
-        "/opt/local/bin".to_string(),
-    ];
-    if let Ok(home) = std::env::var("HOME") {
-        parts.insert(0, format!("{home}/.gemini/antigravity/bin"));
-        parts.insert(1, format!("{home}/.antigravity/bin"));
-        parts.insert(2, format!("{home}/.local/bin"));
-        parts.insert(3, format!("{home}/.npm-global/bin"));
-    }
-    if let Ok(cur) = std::env::var("PATH") {
-        for p in cur.split(':') {
-            if !p.trim().is_empty() && !parts.iter().any(|x| x == p) {
-                parts.push(p.to_string());
+    let mut parts: Vec<PathBuf> = Vec::new();
+    if let Some(home) = user_home_dir() {
+        let hp = PathBuf::from(&home);
+        parts.push(hp.join(".gemini/antigravity/bin"));
+        parts.push(hp.join(".antigravity/bin"));
+        parts.push(hp.join(".local/bin"));
+        parts.push(hp.join(".npm-global/bin"));
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(local) = std::env::var("LOCALAPPDATA") {
+                parts.push(PathBuf::from(&local).join("Programs/Antigravity/bin"));
+                parts.push(PathBuf::from(&local).join("Programs/Ollama"));
+            }
+            if let Ok(roam) = std::env::var("APPDATA") {
+                parts.push(PathBuf::from(&roam).join("npm"));
             }
         }
     }
-    parts.join(":")
+    #[cfg(not(target_os = "windows"))]
+    parts.extend([
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/usr/bin"),
+        PathBuf::from("/bin"),
+        PathBuf::from("/opt/local/bin"),
+    ]);
+    if let Some(cur) = std::env::var_os("PATH") {
+        for p in std::env::split_paths(&cur) {
+            if !p.as_os_str().is_empty() && !parts.iter().any(|x| x == &p) {
+                parts.push(p);
+            }
+        }
+    }
+    std::env::join_paths(parts)
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default()
 }
 
 fn which_exists(bin: &str) -> Option<String> {
-    let mut paths = Vec::new();
-    if let Ok(home) = std::env::var("HOME") {
-        paths.push(format!("{home}/.gemini/antigravity/bin/{bin}"));
-        paths.push(format!("{home}/.antigravity/bin/{bin}"));
-        paths.push(format!("{home}/.local/bin/{bin}"));
-        paths.push(format!("{home}/.npm-global/bin/{bin}"));
-    }
-    paths.extend([
-        format!("/opt/homebrew/bin/{bin}"),
-        format!("/usr/local/bin/{bin}"),
-        format!("/usr/bin/{bin}"),
-    ]);
-    if let Ok(path_env) = std::env::var("PATH") {
-        for dir in path_env.split(':') {
-            if !dir.trim().is_empty() {
-                paths.push(format!("{dir}/{bin}"));
+    let candidates: Vec<String> = if cfg!(target_os = "windows") && !bin.contains('.') {
+        vec![format!("{bin}.exe"), format!("{bin}.cmd"), bin.to_string()]
+    } else {
+        vec![bin.to_string()]
+    };
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(home) = user_home_dir() {
+        let hp = PathBuf::from(&home);
+        dirs.push(hp.join(".gemini/antigravity/bin"));
+        dirs.push(hp.join(".antigravity/bin"));
+        dirs.push(hp.join(".local/bin"));
+        dirs.push(hp.join(".npm-global/bin"));
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(local) = std::env::var("LOCALAPPDATA") {
+                dirs.push(PathBuf::from(&local).join("Programs/Antigravity/bin"));
+                dirs.push(PathBuf::from(&local).join("Programs/Ollama"));
+            }
+            if let Ok(roam) = std::env::var("APPDATA") {
+                dirs.push(PathBuf::from(&roam).join("npm"));
             }
         }
     }
-    paths.into_iter().find(|p| PathBuf::from(p).is_file())
+    #[cfg(not(target_os = "windows"))]
+    dirs.extend([
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/usr/bin"),
+    ]);
+    if let Some(path_env) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path_env));
+    }
+    for d in dirs {
+        for c in &candidates {
+            let full = d.join(c);
+            if full.is_file() {
+                return Some(full.to_string_lossy().to_string());
+            }
+        }
+    }
+    None
 }
 
 fn read_codex_configured_model(home: &str) -> Option<String> {
@@ -680,7 +737,7 @@ fn read_codex_configured_model(home: &str) -> Option<String> {
 }
 
 fn read_codex_fallback_models() -> Vec<String> {
-    let Ok(home) = std::env::var("HOME") else {
+    let Some(home) = user_home_dir() else {
         return Vec::new();
     };
     let Ok(raw) = std::fs::read_to_string(PathBuf::from(home).join(".codex/models_cache.json")) else {
@@ -776,8 +833,7 @@ fn run_cli_prompt(provider: &str, bin: &str, prompt: &str, image_path: Option<&s
                 a
             };
             let fallbacks = read_codex_fallback_models();
-            let configured = std::env::var("HOME")
-                .ok()
+            let configured = user_home_dir()
                 .and_then(|h| read_codex_configured_model(&h));
             let skip_default = configured
                 .as_deref()
@@ -840,7 +896,7 @@ pub async fn ai_probe_providers(state: State<'_, AppState>) -> Result<Value, Str
 
         Ok(json!({
             "tierA": {
-                "visionAvailable": cfg!(target_os = "macos"),
+                "visionAvailable": cfg!(target_os = "macos") || cfg!(target_os = "windows"),
                 "mobileClipVisionReady": resolve_model_path(&app_dir, res, "mobileclip_s2_vision").exists(),
                 "mobileClipTextReady": resolve_model_path(&app_dir, res, "mobileclip_s2_text").exists(),
                 "annotatedCount": annotated
@@ -910,6 +966,20 @@ pub fn ai_set_api_key(provider: String, api_key: String) -> Result<(), String> {
             return Err("Failed to store key in Keychain".to_string());
         }
     }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let svc = format!("com.local.fotosk.ai.{provider}");
+        let path = crate::db::default_app_support_dir().join("secrets.json");
+        let mut obj = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Map<String, Value>>(&s).ok())
+            .unwrap_or_default();
+        obj.insert(svc, json!(api_key.trim()));
+        if let Some(p) = path.parent() {
+            std::fs::create_dir_all(p).ok();
+        }
+        std::fs::write(&path, serde_json::to_string_pretty(&obj).unwrap_or_default()).map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -921,6 +991,17 @@ pub fn ai_delete_api_key(provider: String) -> Result<(), String> {
         let _ = std::process::Command::new("security")
             .args(["delete-generic-password", "-s", &svc])
             .status();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let svc = format!("com.local.fotosk.ai.{provider}");
+        let path = crate::db::default_app_support_dir().join("secrets.json");
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            if let Ok(mut obj) = serde_json::from_str::<serde_json::Map<String, Value>>(&raw) {
+                obj.remove(&svc);
+                let _ = std::fs::write(&path, serde_json::to_string_pretty(&obj).unwrap_or_default());
+            }
+        }
     }
     Ok(())
 }
@@ -1763,7 +1844,7 @@ pub async fn ai_ask_photos(
 }
 
 #[tauri::command]
-pub fn ai_offline_status() -> OfflineAiStatus {
+pub fn ai_offline_status(state: State<'_, AppState>) -> OfflineAiStatus {
     let bin = which_exists("ollama");
     let installed_models: Vec<String> = if let Some(ref b) = bin {
         std::process::Command::new(b)
@@ -1782,44 +1863,103 @@ pub fn ai_offline_status() -> OfflineAiStatus {
         Vec::new()
     };
     let daemon_running = bin.is_some() && !installed_models.is_empty();
-    let presets = vec![
-        OfflineAiModelPreset {
-            id: "qwen2.5:1.5b".to_string(),
-            label: "Qwen 2.5 1.5B (Fast & Light)".to_string(),
-            summary: "Quick answers on 8 GB Macs".to_string(),
-            download_label: "1.0 GB".to_string(),
+    let models_dir = state.app_support_dir.join("models");
+    let onnx_faces_installed = models_dir.join("det_10g.onnx").is_file()
+        && models_dir.join("w600k_r50.onnx").is_file();
+
+    let mut presets = Vec::new();
+    if cfg!(not(target_os = "macos")) {
+        presets.push(OfflineAiModelPreset {
+            id: "win_vision_onnx".to_string(),
+            label: "Pure-Rust Face & Vision ONNX (SCRFD + ArcFace)".to_string(),
+            summary: "Downloads on-demand on first launch for offline face detection & matching".to_string(),
+            download_label: "~190 MB".to_string(),
             min_ram_gb: 8,
-            recommended: false,
-            installed: installed_models.iter().any(|m| m.starts_with("qwen2.5:1.5b")),
-        },
-        OfflineAiModelPreset {
-            id: "llama3.2:3b".to_string(),
-            label: "Llama 3.2 3B (Balanced)".to_string(),
-            summary: "Recommended for 16 GB Apple Silicon".to_string(),
-            download_label: "2.0 GB".to_string(),
-            min_ram_gb: 12,
             recommended: true,
-            installed: installed_models.iter().any(|m| m.starts_with("llama3.2:3b")),
-        },
-    ];
+            installed: onnx_faces_installed,
+        });
+    }
+    presets.push(OfflineAiModelPreset {
+        id: "qwen2.5:1.5b".to_string(),
+        label: "Qwen 2.5 1.5B (Fast & Light)".to_string(),
+        summary: "Quick Ask Photos answers on 8 GB systems".to_string(),
+        download_label: "1.0 GB".to_string(),
+        min_ram_gb: 8,
+        recommended: false,
+        installed: installed_models.iter().any(|m| m.starts_with("qwen2.5:1.5b")),
+    });
+    presets.push(OfflineAiModelPreset {
+        id: "llama3.2:3b".to_string(),
+        label: "Llama 3.2 3B (Balanced)".to_string(),
+        summary: "Recommended local LLM for Ask Photos".to_string(),
+        download_label: "2.0 GB".to_string(),
+        min_ram_gb: 12,
+        recommended: cfg!(target_os = "macos"),
+        installed: installed_models.iter().any(|m| m.starts_with("llama3.2:3b")),
+    });
+
     OfflineAiStatus {
         platform: std::env::consts::OS.to_string(),
         total_ram_gb: 16.0,
-        is_apple_silicon: cfg!(target_arch = "aarch64"),
+        is_apple_silicon: cfg!(all(target_os = "macos", target_arch = "aarch64")),
         free_disk_gb: 50.0,
-        cpu_label: "Apple Silicon".to_string(),
-        engine_installed: bin.is_some(),
+        cpu_label: if cfg!(target_os = "macos") {
+            if cfg!(target_arch = "aarch64") { "Apple Silicon".to_string() } else { "Intel x86_64 Mac".to_string() }
+        } else {
+            format!("Windows {}", std::env::consts::ARCH)
+        },
+        engine_installed: bin.is_some() || onnx_faces_installed,
         daemon_running,
         binary_path: bin,
-        recommended_model_id: "llama3.2:3b".to_string(),
+        recommended_model_id: if cfg!(not(target_os = "macos")) && !onnx_faces_installed {
+            "win_vision_onnx".to_string()
+        } else {
+            "llama3.2:3b".to_string()
+        },
         installed_models,
         models: presets,
     }
 }
 
 #[tauri::command]
-pub async fn ai_install_offline_model(app: AppHandle, model_id: Option<String>) -> Result<Value, String> {
+pub async fn ai_install_offline_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    model_id: Option<String>,
+) -> Result<Value, String> {
     let target = model_id.unwrap_or_else(|| "llama3.2:3b".to_string());
+    if target == "win_vision_onnx" || target == "onnx_face" {
+        let models_dir = state.app_support_dir.join("models");
+        std::fs::create_dir_all(&models_dir).map_err(|e| e.to_string())?;
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(300))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let specs = [
+            ("det_10g.onnx", "https://huggingface.co/lithiumice/insightface/resolve/main/models/buffalo_l/det_10g.onnx", 30),
+            ("w600k_r50.onnx", "https://huggingface.co/lithiumice/insightface/resolve/main/models/buffalo_l/w600k_r50.onnx", 90),
+        ];
+        for (fname, url, pct) in specs {
+            let dst = models_dir.join(fname);
+            if !dst.exists() {
+                let _ = app.emit(
+                    "ai:offline-install-progress",
+                    json!({ "stage": "downloading", "percent": pct, "model": fname, "message": format!("Downloading {fname}…") }),
+                );
+                let resp = client.get(url).send().await.map_err(|e| format!("Download {fname}: {e}"))?;
+                if !resp.status().is_success() {
+                    return Ok(json!({ "ok": false, "model": fname, "error": format!("HTTP {}", resp.status()) }));
+                }
+                let bytes = resp.bytes().await.map_err(|e| format!("Read {fname}: {e}"))?;
+                std::fs::write(&dst, &bytes).map_err(|e| e.to_string())?;
+            }
+        }
+        let _ = app.emit(
+            "ai:offline-install-progress",
+            json!({ "stage": "ready", "percent": 100, "model": target, "message": "ONNX face models ready" }),
+        );
+        return Ok(json!({ "ok": true, "model": target }));
+    }
     let _ = app.emit(
         "ai:offline-install-progress",
         json!({ "stage": "checking", "percent": 15, "model": target, "message": "Checking Ollama runtime…" }),
@@ -2007,7 +2147,12 @@ pub fn app_open_external_url(url: String) -> Result<Value, String> {
         let st = std::process::Command::new("open").arg(&url).status();
         return Ok(json!({ "ok": st.map(|s| s.success()).unwrap_or(false) }));
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let st = std::process::Command::new("cmd").args(["/c", "start", "", &url]).status();
+        return Ok(json!({ "ok": st.map(|s| s.success()).unwrap_or(false) }));
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     Ok(json!({ "ok": false }))
 }
 

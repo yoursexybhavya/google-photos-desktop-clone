@@ -968,6 +968,7 @@ pub fn InfoPanel(
 #[component]
 pub fn LightboxModal(
     media_id: Signal<String>,
+    #[prop(default = false)] initial_show_info: bool,
     #[prop(into)] on_close: Callback<()>,
     #[prop(into)] on_navigate: Callback<i32>,
     #[prop(into)] on_mutated: Callback<()>,
@@ -978,7 +979,7 @@ pub fn LightboxModal(
     let load_error = RwSignal::new(None::<String>);
     let media_error = RwSignal::new(None::<String>);
     let action_notice = RwSignal::new(None::<String>);
-    let show_info = RwSignal::new(false);
+    let show_info = RwSignal::new(initial_show_info);
     let is_editing = RwSignal::new(false);
     let show_help = RwSignal::new(false);
     let pinned_live = RwSignal::new(false);
@@ -986,9 +987,11 @@ pub fn LightboxModal(
     let video_loading = RwSignal::new(false);
     let preview_loaded = RwSignal::new(false);
     let active_member_id = RwSignal::new(String::new());
+    let detail_rev = RwSignal::new(0u64);
 
     Effect::new(move |_| {
         let mid = media_id.get();
+        let _ = detail_rev.get();
         active_member_id.set(mid.clone());
         is_editing.set(false);
         pinned_live.set(false);
@@ -1058,6 +1061,39 @@ pub fn LightboxModal(
                 }
                 "?" => {
                     show_help.update(|v| *v = !*v);
+                }
+                "." => {
+                    if let Some(d) = detail.get_untracked() {
+                        let next = !d.is_favorite;
+                        spawn_local(async move {
+                            if tauri_invoke_unit("timeline_set_favorite", &serde_json::json!({ "mediaIds": [d.media_id], "value": next })).await.is_ok() {
+                                detail_rev.update(|n| *n += 1);
+                                on_mutated.run(());
+                            }
+                        });
+                    }
+                }
+                "r" | "R" if ev.meta_key() || ev.ctrl_key() => {
+                    ev.prevent_default();
+                    if let Some(d) = detail.get_untracked() {
+                        if d.media_type != "video" {
+                            spawn_local(async move {
+                                if tauri_invoke_unit("media_quick_rotate", &serde_json::json!({ "mediaIds": [d.media_id], "deltaDeg": -90 })).await.is_ok() {
+                                    detail_rev.update(|n| *n += 1);
+                                    on_mutated.run(());
+                                }
+                            });
+                        }
+                    }
+                }
+                "e" | "E" => {
+                    if detail.get_untracked().map(|d| d.media_type != "video").unwrap_or(false) {
+                        is_editing.set(true);
+                    }
+                }
+                " " | "Spacebar" => {
+                    ev.prevent_default();
+                    on_close.run(());
                 }
                 _ => {}
             }

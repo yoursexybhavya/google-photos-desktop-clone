@@ -3,13 +3,16 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
-use crate::components::{DiagnosticsModal, SetupGuideModal, WindowTrafficLights};
+use crate::components::{
+    DiagnosticsModal, KeyboardShortcutsModal, SetupGuideModal, SlideshowModal, WindowTrafficLights,
+};
 use crate::icons::Icon;
 use crate::models::{
     AppStatusSnapshot, DedupeScanStatus, DrivesSnapshot, FaceScanStatus, FolderAlbumRecord,
     MapJumpTarget, NavSection, OfflineCacheStats, RealtimeScanStatus, TierAProgress,
     TimelineBrowseLevel, TimelineFilter, TimelineGridMode,
 };
+use crate::selection::GridShortcutsBridge;
 use crate::tauri::{
     format_comma_int, get_initial_theme, set_root_theme, tauri_call, tauri_call_unit, tauri_listen,
 };
@@ -50,6 +53,17 @@ pub fn App() -> impl IntoView {
     let drives_snap = RwSignal::new(DrivesSnapshot::default());
     let show_diagnostics = RwSignal::new(false);
     let show_setup = RwSignal::new(false);
+    let show_shortcuts = RwSignal::new(false);
+    let slideshow_ids = RwSignal::new(None::<Vec<String>>);
+    let grid_select_mode = RwSignal::new(false);
+    let grid_bridge = GridShortcutsBridge::new(grid_select_mode);
+    provide_context(grid_bridge.clone());
+    let start_slideshow = Callback::new(move |ids: Vec<String>| {
+        if !ids.is_empty() {
+            slideshow_ids.set(Some(ids));
+        }
+    });
+    provide_context(start_slideshow);
 
     if let Some(doc_el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element()) {
         let is_mac = web_sys::window()
@@ -133,22 +147,119 @@ pub fn App() -> impl IntoView {
         bg_rt.set(Some(p));
     }));
 
-    // Global keyboard shortcuts (Cmd+F Search, Cmd+\ Toggle Sidebar)
+    // Global keyboard shortcuts (Apple Photos & Windows equivalents)
     let key_cb = StoredValue::new_local(None::<Closure<dyn FnMut(web_sys::KeyboardEvent)>>);
+    let kb = grid_bridge.clone();
     Effect::new(move |_| {
         let Some(win) = web_sys::window() else { return; };
+        let bridge_k = kb.clone();
         let cb = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |ev: web_sys::KeyboardEvent| {
             let meta = ev.meta_key() || ev.ctrl_key();
-            if meta && ev.key().eq_ignore_ascii_case("f") {
+            let k = ev.key();
+            if meta && k.eq_ignore_ascii_case("f") {
                 ev.prevent_default();
                 if let Some(el) = search_input_ref.get() {
                     let h: &web_sys::HtmlInputElement = &el;
                     let _ = h.focus();
                     h.select();
                 }
-            } else if meta && ev.key() == "\\" {
+                return;
+            }
+            if meta && k == "\\" {
                 ev.prevent_default();
                 sidebar_collapsed.update(|v| *v = !*v);
+                return;
+            }
+
+            let target_tag = ev
+                .target()
+                .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                .map(|el| el.tag_name())
+                .unwrap_or_default();
+            if matches!(target_tag.as_str(), "INPUT" | "TEXTAREA" | "SELECT") {
+                return;
+            }
+
+            if slideshow_ids.get_untracked().is_some() {
+                if k == "Escape" {
+                    ev.prevent_default();
+                    slideshow_ids.set(None);
+                }
+                return;
+            }
+            if show_shortcuts.get_untracked() {
+                if k == "Escape" || k == "?" {
+                    ev.prevent_default();
+                    show_shortcuts.set(false);
+                }
+                return;
+            }
+            if lightbox_id.get_untracked().is_some() {
+                return;
+            }
+
+            if k == "?" {
+                ev.prevent_default();
+                show_shortcuts.set(true);
+                return;
+            }
+            if meta && k.eq_ignore_ascii_case("a") {
+                if ev.shift_key() {
+                    ev.prevent_default();
+                    if let Some(cb) = bridge_k.on_clear.get_value() { cb(); }
+                } else if bridge_k.grid_supports_select.get_untracked() {
+                    ev.prevent_default();
+                    if let Some(cb) = bridge_k.on_select_all.get_value() { cb(); }
+                }
+                return;
+            }
+            if k == "Escape" {
+                if bridge_k.has_selection_count.get_untracked() > 0 || bridge_k.active_select_mode.get_untracked() {
+                    ev.prevent_default();
+                    if let Some(cb) = bridge_k.on_clear.get_value() { cb(); }
+                }
+                return;
+            }
+            if meta && (k == "=" || k == "+") {
+                ev.prevent_default();
+                row_height.update(|h| *h = (*h + 24.0).min(280.0));
+                return;
+            }
+            if meta && (k == "-" || k == "_") {
+                ev.prevent_default();
+                row_height.update(|h| *h = (*h - 24.0).max(96.0));
+                return;
+            }
+            if meta && nav.get_untracked() == NavSection::Photos {
+                match k.as_str() {
+                    "1" => { ev.prevent_default(); browse_level.set(TimelineBrowseLevel::Years); return; }
+                    "2" => { ev.prevent_default(); browse_level.set(TimelineBrowseLevel::Months); return; }
+                    "3" => { ev.prevent_default(); browse_level.set(TimelineBrowseLevel::Days); return; }
+                    "4" => { ev.prevent_default(); browse_level.set(TimelineBrowseLevel::All); return; }
+                    _ => {}
+                }
+            }
+            if !bridge_k.grid_supports_select.get_untracked() {
+                return;
+            }
+            if k == " " || k == "Spacebar" || k == "Enter" {
+                ev.prevent_default();
+                if let Some(cb) = bridge_k.on_open_focused.get_value() { cb(); }
+            } else if k == "." {
+                ev.prevent_default();
+                if let Some(cb) = bridge_k.on_favorite.get_value() { cb(); }
+            } else if (meta && k.eq_ignore_ascii_case("i")) || (!meta && k.eq_ignore_ascii_case("i")) {
+                ev.prevent_default();
+                if let Some(cb) = bridge_k.on_info_focused.get_value() { cb(); }
+            } else if meta && k.eq_ignore_ascii_case("l") {
+                ev.prevent_default();
+                if let Some(cb) = bridge_k.on_hide.get_value() { cb(); }
+            } else if meta && k.eq_ignore_ascii_case("r") {
+                ev.prevent_default();
+                if let Some(cb) = bridge_k.on_rotate.get_value() { cb(); }
+            } else if k == "Delete" || (meta && k == "Backspace") {
+                ev.prevent_default();
+                if let Some(cb) = bridge_k.on_trash.get_value() { cb(); }
             }
         });
         let _ = win.add_event_listener_with_callback("keydown", cb.as_ref().unchecked_ref());
@@ -177,6 +288,11 @@ pub fn App() -> impl IntoView {
         lightbox_queue.set(q);
         lightbox_id.set(Some(id));
     });
+
+    let b_select = grid_bridge.clone();
+    let b_sort = grid_bridge.clone();
+    let b_sub = grid_bridge.clone();
+    let b_toggle_sel = grid_bridge.clone();
 
     let navigate_to = move |section: NavSection, filt: TimelineFilter| {
         nav.set(section);
@@ -305,12 +421,75 @@ pub fn App() -> impl IntoView {
                                 >
                                     <Icon name=if grid_mode.get() == TimelineGridMode::Ar { "aspectRect" } else { "apps" } size=14 />
                                 </button>
+                                <select
+                                    data-testid="timeline-sort-select"
+                                    class="ap-tools-select"
+                                    aria-label="Sort order"
+                                    title="Sort photos"
+                                    prop:value=move || b_sort.sort_mode.get()
+                                    on:change=move |ev| b_sort.sort_mode.set(event_target_value(&ev))
+                                >
+                                    <option value="newest">"Newest"</option>
+                                    <option value="oldest">"Oldest"</option>
+                                    <option value="filename">"A–Z Name"</option>
+                                </select>
+                                <select
+                                    data-testid="timeline-subfilter-select"
+                                    class="ap-tools-select"
+                                    aria-label="Filter items"
+                                    title="Filter media type"
+                                    prop:value=move || b_sub.sub_filter.get()
+                                    on:change=move |ev| b_sub.sub_filter.set(event_target_value(&ev))
+                                >
+                                    <option value="all">"All Items"</option>
+                                    <option value="photos">"Photos Only"</option>
+                                    <option value="videos">"Videos Only"</option>
+                                    <option value="favorites">"Favorites"</option>
+                                    <option value="edited">"Edited"</option>
+                                </select>
                             </div>
                         </div>
                     </div>
                 })}
 
                 <div class="studio-header-right">
+                    {move || b_select.grid_supports_select.get().then(|| view! {
+                        <button
+                            type="button"
+                            data-testid="toggle-select-mode-btn"
+                            class=move || if b_toggle_sel.active_select_mode.get() { "ap-select-btn is-active" } else { "ap-select-btn" }
+                            title="Toggle Select Mode — click anywhere on photos or drag mouse across grid (Esc to exit)"
+                            on:click=move |_| {
+                                let cur = b_toggle_sel.active_select_mode.get_untracked();
+                                if cur {
+                                    if let Some(cb) = b_toggle_sel.on_clear.get_value() {
+                                        cb();
+                                    } else {
+                                        b_toggle_sel.active_select_mode.set(false);
+                                    }
+                                } else {
+                                    b_toggle_sel.active_select_mode.set(true);
+                                }
+                            }
+                        >
+                            <Icon name="check" size=13 />
+                            <span>{move || {
+                                let cnt = b_toggle_sel.has_selection_count.get();
+                                if b_toggle_sel.active_select_mode.get() {
+                                    if cnt > 0 { format!("Done ({cnt})") } else { "Done".to_string() }
+                                } else {
+                                    "Select".to_string()
+                                }
+                            }}</span>
+                        </button>
+                    })}
+                    <button
+                        type="button"
+                        data-testid="shortcuts-btn"
+                        class="ap-select-btn"
+                        title="Keyboard & Selection Shortcuts (?)"
+                        on:click=move |_| show_shortcuts.set(true)
+                    >"?"</button>
                     <div class="search-wrap">
                         <form
                             class="search-pill"
@@ -549,10 +728,13 @@ pub fn App() -> impl IntoView {
 
             {move || lightbox_id.get().map(|mid| {
                 let sig = Signal::derive(move || lightbox_id.get().unwrap_or_default());
+                let init_info = grid_bridge.open_with_info.get_untracked();
+                grid_bridge.open_with_info.set(false);
                 let _ = mid;
                 view! {
                     <LightboxModal
                         media_id=sig
+                        initial_show_info=init_info
                         on_close=move |_| lightbox_id.set(None)
                         on_navigate=move |delta| {
                             let cur = lightbox_id.get_untracked().unwrap_or_default();
@@ -595,6 +777,14 @@ pub fn App() -> impl IntoView {
                         show_setup.set(true);
                     })
                 />
+            })}
+
+            {move || show_shortcuts.get().then(|| view! {
+                <KeyboardShortcutsModal on_close=Callback::new(move |_| show_shortcuts.set(false)) />
+            })}
+
+            {move || slideshow_ids.get().map(|ids| view! {
+                <SlideshowModal media_ids=ids on_close=Callback::new(move |_| slideshow_ids.set(None)) />
             })}
         </div>
     }
@@ -674,7 +864,7 @@ async fn run_wkwebview_ui_audit() {
     )
     .await;
 
-    let steps: [(&str, i32); 22] = [
+    let steps: [(&str, i32); 23] = [
         ("[data-testid='nav-utility-duplicates']", 1200),
         ("[data-testid='nav-people']", 800),
         ("[data-testid='nav-explore']", 600),
@@ -687,6 +877,7 @@ async fn run_wkwebview_ui_audit() {
         ("[data-testid='nav-media-screenshots']", 500),
         ("[data-testid='nav-media-raw']", 500),
         ("[data-testid='nav-utility-documents']", 500),
+        ("[data-testid='nav-utility-hidden']", 500),
         ("[data-testid='nav-utility-trash']", 500),
         ("[data-testid='nav-drives']", 700),
         ("[data-testid='drives-tab-phone']", 400),
@@ -764,9 +955,141 @@ async fn run_wkwebview_ui_audit() {
     audit_sleep_ms(200).await;
     let diag_closed = doc.query_selector("[aria-label='Library Diagnostics']").ok().flatten().is_none();
 
-    // Return to Library and test opening Lightbox + Inspector + Editor
+    // Return to Library & test Select Mode, click-anywhere, Shift+Click range, Marquee drag, Esc, Shortcuts modal, Slideshow & header drag ACL
     let _ = audit_real_click(&doc, "[data-testid='nav-photos']");
-    audit_sleep_ms(900).await;
+    audit_sleep_ms(1000).await;
+
+    // Exercise header drag region mousedown (verifies Tauri start_dragging ACL no longer throws unhandled_rejection)
+    if let Some(hdr) = doc.query_selector(".ap-title-block").ok().flatten() {
+        let hr = hdr.get_bounding_client_rect();
+        let h_init = web_sys::MouseEventInit::new();
+        h_init.set_bubbles(true);
+        h_init.set_cancelable(true);
+        h_init.set_button(0);
+        h_init.set_client_x((hr.left() + 20.0) as i32);
+        h_init.set_client_y((hr.top() + 10.0) as i32);
+        if let Ok(me) = web_sys::MouseEvent::new_with_mouse_event_init_dict("mousedown", &h_init) {
+            let _ = hdr.dispatch_event(&me);
+        }
+        if let Ok(me) = web_sys::MouseEvent::new_with_mouse_event_init_dict("mouseup", &h_init) {
+            let _ = hdr.dispatch_event(&me);
+        }
+    }
+    audit_sleep_ms(150).await;
+
+    // Toggle Select mode -> click tile #0 -> Shift+Click tile #3
+    let _ = audit_real_click(&doc, "[data-testid='toggle-select-mode-btn']");
+    audit_sleep_ms(150).await;
+    let mut select_mode_count_1 = 0usize;
+    let mut shift_range_count = 0usize;
+    let mut opened_lb_during_select = true;
+    let mut marquee_selected = 0usize;
+    let mut marquee_saw_box = false;
+
+    if let Ok(tiles) = doc.query_selector_all("[data-media-id]") {
+        if let Some(n0) = tiles.get(0).and_then(|n| n.dyn_into::<web_sys::Element>().ok()) {
+            let r0 = n0.get_bounding_client_rect();
+            let mi = web_sys::MouseEventInit::new();
+            mi.set_bubbles(true);
+            mi.set_cancelable(true);
+            mi.set_button(0);
+            mi.set_client_x((r0.left() + r0.width() * 0.5) as i32);
+            mi.set_client_y((r0.top() + r0.height() * 0.5) as i32);
+            if let Ok(me) = web_sys::MouseEvent::new_with_mouse_event_init_dict("click", &mi) {
+                let _ = n0.dispatch_event(&me);
+            }
+            audit_sleep_ms(150).await;
+            select_mode_count_1 = audit_count(&doc, "[data-media-id].is-selected");
+            opened_lb_during_select = doc.query_selector("[data-testid='lightbox-modal']").ok().flatten().is_some();
+        }
+        if let Some(n3) = tiles.get(3).and_then(|n| n.dyn_into::<web_sys::Element>().ok()) {
+            let r3 = n3.get_bounding_client_rect();
+            let mi = web_sys::MouseEventInit::new();
+            mi.set_bubbles(true);
+            mi.set_cancelable(true);
+            mi.set_button(0);
+            mi.set_shift_key(true);
+            mi.set_client_x((r3.left() + r3.width() * 0.5) as i32);
+            mi.set_client_y((r3.top() + r3.height() * 0.5) as i32);
+            if let Ok(me) = web_sys::MouseEvent::new_with_mouse_event_init_dict("click", &mi) {
+                let _ = n3.dispatch_event(&me);
+            }
+            audit_sleep_ms(150).await;
+            shift_range_count = audit_count(&doc, "[data-media-id].is-selected");
+        }
+    }
+
+    // Press Esc to clear selection cleanly
+    if let Some(win) = web_sys::window() {
+        let ki = web_sys::KeyboardEventInit::new();
+        ki.set_bubbles(true);
+        ki.set_key("Escape");
+        if let Ok(ke) = web_sys::KeyboardEvent::new_with_keyboard_event_init_dict("keydown", &ki) {
+            let _ = win.dispatch_event(&ke);
+        }
+    }
+    audit_sleep_ms(150).await;
+    let cleared_count = audit_count(&doc, "[data-media-id].is-selected");
+
+    // Marquee drag across tiles [0..2] on .timeline-scroll
+    if let (Some(scroll_el), Ok(tiles)) = (
+        doc.query_selector(".timeline-scroll").ok().flatten(),
+        doc.query_selector_all("[data-media-id]"),
+    ) {
+        if let (Some(t0), Some(t2)) = (
+            tiles.get(0).and_then(|n| n.dyn_into::<web_sys::Element>().ok()),
+            tiles.get(2).and_then(|n| n.dyn_into::<web_sys::Element>().ok()),
+        ) {
+            let r0 = t0.get_bounding_client_rect();
+            let r2 = t2.get_bounding_client_rect();
+            let x0 = (r0.left() + 6.0) as i32;
+            let y0 = (r0.top() + 6.0) as i32;
+            let x1 = (r2.right() - 6.0) as i32;
+            let y1 = (r2.bottom() - 6.0) as i32;
+            let md = web_sys::MouseEventInit::new();
+            md.set_bubbles(true); md.set_cancelable(true); md.set_button(0);
+            md.set_client_x(x0); md.set_client_y(y0);
+            if let Ok(me) = web_sys::MouseEvent::new_with_mouse_event_init_dict("mousedown", &md) {
+                let _ = scroll_el.dispatch_event(&me);
+            }
+            if let Some(win) = web_sys::window() {
+                let mm = web_sys::MouseEventInit::new();
+                mm.set_bubbles(true); mm.set_cancelable(true); mm.set_button(0);
+                mm.set_client_x(x1); mm.set_client_y(y1);
+                if let Ok(me) = web_sys::MouseEvent::new_with_mouse_event_init_dict("mousemove", &mm) {
+                    let _ = win.dispatch_event(&me);
+                }
+                audit_sleep_ms(60).await;
+                marquee_saw_box = doc.query_selector("[data-testid='marquee-selection-box']").ok().flatten().is_some();
+                let mu = web_sys::MouseEventInit::new();
+                mu.set_bubbles(true); mu.set_cancelable(true); mu.set_button(0);
+                mu.set_client_x(x1); mu.set_client_y(y1);
+                if let Ok(me) = web_sys::MouseEvent::new_with_mouse_event_init_dict("mouseup", &mu) {
+                    let _ = win.dispatch_event(&me);
+                }
+            }
+            audit_sleep_ms(120).await;
+            marquee_selected = audit_count(&doc, "[data-media-id].is-selected");
+        }
+    }
+
+    // Slideshow from selection action bar -> close slideshow
+    let _ = audit_real_click(&doc, "[data-testid='selection-slideshow-btn']");
+    audit_sleep_ms(350).await;
+    let slideshow_open = doc.query_selector("[data-testid='slideshow-modal']").ok().flatten().is_some();
+    let _ = audit_real_click(&doc, "[data-testid='slideshow-close-btn']");
+    audit_sleep_ms(150).await;
+    let _ = audit_real_click(&doc, "[data-testid='selection-clear-btn']");
+    audit_sleep_ms(120).await;
+
+    // Keyboard Shortcuts modal (? button) -> close
+    let _ = audit_real_click(&doc, "[data-testid='shortcuts-btn']");
+    audit_sleep_ms(200).await;
+    let shortcuts_open = doc.query_selector("[data-testid='keyboard-shortcuts-modal']").ok().flatten().is_some();
+    let _ = audit_real_click(&doc, "[data-testid='shortcuts-close-btn']");
+    audit_sleep_ms(150).await;
+
+    // Test opening Lightbox + Inspector + Editor cleanly
     let lb_click = audit_real_click(&doc, "[data-testid^='tl-tile-']");
     audit_sleep_ms(600).await;
     let lb_open = doc.query_selector("[data-testid='lightbox-modal']").ok().flatten().is_some();
@@ -782,6 +1105,16 @@ async fn run_wkwebview_ui_audit() {
         "dupShowMore": dup_show_more,
         "personDetail": person_detail,
         "diagnostics": { "diagOpen": diag_open, "diagClosed": diag_closed },
+        "selectionParity": {
+            "selectModeCount1": select_mode_count_1,
+            "openedLbDuringSelect": opened_lb_during_select,
+            "shiftRangeCount": shift_range_count,
+            "clearedCount": cleared_count,
+            "marqueeSawBox": marquee_saw_box,
+            "marqueeSelected": marquee_selected,
+            "slideshowOpen": slideshow_open,
+            "shortcutsOpen": shortcuts_open,
+        },
         "lightbox": {
             "tileClick": lb_click,
             "lbOpen": lb_open,

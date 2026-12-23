@@ -1,4 +1,5 @@
 use leptos::prelude::*;
+use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
@@ -632,3 +633,309 @@ pub fn DiagnosticsModal(
         </div>
     }
 }
+
+#[component]
+pub fn SelectionActionBar(
+    sel: crate::selection::SelectionController,
+    #[prop(default = false)] is_trash: bool,
+    #[prop(default = false)] is_hidden: bool,
+    #[prop(optional, into)] on_remove_from_album: Option<Callback<Vec<String>>>,
+    #[prop(into)] on_mutated: Callback<()>,
+    #[prop(into)] on_open_slideshow: Callback<Vec<String>>,
+) -> impl IntoView {
+    let show_album_modal = RwSignal::new(false);
+    let show_date_modal = RwSignal::new(false);
+    let shift_hours = RwSignal::new("0".to_string());
+    let shift_days = RwSignal::new("0".to_string());
+    let action_toast = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+
+    let run_flag = move |cmd: &'static str, value: bool| {
+        let ids: Vec<String> = sel.selected_ids.get_untracked().into_iter().collect();
+        if ids.is_empty() || busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        spawn_local(async move {
+            if tauri_invoke_unit(cmd, &serde_json::json!({ "mediaIds": ids, "value": value })).await.is_ok() {
+                sel.clear();
+                on_mutated.run(());
+            }
+            busy.set(false);
+        });
+    };
+
+    view! {
+        <>
+            {move || {
+                let count = sel.selected_ids.get().len();
+                (count > 0).then(|| view! {
+                    <div class="selection-bar show" data-testid="selection-action-bar">
+                        <span class="sb-count tnum">{format!("{count} selected")}</span>
+                        <span class="sb-sep" />
+                        <button type="button" title="Favorite (.)" disabled=move || busy.get() on:click=move |_| run_flag("timeline_set_favorite", true)>
+                            <Icon name="star" size=14 />"Favorite"
+                        </button>
+                        <button type="button" data-testid="selection-add-album-btn" disabled=move || busy.get() on:click=move |_| show_album_modal.set(true)>
+                            <Icon name="plus" size=14 />"Album"
+                        </button>
+                        <button type="button" data-testid="selection-rotate-btn" title="Rotate Left (⌘R)" disabled=move || busy.get() on:click=move |_| {
+                            let ids: Vec<String> = sel.selected_ids.get_untracked().into_iter().collect();
+                            if ids.is_empty() || busy.get_untracked() { return; }
+                            busy.set(true);
+                            spawn_local(async move {
+                                let _ = tauri_invoke_unit("media_quick_rotate", &serde_json::json!({ "mediaIds": ids, "deltaDeg": -90 })).await;
+                                busy.set(false);
+                                on_mutated.run(());
+                            });
+                        }>
+                            <Icon name="rotateCw" size=14 />"Rotate"
+                        </button>
+                        <button type="button" data-testid="selection-hide-btn" title="Hide / Archive (⌘L)" disabled=move || busy.get() on:click=move |_| run_flag("timeline_set_archived", !is_hidden)>
+                            <Icon name="eyeSlash" size=14 />{if is_hidden { "Unhide" } else { "Hide" }}
+                        </button>
+                        <button type="button" data-testid="selection-date-btn" title="Adjust Date & Time" disabled=move || busy.get() on:click=move |_| show_date_modal.set(true)>
+                            <Icon name="sliders" size=14 />"Date"
+                        </button>
+                        <button type="button" data-testid="selection-export-btn" title="Export Originals" disabled=move || busy.get() on:click=move |_| {
+                            let ids: Vec<String> = sel.selected_ids.get_untracked().into_iter().collect();
+                            if ids.is_empty() || busy.get_untracked() { return; }
+                            busy.set(true);
+                            spawn_local(async move {
+                                if let Ok(Some(dest)) = tauri_call::<Option<String>>("export_pick_destination").await {
+                                    if let Ok(res) = tauri_invoke::<_, crate::models::ExportResult>(
+                                        "export_media",
+                                        &serde_json::json!({ "mediaIds": ids, "destDir": dest }),
+                                    ).await {
+                                        action_toast.set(Some(format!("Exported {} originals", res.exported_count)));
+                                    }
+                                }
+                                busy.set(false);
+                            });
+                        }>
+                            <Icon name="download" size=14 />"Export"
+                        </button>
+                        <button type="button" data-testid="selection-slideshow-btn" title="Play Slideshow" on:click=move |_| {
+                            let ids: Vec<String> = sel.selected_ids.get_untracked().into_iter().collect();
+                            if !ids.is_empty() {
+                                on_open_slideshow.run(ids);
+                            }
+                        }>
+                            <Icon name="play" size=14 />"Slideshow"
+                        </button>
+                        {on_remove_from_album.map(|cb| view! {
+                            <button type="button" on:click=move |_| {
+                                let ids: Vec<String> = sel.selected_ids.get_untracked().into_iter().collect();
+                                if !ids.is_empty() { cb.run(ids); }
+                            }>"Remove"</button>
+                        })}
+                        <button type="button" class="danger" title="Trash (⌘⌫)" disabled=move || busy.get() on:click=move |_| run_flag("timeline_set_trashed", !is_trash)>
+                            <Icon name="trash" size=14 />{if is_trash { "Restore" } else { "Trash" }}
+                        </button>
+                        <button type="button" data-testid="selection-clear-btn" on:click=move |_| sel.clear()>"Done"</button>
+                    </div>
+                })
+            }}
+
+            {move || action_toast.get().map(|msg| view! {
+                <div class="selection-toast" data-testid="selection-toast">
+                    <span>{msg}</span>
+                    <button type="button" on:click=move |_| action_toast.set(None)>"×"</button>
+                </div>
+            })}
+
+            {move || show_album_modal.get().then(|| {
+                let ids: Vec<String> = sel.selected_ids.get_untracked().into_iter().collect();
+                view! {
+                    <crate::views::albums::AddToAlbumModal
+                        media_ids=ids
+                        on_close=move |_| show_album_modal.set(false)
+                        on_done=move |_| {
+                            show_album_modal.set(false);
+                            sel.clear();
+                            on_mutated.run(());
+                        }
+                    />
+                }
+            })}
+
+            {move || show_date_modal.get().then(|| view! {
+                <div class="modal-backdrop" on:click=move |_| show_date_modal.set(false)>
+                    <div class="modal" style="max-width:380px" on:click=move |ev| ev.stop_propagation()>
+                        <div class="modal-head">
+                            <h3>"Adjust Date & Time"</h3>
+                            <button type="button" class="btn btn-sm btn-ghost" on:click=move |_| show_date_modal.set(false)><Icon name="x" size=14 /></button>
+                        </div>
+                        <p class="muted" style="font-size:12.5px;margin:0 0 12px">"Shift capture timestamps cleanly without mutating drive files."</p>
+                        <div style="display:flex;gap:10px;margin-bottom:14px">
+                            <label style="flex:1;font-size:12px">
+                                "Days (+/-)"
+                                <input type="number" class="input" prop:value=move || shift_days.get() on:input=move |ev| shift_days.set(event_target_value(&ev)) />
+                            </label>
+                            <label style="flex:1;font-size:12px">
+                                "Hours (+/-)"
+                                <input type="number" class="input" prop:value=move || shift_hours.get() on:input=move |ev| shift_hours.set(event_target_value(&ev)) />
+                            </label>
+                        </div>
+                        <div style="display:flex;justify-content:flex-end;gap:8px">
+                            <button type="button" class="btn btn-sm" on:click=move |_| show_date_modal.set(false)>"Cancel"</button>
+                            <button type="button" class="btn btn-sm btn-primary" on:click=move |_| {
+                                let d = shift_days.get_untracked().trim().parse::<i64>().unwrap_or(0);
+                                let h = shift_hours.get_untracked().trim().parse::<i64>().unwrap_or(0);
+                                let delta = d * 86400 + h * 3600;
+                                let ids: Vec<String> = sel.selected_ids.get_untracked().into_iter().collect();
+                                if delta != 0 && !ids.is_empty() {
+                                    spawn_local(async move {
+                                        let _ = tauri_invoke_unit("timeline_batch_shift_date", &serde_json::json!({ "mediaIds": ids, "deltaSec": delta })).await;
+                                        show_date_modal.set(false);
+                                        sel.clear();
+                                        on_mutated.run(());
+                                    });
+                                } else {
+                                    show_date_modal.set(false);
+                                }
+                            }>"Apply Shift"</button>
+                        </div>
+                    </div>
+                </div>
+            })}
+        </>
+    }
+}
+
+#[component]
+pub fn KeyboardShortcutsModal(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
+    let rows: [(&'static str, &'static str, &'static str); 14] = [
+        ("Drag across photos", "Mouse Drag", "Select rectangular marquee (`Shift` add, `⌘/Ctrl` toggle)"),
+        ("Select Range (first -> last)", "Shift + Click", "Select all items from anchor photo to clicked photo"),
+        ("Toggle Single Item", "⌘+Click / Ctrl+Click", "Toggle individual item or click anywhere in Select mode"),
+        ("Select All / Deselect All", "⌘A / ⇧⌘A or Esc", "Windows: Ctrl+A / Shift+Ctrl+A / Esc"),
+        ("Enter / Exit Select Mode", "Select button / Esc", "Turns on tick badges & click-anywhere selection"),
+        ("Open Lightbox / Play", "Space or Return", "Open focused photo or play selected slideshow"),
+        ("Favorite / Unfavorite", ". (Period)", "Toggle ★ favorite on selected or focused item"),
+        ("Inspect Photo Info", "⌘I or I", "Open EXIF, caption, location & offline info panel"),
+        ("Hide / Archive", "⌘L / Ctrl+L", "Move selected items into Hidden & Archive"),
+        ("Rotate 90° Left", "⌘R / Ctrl+R", "Non-destructive instant rotation preview"),
+        ("Move to Trash", "⌘⌫ / Delete", "Move selected items to Recently Deleted"),
+        ("Zoom Grid Density", "⌘+ / ⌘-", "Windows: Ctrl+= / Ctrl+-"),
+        ("Timeline View Level", "⌘1 / ⌘2 / ⌘3 / ⌘4", "Years · Months · Days · All Photos"),
+        ("Search / Sidebar", "⌘F / ⌘\\", "Focus global search / collapse sidebar"),
+    ];
+
+    view! {
+        <div class="modal-backdrop" role="dialog" aria-label="Keyboard Shortcuts" data-testid="keyboard-shortcuts-modal" on:click=move |_| on_close.run(())>
+            <div class="modal shortcuts-modal" on:click=move |ev| ev.stop_propagation()>
+                <div class="modal-head">
+                    <h3>"Keyboard & Selection Shortcuts (macOS & Windows)"</h3>
+                    <button type="button" class="btn btn-sm btn-ghost" data-testid="shortcuts-close-btn" on:click=move |_| on_close.run(())>
+                        <Icon name="x" size=14 />"Close"
+                    </button>
+                </div>
+                <div class="kbd-list">
+                    {rows.into_iter().map(|(label, keys, desc)| view! {
+                        <div class="kbd-row">
+                            <div class="kbd-main">
+                                <strong>{label}</strong>
+                                <span class="muted">{desc}</span>
+                            </div>
+                            <kbd class="kbd-key tnum">{keys}</kbd>
+                        </div>
+                    }).collect_view()}
+                </div>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+pub fn SlideshowModal(
+    media_ids: Vec<String>,
+    #[prop(into)] on_close: Callback<()>,
+) -> impl IntoView {
+    let ids = StoredValue::new(media_ids);
+    let idx = RwSignal::new(0usize);
+    let playing = RwSignal::new(true);
+    let detail = RwSignal::new(None::<crate::models::MediaDetail>);
+
+    Effect::new(move |_| {
+        let cur_idx = idx.get();
+        let list = ids.get_value();
+        let Some(mid) = list.get(cur_idx).cloned() else {
+            detail.set(None);
+            return;
+        };
+        spawn_local(async move {
+            if let Ok(d) = tauri_invoke::<_, Option<crate::models::MediaDetail>>("timeline_get_detail", &serde_json::json!({ "mediaId": mid })).await {
+                detail.set(d);
+            }
+        });
+    });
+
+    let timer_cb = StoredValue::new_local(None::<Closure<dyn FnMut()>>);
+    let timer_id = RwSignal::new(None::<i32>);
+    Effect::new(move |_| {
+        if let Some(tid) = timer_id.get_untracked() {
+            if let Some(w) = web_sys::window() {
+                w.clear_interval_with_handle(tid);
+            }
+            timer_id.set(None);
+        }
+        if !playing.get() {
+            return;
+        }
+        let Some(w) = web_sys::window() else { return };
+        let cb = Closure::<dyn FnMut()>::new(move || {
+            let total = ids.get_value().len();
+            if total > 1 {
+                idx.update(|i| *i = (*i + 1) % total);
+            }
+        });
+        if let Ok(id) = w.set_interval_with_callback_and_timeout_and_arguments_0(cb.as_ref().unchecked_ref(), 3500) {
+            timer_id.set(Some(id));
+        }
+        timer_cb.set_value(Some(cb));
+    });
+    on_cleanup(move || {
+        if let Some(tid) = timer_id.get_untracked() {
+            if let Some(w) = web_sys::window() {
+                w.clear_interval_with_handle(tid);
+            }
+        }
+        timer_cb.set_value(None);
+    });
+
+    let total = ids.get_value().len().max(1);
+    view! {
+        <div class="slideshow-backdrop" role="dialog" aria-label="Slideshow" data-testid="slideshow-modal">
+            <div class="slideshow-topbar">
+                <span class="tnum">{move || format!("{} / {total}", idx.get() + 1)}</span>
+                <div style="display:flex;gap:8px;align-items:center">
+                    <button type="button" class="lb-btn" on:click=move |_| idx.update(|i| *i = if *i == 0 { total - 1 } else { *i - 1 })>
+                        <Icon name="chevronLeft" size=15 />
+                    </button>
+                    <button type="button" class="lb-btn" on:click=move |_| playing.update(|p| *p = !*p)>
+                        {move || if playing.get() { "Pause" } else { "Play" }}
+                    </button>
+                    <button type="button" class="lb-btn" on:click=move |_| idx.update(|i| *i = (*i + 1) % total)>
+                        <Icon name="chevronRight" size=15 />
+                    </button>
+                    <button type="button" class="lb-btn" data-testid="slideshow-close-btn" on:click=move |_| on_close.run(())>
+                        <Icon name="x" size=15 />"Exit"
+                    </button>
+                </div>
+            </div>
+            <div class="slideshow-stage">
+                {move || match detail.get() {
+                    Some(d) if d.media_type == "video" => view! {
+                        <video src=d.original_url autoplay=true controls=true playsinline=true class="slideshow-media" />
+                    }.into_any(),
+                    Some(d) => view! {
+                        <img src=d.preview_url alt=d.filename class="slideshow-media" />
+                    }.into_any(),
+                    None => view! { <div class="muted">"Loading slide…"</div> }.into_any(),
+                }}
+            </div>
+        </div>
+    }
+}
+

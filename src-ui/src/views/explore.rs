@@ -2,11 +2,15 @@ use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen_futures::spawn_local;
 
-use crate::components::OfflineAiInstallerCard;
+use crate::components::{OfflineAiInstallerCard, SelectionActionBar};
 use crate::icons::Icon;
 use crate::models::{
     AiModelSettings, AskPhotosResult, ExploreCategoryItemsResult, ExploreSummary, SearchHit,
     TierAProgress,
+};
+use crate::selection::{
+    install_marquee_drag, register_grid_shortcuts, ClientRectBox, GridShortcutsBridge,
+    MarqueeOverlay, SelectionController,
 };
 use crate::tauri::{
     format_comma_int, tauri_call, tauri_call_unit, tauri_invoke, tauri_invoke_unit, tauri_listen,
@@ -171,8 +175,43 @@ pub fn ExploreView(
             .unwrap_or(0)
     };
 
+    let bridge = use_context::<GridShortcutsBridge>();
+    let sel = if let Some(ref b) = bridge {
+        SelectionController::new_with_mode(b.active_select_mode)
+    } else {
+        SelectionController::new()
+    };
+    let cat_grid_ref = NodeRef::<leptos::html::Div>::new();
+    let marquee_rect = RwSignal::new(None::<ClientRectBox>);
+    let start_slideshow = use_context::<Callback<Vec<String>>>()
+        .unwrap_or_else(|| Callback::new(|_| {}));
+
+    register_grid_shortcuts(
+        sel,
+        std::rc::Rc::new(move || {
+            active_cat
+                .get_untracked()
+                .map(|c| c.items.into_iter().map(|i| i.id).collect())
+                .unwrap_or_default()
+        }),
+        on_open_lightbox,
+        RwSignal::new(false),
+        RwSignal::new(false),
+        on_mutated,
+    );
+    install_marquee_drag(cat_grid_ref, sel, marquee_rect);
+
     view! {
-        <div data-testid="explore-view" class="page-scroll">
+        <div
+            data-testid="explore-view"
+            class=move || if sel.select_mode.get() { "page-scroll select-mode-on" } else { "page-scroll" }
+        >
+            <SelectionActionBar
+                sel=sel
+                on_mutated=on_mutated
+                on_open_slideshow=start_slideshow
+            />
+            <MarqueeOverlay rect=marquee_rect />
             <div class="page-head">
                 <div>
                     <h2>"Explore & Ask"</h2>
@@ -290,13 +329,37 @@ pub fn ExploreView(
                                         </button>
                                         <h3 style="margin:0">{format!("{} ({})", cat.label, format_comma_int(cat.total_count))}</h3>
                                     </div>
-                                    <div class="person-grid">
+                                    <div node_ref=cat_grid_ref class="person-grid">
                                         {cat.items.into_iter().map(|it| {
                                             let id = it.id.clone();
+                                            let id_attr = it.id.clone();
+                                            let id_cls = it.id.clone();
+                                            let id_sel = it.id.clone();
+                                            let id_chk = it.id.clone();
                                             let ord = std::rc::Rc::clone(&ids);
+                                            let ord2 = std::rc::Rc::clone(&ids);
                                             view! {
-                                                <div class="tl-tile" on:click=move |_| on_open_lightbox.run((id.clone(), (*ord).clone()))>
-                                                    <img src=it.thumb_url loading="lazy" alt="" />
+                                                <div
+                                                    class=move || if sel.selected_ids.get().contains(&id_cls) { "tl-tile is-selected" } else { "tl-tile" }
+                                                    data-media-id=id_attr
+                                                    on:click=move |ev| {
+                                                        let id_c = id.clone();
+                                                        let list = (*ord).clone();
+                                                        sel.handle_tile_click(&id_c, &list, &ev, || {
+                                                            on_open_lightbox.run((id.clone(), (*ord).clone()));
+                                                        });
+                                                    }
+                                                >
+                                                    <img src=it.thumb_url loading="lazy" draggable="false" alt="" />
+                                                    <button
+                                                        type="button"
+                                                        class=move || if sel.selected_ids.get().contains(&id_chk) { "sel-check is-on" } else { "sel-check" }
+                                                        aria-label="Select item"
+                                                        on:click=move |ev| {
+                                                            ev.stop_propagation();
+                                                            sel.toggle_single(&id_sel, &(*ord2), ev.shift_key());
+                                                        }
+                                                    />
                                                     {(it.media_type == "video").then(|| view! { <span class="badge-pill">"▶"</span> })}
                                                 </div>
                                             }
@@ -772,9 +835,20 @@ pub fn SearchView(
     #[prop(into)] on_open_lightbox: Callback<(String, Vec<String>)>,
 ) -> impl IntoView {
     let hits = RwSignal::new(Vec::<SearchHit>::new());
+    let bridge = use_context::<GridShortcutsBridge>();
+    let sel = if let Some(ref b) = bridge {
+        SelectionController::new_with_mode(b.active_select_mode)
+    } else {
+        SelectionController::new()
+    };
+    let search_grid_ref = NodeRef::<leptos::html::Div>::new();
+    let marquee_rect = RwSignal::new(None::<ClientRectBox>);
+    let start_slideshow = use_context::<Callback<Vec<String>>>()
+        .unwrap_or_else(|| Callback::new(|_| {}));
 
     Effect::new(move |_| {
         let q = query.get().trim().to_string();
+        sel.clear();
         if q.is_empty() {
             hits.set(Vec::new());
             return;
@@ -786,8 +860,27 @@ pub fn SearchView(
         });
     });
 
+    register_grid_shortcuts(
+        sel,
+        std::rc::Rc::new(move || hits.get_untracked().into_iter().map(|h| h.id).collect()),
+        on_open_lightbox,
+        RwSignal::new(false),
+        RwSignal::new(false),
+        Callback::new(|_| {}),
+    );
+    install_marquee_drag(search_grid_ref, sel, marquee_rect);
+
     view! {
-        <div data-testid="search-view" class="page-scroll">
+        <div
+            data-testid="search-view"
+            class=move || if sel.select_mode.get() { "page-scroll select-mode-on" } else { "page-scroll" }
+        >
+            <SelectionActionBar
+                sel=sel
+                on_mutated=Callback::new(|_| {})
+                on_open_slideshow=start_slideshow
+            />
+            <MarqueeOverlay rect=marquee_rect />
             <div style="display:flex;flex-direction:column;gap:16px">
                 <div style="font-size:13px;color:var(--ink-2)">
                     {move || {
@@ -815,15 +908,40 @@ pub fn SearchView(
                     }
                     let ids = std::rc::Rc::new(list.iter().map(|h| h.id.clone()).collect::<Vec<String>>());
                     view! {
-                        <div class="cite-grid" data-testid="search-results-grid">
+                        <div node_ref=search_grid_ref class="cite-grid" data-testid="search-results-grid">
                             {list.into_iter().map(|h| {
                                 let hid = h.id.clone();
+                                let hid_attr = h.id.clone();
+                                let hid_cls = h.id.clone();
+                                let hid_sel = h.id.clone();
+                                let hid_chk = h.id.clone();
                                 let ord = std::rc::Rc::clone(&ids);
+                                let ord2 = std::rc::Rc::clone(&ids);
                                 view! {
-                                    <button type="button" class="cite-card" on:click=move |_| on_open_lightbox.run((hid.clone(), (*ord).clone()))>
-                                        <img class="cite-thumb" loading="lazy" src=h.thumb_url alt="" />
+                                    <div
+                                        role="button"
+                                        data-media-id=hid_attr
+                                        class=move || if sel.selected_ids.get().contains(&hid_cls) { "cite-card is-selected" } else { "cite-card" }
+                                        on:click=move |ev| {
+                                            let id_c = hid.clone();
+                                            let list = (*ord).clone();
+                                            sel.handle_tile_click(&id_c, &list, &ev, || {
+                                                on_open_lightbox.run((hid.clone(), (*ord).clone()));
+                                            });
+                                        }
+                                    >
+                                        <img class="cite-thumb" loading="lazy" draggable="false" src=h.thumb_url alt="" />
+                                        <button
+                                            type="button"
+                                            class=move || if sel.selected_ids.get().contains(&hid_chk) { "sel-check is-on" } else { "sel-check" }
+                                            aria-label="Select item"
+                                            on:click=move |ev| {
+                                                ev.stop_propagation();
+                                                sel.toggle_single(&hid_sel, &(*ord2), ev.shift_key());
+                                            }
+                                        />
                                         <div class="cite-cap">{h.snippet.unwrap_or(h.match_kind)}</div>
-                                    </button>
+                                    </div>
                                 }
                             }).collect_view()}
                         </div>

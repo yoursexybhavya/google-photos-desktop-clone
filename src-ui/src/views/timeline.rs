@@ -4,13 +4,17 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
+use crate::components::SelectionActionBar;
 use crate::icons::Icon;
 use crate::models::{
     TimelineBrowseLevel, TimelineBucket, TimelineFilter, TimelineGridMode, TimelineItemDescriptor,
     TimelineLevelSummary,
 };
-use crate::tauri::{format_comma_int, format_duration, tauri_invoke, tauri_invoke_unit};
-use crate::views::albums::AddToAlbumModal;
+use crate::selection::{
+    install_marquee_drag, register_grid_shortcuts, ClientRectBox, GridShortcutsBridge,
+    MarqueeOverlay, SelectionController,
+};
+use crate::tauri::{format_comma_int, format_duration, tauri_invoke};
 use crate::wasm_dsp::{
     estimate_bucket_height, get_effective_row_height, pack_day_groups, DayGroup,
 };
@@ -41,8 +45,16 @@ pub fn TimelineView(
     let level_summaries = RwSignal::new(Vec::<TimelineLevelSummary>::new());
     let loading_buckets = RwSignal::new(true);
     let timeline_error = RwSignal::new(None::<String>);
-    let selected_ids = RwSignal::new(HashSet::<String>::new());
-    let show_album_modal = RwSignal::new(false);
+    let bridge = use_context::<GridShortcutsBridge>();
+    let sel = if let Some(ref b) = bridge {
+        SelectionController::new_with_mode(b.active_select_mode)
+    } else {
+        SelectionController::new()
+    };
+    let selected_ids = sel.selected_ids;
+    let marquee_rect = RwSignal::new(None::<ClientRectBox>);
+    let start_slideshow = use_context::<Callback<Vec<String>>>()
+        .unwrap_or_else(|| Callback::new(|_| {}));
     let hovered_scrubber = RwSignal::new(None::<String>);
 
     let scroll_el_ref = NodeRef::<leptos::html::Div>::new();
@@ -95,24 +107,28 @@ pub fn TimelineView(
         });
     });
 
-    // Reload buckets or level summaries when filter, browse_level, or refresh_tick changes
+    // Reload buckets or level summaries when filter, sort, sub_filter, browse_level, or refresh_tick changes
+    let b_reload_sort = bridge.clone();
+    let b_reload_sub = bridge.clone();
     Effect::new(move |_| {
         let f = filter.get();
         let lvl = browse_level.get();
         let _ = refresh_tick.get();
+        let sort_val = b_reload_sort.as_ref().map(|b| b.sort_mode.get()).unwrap_or_else(|| "newest".to_string());
+        let sub_val = b_reload_sub.as_ref().map(|b| b.sub_filter.get()).unwrap_or_else(|| "all".to_string());
         loading_buckets.set(true);
         timeline_error.set(None);
         bucket_items.set(HashMap::new());
         in_flight.set(HashSet::new());
         failed_keys.set(HashSet::new());
-        selected_ids.set(HashSet::new());
+        sel.clear();
 
         spawn_local(async move {
             let f_str = f.as_str().to_string();
             if matches!(lvl, TimelineBrowseLevel::Years | TimelineBrowseLevel::Months) {
                 match tauri_invoke::<_, Vec<TimelineLevelSummary>>(
                     "timeline_get_level_summaries",
-                    &serde_json::json!({ "level": lvl.as_str(), "viewFilter": f_str }),
+                    &serde_json::json!({ "level": lvl.as_str(), "viewFilter": f_str, "subFilter": sub_val }),
                 )
                 .await
                 {
@@ -122,7 +138,7 @@ pub fn TimelineView(
             }
             match tauri_invoke::<_, Vec<TimelineBucket>>(
                 "timeline_get_buckets",
-                &serde_json::json!({ "viewFilter": f.as_str() }),
+                &serde_json::json!({ "viewFilter": f.as_str(), "subFilter": sub_val, "sortMode": sort_val }),
             )
             .await
             {
@@ -168,12 +184,16 @@ pub fn TimelineView(
     });
 
     // Fetch visible buckets (+/- 1 neighbor buffer)
+    let b_fetch_sort = bridge.clone();
+    let b_fetch_sub = bridge.clone();
     Effect::new(move |_| {
         let lvl = browse_level.get();
         if matches!(lvl, TimelineBrowseLevel::Years | TimelineBrowseLevel::Months) {
             return;
         }
         let f = filter.get();
+        let sort_val = b_fetch_sort.as_ref().map(|b| b.sort_mode.get()).unwrap_or_else(|| "newest".to_string());
+        let sub_val = b_fetch_sub.as_ref().map(|b| b.sub_filter.get()).unwrap_or_else(|| "all".to_string());
         let (layouts, _, _) = layout_info.get();
         if layouts.is_empty() {
             return;
@@ -211,6 +231,8 @@ pub fn TimelineView(
             let offset = b.start_offset;
             let limit = b.count.clamp(1, 2000);
             let f_str = f.as_str().to_string();
+            let s_val = sort_val.clone();
+            let sf_val = sub_val.clone();
             spawn_local(async move {
                 match tauri_invoke::<_, Vec<TimelineItemDescriptor>>(
                     "timeline_get_range",
@@ -218,6 +240,8 @@ pub fn TimelineView(
                         "offset": offset,
                         "limit": limit,
                         "viewFilter": f_str,
+                        "subFilter": sf_val,
+                        "sortMode": s_val,
                     }),
                 )
                 .await
@@ -262,55 +286,47 @@ pub fn TimelineView(
         out
     });
 
-    let run_bulk = move |cmd: &'static str, value: bool| {
-        let ids: Vec<String> = selected_ids.get_untracked().into_iter().collect();
-        if ids.is_empty() {
-            return;
-        }
-        spawn_local(async move {
-            if tauri_invoke_unit(cmd, &serde_json::json!({ "mediaIds": ids, "value": value })).await.is_ok() {
-                selected_ids.set(HashSet::new());
-                on_mutated.run(());
-            }
-        });
-    };
+    let is_trash_sig = RwSignal::new(false);
+    let is_hidden_sig = RwSignal::new(false);
+    Effect::new(move |_| {
+        let f = filter.get();
+        is_trash_sig.set(f == TimelineFilter::Trash);
+        is_hidden_sig.set(f == TimelineFilter::Archive);
+    });
+
+    register_grid_shortcuts(
+        sel,
+        std::rc::Rc::new(move || all_ordered_ids.get_untracked()),
+        on_open_lightbox,
+        is_trash_sig,
+        is_hidden_sig,
+        on_mutated,
+    );
+    install_marquee_drag(scroll_el_ref, sel, marquee_rect);
 
     view! {
-        <div class="timeline-root" data-testid="timeline-view">
+        <div
+            class=move || if sel.select_mode.get() { "timeline-root select-mode-on" } else { "timeline-root" }
+            data-testid="timeline-view"
+        >
             {move || timeline_error.get().map(|err| view! {
                 <div class="note error" style="margin:12px 18px 0">{format!("Timeline load error: {err}")}</div>
             })}
 
             {move || {
-                let sel_count = selected_ids.get().len();
-                (sel_count > 0).then(|| {
-                    let is_trash = filter.get() == TimelineFilter::Trash;
-                    view! {
-                        <div class="selection-bar show" data-testid="timeline-selection-bar">
-                            <span class="sb-count">{format!("{sel_count} selected")}</span>
-                            <span class="sb-sep" />
-                            <button type="button" on:click=move |_| run_bulk("timeline_set_favorite", true)>
-                                <Icon name="star" size=14 />"Favorite"
-                            </button>
-                            <button type="button" data-testid="selection-add-album-btn" on:click=move |_| show_album_modal.set(true)>
-                                <Icon name="plus" size=14 />"Add to Album"
-                            </button>
-                            <button type="button" on:click=move |_| run_bulk("timeline_set_archived", true)>
-                                <Icon name="archive" size=14 />"Archive"
-                            </button>
-                            <button
-                                type="button"
-                                class="danger"
-                                on:click=move |_| run_bulk("timeline_set_trashed", !is_trash)
-                            >
-                                <Icon name="trash" size=14 />
-                                {if is_trash { "Restore" } else { "Trash" }}
-                            </button>
-                            <button type="button" on:click=move |_| selected_ids.set(HashSet::new())>"Clear"</button>
-                        </div>
-                    }
-                })
+                let f = filter.get();
+                view! {
+                    <SelectionActionBar
+                        sel=sel
+                        is_trash=f == TimelineFilter::Trash
+                        is_hidden=f == TimelineFilter::Archive
+                        on_mutated=on_mutated
+                        on_open_slideshow=start_slideshow
+                    />
+                }
             }}
+
+            <MarqueeOverlay rect=marquee_rect />
 
             {move || {
                 let lvl = browse_level.get();
@@ -477,14 +493,21 @@ pub fn TimelineView(
                                                                                     let iid_chk = it.id.clone();
                                                                                     let is_stk = it.stack_count > 1;
                                                                                     let ord2 = std::rc::Rc::clone(&ord);
+                                                                                    let ord3 = std::rc::Rc::clone(&ord);
+                                                                                    let iid_attr = it.id.clone();
+                                                                                    let iid_focus = it.id.clone();
                                                                                     let top_px = row_y_offset + bx.y;
                                                                                     view! {
                                                                                         <div
                                                                                             data-testid=format!("tl-tile-{bidx}")
+                                                                                            data-media-id=iid_attr
                                                                                             class=move || {
                                                                                                 let mut c = String::from("photo-tile");
                                                                                                 if selected_ids.get().contains(&iid_cls) {
                                                                                                     c.push_str(" is-selected");
+                                                                                                }
+                                                                                                if sel.focused_id.get().as_deref() == Some(iid_focus.as_str()) {
+                                                                                                    c.push_str(" is-focused");
                                                                                                 }
                                                                                                 if is_stk {
                                                                                                     c.push_str(" is-stacked");
@@ -492,20 +515,22 @@ pub fn TimelineView(
                                                                                                 c
                                                                                             }
                                                                                             style=format!("left:{}px;top:{}px;width:{}px;height:{}px", bx.x, top_px, bx.width, bx.height)
-                                                                                            on:click=move |_| on_open_lightbox.run((iid_click.clone(), (*ord2).clone()))
+                                                                                            on:click=move |ev| {
+                                                                                                let id_c = iid_click.clone();
+                                                                                                let list = (*ord2).clone();
+                                                                                                sel.handle_tile_click(&id_c, &list, &ev, || {
+                                                                                                    on_open_lightbox.run((iid_click.clone(), (*ord2).clone()));
+                                                                                                });
+                                                                                            }
                                                                                         >
-                                                                                            <img src=it.thumb_url loading="lazy" decoding="async" alt="" />
+                                                                                            <img src=it.thumb_url loading="lazy" decoding="async" draggable="false" alt="" />
                                                                                             <button
                                                                                                 type="button"
                                                                                                 class=move || if selected_ids.get().contains(&iid_chk) { "tile-select is-on" } else { "tile-select" }
                                                                                                 aria-label="Select item"
                                                                                                 on:click=move |ev| {
                                                                                                     ev.stop_propagation();
-                                                                                                    selected_ids.update(|s| {
-                                                                                                        if !s.insert(iid_sel.clone()) {
-                                                                                                            s.remove(&iid_sel);
-                                                                                                        }
-                                                                                                    });
+                                                                                                    sel.toggle_single(&iid_sel, &(*ord3), ev.shift_key());
                                                                                                 }
                                                                                             />
                                                                                             {(it.media_type == "video" || it.stack_count > 1 || it.is_fav).then(|| view! {
@@ -593,21 +618,6 @@ pub fn TimelineView(
             }}
 
             <div class="sr-only" data-testid="timeline-total-count">{move || total_count_memo.get()}</div>
-
-            {move || show_album_modal.get().then(|| {
-                let ids: Vec<String> = selected_ids.get_untracked().into_iter().collect();
-                view! {
-                    <AddToAlbumModal
-                        media_ids=ids
-                        on_close=move |_| show_album_modal.set(false)
-                        on_done=move |_| {
-                            show_album_modal.set(false);
-                            selected_ids.set(HashSet::new());
-                            on_mutated.run(());
-                        }
-                    />
-                }
-            })}
         </div>
     }
 }

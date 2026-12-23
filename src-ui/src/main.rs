@@ -4,6 +4,7 @@ mod app;
 mod components;
 mod icons;
 mod models;
+mod selection;
 mod tauri;
 mod views;
 mod wasm_dsp;

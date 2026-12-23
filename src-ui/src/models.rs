@@ -95,7 +95,7 @@ impl TimelineFilter {
             Self::Library => "Library",
             Self::Favorites => "Favorites",
             Self::Photos => "Photos",
-            Self::Archive => "Archive",
+            Self::Archive => "Hidden & Archive",
             Self::Trash => "Recently Deleted",
             Self::Videos => "Videos",
             Self::Portrait => "Portrait",

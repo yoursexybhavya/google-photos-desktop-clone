@@ -58,6 +58,25 @@ pub fn build_filter_where(filter: &str) -> &'static str {
     }
 }
 
+pub fn build_timeline_where_sql(view_filter: &str, sub_filter: Option<&str>) -> String {
+    let base = build_filter_where(view_filter);
+    match sub_filter.unwrap_or("all") {
+        "photos" => format!("{base} AND m.media_type IN ('photo', 'raw', 'gif')"),
+        "videos" => format!("{base} AND m.media_type = 'video'"),
+        "favorites" => format!("{base} AND m.is_favorite = 1"),
+        "edited" => format!("{base} AND m.last_edited_at IS NOT NULL"),
+        _ => base.to_string(),
+    }
+}
+
+pub fn build_timeline_order_sql(sort_mode: Option<&str>, ts_col: &str) -> String {
+    match sort_mode.unwrap_or("newest") {
+        "oldest" => format!("{ts_col} ASC, m.media_id ASC"),
+        "filename" => "LOWER(m.filename) ASC, m.media_id ASC".to_string(),
+        _ => format!("{ts_col} DESC, m.media_id DESC"),
+    }
+}
+
 fn get_recency_ts_col(filter: &str) -> Option<&'static str> {
     match filter {
         "recently_added" => Some("m.indexed_at"),
@@ -138,14 +157,34 @@ pub fn rebuild_fts_row(conn: &Connection, media_id: &str) {
 pub async fn timeline_get_buckets(
     state: State<'_, AppState>,
     view_filter: Option<String>,
+    sub_filter: Option<String>,
+    sort_mode: Option<String>,
 ) -> Result<Vec<TimelineBucket>, String> {
     let app_support = state.app_support_dir.clone();
     tokio::task::spawn_blocking(move || {
         let filter = view_filter.as_deref().unwrap_or("library");
-        let where_sql = build_filter_where(filter);
+        let where_sql = build_timeline_where_sql(filter, sub_filter.as_deref());
+        let sort_str = sort_mode.as_deref().unwrap_or("newest");
         let conn = open_readonly_library_db(&app_support).map_err(|e| e.to_string())?;
         let mut buckets = Vec::new();
         let mut offset = 0i64;
+
+        if sort_str == "filename" {
+            let cnt: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM media_items m WHERE {where_sql}"), [], |r| r.get(0))
+                .unwrap_or(0);
+            if cnt > 0 {
+                buckets.push(TimelineBucket {
+                    bucket_key: "all-sorted".to_string(),
+                    label: "Sorted A–Z".to_string(),
+                    count: cnt,
+                    start_offset: 0,
+                });
+            }
+            return Ok(buckets);
+        }
+
+        let ym_dir = if sort_str == "oldest" { "ASC" } else { "DESC" };
 
         if let Some(rec_col) = get_recency_ts_col(filter) {
             let tz_sec = local_offset_sec();
@@ -153,7 +192,7 @@ pub async fn timeline_get_buckets(
                 "SELECT strftime('%Y-%m', ({rec_col} + ?1 * 1000) / 1000.0, 'unixepoch') AS ym, COUNT(*) AS cnt
                  FROM media_items m
                  WHERE {where_sql} AND {rec_col} IS NOT NULL AND {rec_col} BETWEEN ?2 AND ?3
-                 GROUP BY ym ORDER BY ym DESC"
+                 GROUP BY ym ORDER BY ym {ym_dir}"
             );
             let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
             let rows = stmt
@@ -204,7 +243,7 @@ pub async fn timeline_get_buckets(
                     COUNT(*) AS cnt
              FROM media_items m
              WHERE {where_sql} AND m.capture_ts_utc BETWEEN ?1 AND ?2
-             GROUP BY ym ORDER BY ym DESC"
+             GROUP BY ym ORDER BY ym {ym_dir}"
         );
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
         let rows = stmt
@@ -258,13 +297,14 @@ pub async fn timeline_get_level_summaries(
     state: State<'_, AppState>,
     level: String,
     view_filter: Option<String>,
+    sub_filter: Option<String>,
 ) -> Result<Vec<TimelineLevelSummary>, String> {
     let app_support = state.app_support_dir.clone();
     let tok = state.media_token.clone();
     let port = state.media_port;
     tokio::task::spawn_blocking(move || {
         let filter = view_filter.as_deref().unwrap_or("library");
-        let where_sql = build_filter_where(filter);
+        let where_sql = build_timeline_where_sql(filter, sub_filter.as_deref());
         let rec_col = get_recency_ts_col(filter);
         let ts_col = rec_col.unwrap_or("m.capture_ts_utc");
         let tz_expr = if rec_col.is_some() {
@@ -402,18 +442,22 @@ pub async fn timeline_get_range(
     offset: i64,
     limit: i64,
     view_filter: Option<String>,
+    sub_filter: Option<String>,
+    sort_mode: Option<String>,
 ) -> Result<Vec<TimelineItemDescriptor>, String> {
     let app_support = state.app_support_dir.clone();
     let port = state.media_port;
     let tok = state.media_token.clone();
     tokio::task::spawn_blocking(move || {
         let filter = view_filter.as_deref().unwrap_or("library");
-        let where_sql = build_filter_where(filter);
+        let where_sql = build_timeline_where_sql(filter, sub_filter.as_deref());
         let safe_limit = limit.clamp(1, 2000);
         let safe_offset = offset.max(0);
         let conn = open_readonly_library_db(&app_support).map_err(|e| e.to_string())?;
         let rec_col = get_recency_ts_col(filter);
         let ts_col = rec_col.unwrap_or("m.capture_ts_utc");
+        let sort_str = sort_mode.as_deref().unwrap_or("newest");
+        let order_sql = build_timeline_order_sql(Some(sort_str), ts_col);
         let local_tz = local_offset_sec();
 
         let select_cols = "m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.aspect_ratio, m.media_type,
@@ -451,10 +495,21 @@ pub async fn timeline_get_range(
             })
         };
 
+        if sort_str == "filename" {
+            let sql = format!(
+                "SELECT {select_cols} FROM media_items m
+                 WHERE {where_sql}
+                 ORDER BY {order_sql} LIMIT ?1 OFFSET ?2"
+            );
+            let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+            let rows = stmt.query_map(params![safe_limit, safe_offset], map_row).map_err(|e| e.to_string())?;
+            return Ok(rows.filter_map(Result::ok).collect());
+        }
+
         let sql_valid = format!(
             "SELECT {select_cols} FROM media_items m
              WHERE {where_sql} AND {ts_col} BETWEEN ?1 AND ?2
-             ORDER BY {ts_col} DESC, m.media_id DESC LIMIT ?3 OFFSET ?4"
+             ORDER BY {order_sql} LIMIT ?3 OFFSET ?4"
         );
         let mut items: Vec<TimelineItemDescriptor> = Vec::new();
         {
@@ -483,7 +538,7 @@ pub async fn timeline_get_range(
             let sql_oor = format!(
                 "SELECT {select_cols} FROM media_items m
                  WHERE {where_sql} AND {ts_col} IS NOT NULL AND ({ts_col} < ?1 OR {ts_col} > ?2)
-                 ORDER BY {ts_col} DESC, m.media_id DESC LIMIT ?3 OFFSET ?4"
+                 ORDER BY {order_sql} LIMIT ?3 OFFSET ?4"
             );
             {
                 let mut stmt = conn.prepare(&sql_oor).map_err(|e| e.to_string())?;
@@ -1142,6 +1197,12 @@ pub fn media_reveal_in_finder(state: State<'_, AppState>, media_id: String) -> R
     {
         let _ = std::process::Command::new("open").args(["-R", &path.to_string_lossy()]).spawn();
     }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{}", path.to_string_lossy()))
+            .spawn();
+    }
     Ok(RevealInFinderResult {
         ok: true,
         path: Some(path.to_string_lossy().to_string()),
@@ -1179,6 +1240,130 @@ pub fn timeline_set_archived(state: State<'_, AppState>, media_ids: Vec<String>,
 pub fn timeline_set_trashed(state: State<'_, AppState>, media_ids: Vec<String>, value: bool) -> Result<i64, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
     update_bool_flag(&conn, "is_trashed", &media_ids, value)
+}
+
+pub fn batch_shift_date_conn(conn: &Connection, media_ids: &[String], delta_sec: i64) -> Result<i64, String> {
+    if media_ids.is_empty() || delta_sec == 0 {
+        return Ok(0);
+    }
+    let delta_ms = delta_sec.saturating_mul(1000);
+    let mut updated = 0i64;
+    for id in media_ids {
+        updated += conn
+            .execute(
+                "UPDATE media_items
+                 SET date_offset_sec = date_offset_sec + ?1,
+                     capture_ts_utc = CASE WHEN capture_ts_utc IS NOT NULL THEN capture_ts_utc + ?2 ELSE NULL END
+                 WHERE media_id = ?3",
+                params![delta_sec, delta_ms, id],
+            )
+            .map_err(|e| e.to_string())? as i64;
+        rebuild_fts_row(conn, id);
+    }
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn timeline_batch_shift_date(
+    state: State<'_, AppState>,
+    media_ids: Vec<String>,
+    delta_sec: i64,
+) -> Result<i64, String> {
+    let app_support = state.app_support_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = open_library_db(&app_support).map_err(|e| e.to_string())?;
+        batch_shift_date_conn(&conn, &media_ids, delta_sec)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+pub fn quick_rotate_conn(
+    conn: &Connection,
+    app_support_dir: &PathBuf,
+    media_id: &str,
+    delta_deg: i64,
+) -> Result<PathBuf, String> {
+    let edits_dir = app_support_dir.join("edits");
+    std::fs::create_dir_all(&edits_dir).map_err(|e| e.to_string())?;
+    let edit_path = edits_dir.join(format!("{media_id}.jpg"));
+    let preview_cache = crate::media_server::thumb_cache_path(app_support_dir, media_id, "preview");
+    let grid_cache = crate::media_server::thumb_cache_path(app_support_dir, media_id, "grid");
+
+    let mut source_candidate: Option<PathBuf> = if edit_path.exists() {
+        Some(edit_path.clone())
+    } else if preview_cache.exists() {
+        Some(preview_cache)
+    } else if let Some((src, _, online, _)) = resolve_media_source_path(conn, media_id) {
+        if online != 0 && src.exists() {
+            Some(src)
+        } else if grid_cache.exists() {
+            Some(grid_cache)
+        } else {
+            None
+        }
+    } else if grid_cache.exists() {
+        Some(grid_cache)
+    } else {
+        None
+    };
+
+    let src_path = source_candidate.take().ok_or("No source or cached preview available to rotate")?;
+    let img = image::open(&src_path).map_err(|e| format!("Failed to decode image for rotation: {e}"))?;
+    let norm = ((delta_deg % 360) + 360) % 360;
+    let rotated = match norm {
+        90 => img.rotate90(),
+        180 => img.rotate180(),
+        270 => img.rotate270(),
+        _ => img,
+    };
+    rotated
+        .to_rgb8()
+        .save_with_format(&edit_path, image::ImageFormat::Jpeg)
+        .map_err(|e| format!("Failed to save rotated preview: {e}"))?;
+
+    let prev_json: Option<String> = conn
+        .query_row("SELECT edit_adjustments_json FROM media_items WHERE media_id = ?1", [media_id], |r| r.get(0))
+        .ok()
+        .flatten();
+    let mut state_val: serde_json::Value = prev_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let cur_rot = state_val.get("rotateDeg").and_then(|v| v.as_i64()).unwrap_or(0);
+    let next_rot = (((cur_rot + delta_deg) % 360) + 360) % 360;
+    if let Some(obj) = state_val.as_object_mut() {
+        obj.insert("rotateDeg".to_string(), serde_json::json!(next_rot));
+    }
+    let state_str = serde_json::to_string(&state_val).unwrap_or_else(|_| "{}".to_string());
+    let now = Utc::now().timestamp_millis();
+    conn.execute(
+        "UPDATE media_items SET edit_adjustments_json = ?1, edited_preview_path = ?2, last_edited_at = ?3 WHERE media_id = ?4",
+        params![state_str, edit_path.to_string_lossy().to_string(), now, media_id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(edit_path)
+}
+
+#[tauri::command]
+pub async fn media_quick_rotate(
+    state: State<'_, AppState>,
+    media_ids: Vec<String>,
+    delta_deg: i64,
+) -> Result<i64, String> {
+    let app_support = state.app_support_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = open_library_db(&app_support).map_err(|e| e.to_string())?;
+        let mut count = 0i64;
+        for id in media_ids {
+            if quick_rotate_conn(&conn, &app_support, &id, delta_deg).is_ok() {
+                count += 1;
+            }
+        }
+        Ok(count)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1723,7 +1908,7 @@ fn export_ids(conn: &Connection, media_ids: &[String], dest_dir: &str) -> Result
             target = dest.join(format!("{stem}_{counter}{ext}"));
             counter += 1;
         }
-        if std::fs::copy(&src, &target).is_ok() {
+        if fotosk_core::copy_and_verify_sha256(&src.to_string_lossy(), &target.to_string_lossy()).is_ok() {
             exported += 1;
             paths.push(target.to_string_lossy().to_string());
         } else {
@@ -1741,21 +1926,31 @@ fn export_ids(conn: &Connection, media_ids: &[String], dest_dir: &str) -> Result
 }
 
 #[tauri::command]
-pub fn export_album(state: State<'_, AppState>, album_id: String, dest_dir: String) -> Result<crate::models::ExportResult, String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let mut stmt = conn
-        .prepare("SELECT media_id FROM album_items WHERE album_id = ?1")
-        .map_err(|e| e.to_string())?;
-    let ids: Vec<String> = stmt
-        .query_map([&album_id], |r| r.get(0))
-        .map_err(|e| e.to_string())?
-        .filter_map(Result::ok)
-        .collect();
-    export_ids(&conn, &ids, &dest_dir)
+pub async fn export_album(state: State<'_, AppState>, album_id: String, dest_dir: String) -> Result<crate::models::ExportResult, String> {
+    let app_support = state.app_support_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = open_readonly_library_db(&app_support).map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT media_id FROM album_items WHERE album_id = ?1")
+            .map_err(|e| e.to_string())?;
+        let ids: Vec<String> = stmt
+            .query_map([&album_id], |r| r.get(0))
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .collect();
+        export_ids(&conn, &ids, &dest_dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn export_media(state: State<'_, AppState>, media_ids: Vec<String>, dest_dir: String) -> Result<crate::models::ExportResult, String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    export_ids(&conn, &media_ids, &dest_dir)
+pub async fn export_media(state: State<'_, AppState>, media_ids: Vec<String>, dest_dir: String) -> Result<crate::models::ExportResult, String> {
+    let app_support = state.app_support_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = open_readonly_library_db(&app_support).map_err(|e| e.to_string())?;
+        export_ids(&conn, &media_ids, &dest_dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

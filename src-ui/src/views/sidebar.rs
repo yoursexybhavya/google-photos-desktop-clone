@@ -134,6 +134,12 @@ pub fn AppleSidebar(
                     <span class="nav-ic"><Icon name="doc" size=15 /></span>
                     <span class="truncate">"Documents"</span>
                 </button>
+                <button type="button" data-testid="nav-utility-hidden"
+                    class=move || if section.get() == NavSection::Photos && photos_filter.get() == TimelineFilter::Archive { "nav-item is-active" } else { "nav-item" }
+                    on:click=move |_| go_photos(TimelineFilter::Archive) title="Hidden & Archive (⌘L)">
+                    <span class="nav-ic"><Icon name="eyeSlash" size=15 /></span>
+                    <span class="truncate">"Hidden"</span>
+                </button>
                 <button type="button" data-testid="nav-utility-trash"
                     class=move || if section.get() == NavSection::Photos && photos_filter.get() == TimelineFilter::Trash { "nav-item is-active" } else { "nav-item" }
                     on:click=move |_| go_photos(TimelineFilter::Trash) title="Recently Deleted">
