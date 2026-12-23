@@ -19,25 +19,66 @@ pub struct WalkedMediaEntry {
 }
 
 const SKIP_DIRS: &[&str] = &[
-    "$RECYCLE.BIN",
-    "System Volume Information",
-    ".Trashes",
-    ".Spotlight-V100",
+    "$recycle.bin",
+    "system volume information",
+    ".trashes",
+    ".trash",
+    ".trash-1000",
+    ".spotlight-v100",
     ".fseventsd",
-    ".TemporaryItems",
-    "_Exact Duplicates Archive",
+    ".temporaryitems",
+    "_exact duplicates archive",
+    ".__exact duplicates archive",
     "found.000",
     "node_modules",
     ".git",
-    "__MACOSX",
+    "__macosx",
+    ".fotosk-cache",
+    ".fotosk_cache",
+    ".thumbnails",
+    "@eadir",
+    "com.apple.e5rt.e5bundlecache",
+    "$sysreset",
+    "recovery",
+    "msocache",
+    "config.msi",
 ];
 
 const SKIP_FILES: &[&str] = &[
-    ".DS_Store",
-    "Thumbs.db",
+    ".ds_store",
+    "thumbs.db",
+    "desktop.ini",
     "_iphone_manifest.json",
     "_recovery_manifest.json",
 ];
+
+fn is_skipped_dir_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    SKIP_DIRS.iter().any(|s| *s == lower)
+}
+
+/// Returns true if a stored relative path belongs to an internal cache, system/trash
+/// directory, AppleDouble sidecar (`._*`), or excluded archive folder.
+pub fn is_excluded_rel_path(rel_path: &str) -> bool {
+    let parts: Vec<&str> = rel_path
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .collect();
+    for (idx, part) in parts.iter().enumerate() {
+        let lower = part.to_ascii_lowercase();
+        if lower.starts_with("._") || (lower.starts_with('.') && *part != "." && *part != "..") {
+            return true;
+        }
+        if idx + 1 < parts.len() {
+            if is_skipped_dir_name(part) {
+                return true;
+            }
+        } else if SKIP_FILES.iter().any(|s| *s == lower) || is_skipped_dir_name(part) {
+            return true;
+        }
+    }
+    false
+}
 
 pub fn classify_media_type(ext_lower: &str) -> Option<&'static str> {
     match ext_lower {
@@ -129,7 +170,7 @@ pub fn walk_watch_root(root_path: &str, volume_mount_path: &str) -> Vec<WalkedMe
                         return false;
                     }
                 }
-                if entry.file_type.is_dir() && SKIP_DIRS.iter().any(|s| *s == name.as_ref()) {
+                if entry.file_type.is_dir() && is_skipped_dir_name(&name) {
                     return false;
                 }
                 true
@@ -143,7 +184,8 @@ pub fn walk_watch_root(root_path: &str, volume_mount_path: &str) -> Vec<WalkedMe
         let path = item.path();
         let Some(fname_os) = path.file_name() else { continue };
         let fname = fname_os.to_string_lossy();
-        if fname.starts_with("._") || fname.starts_with('.') || SKIP_FILES.iter().any(|s| *s == fname.as_ref()) {
+        let fname_lower = fname.to_ascii_lowercase();
+        if fname.starts_with("._") || fname.starts_with('.') || SKIP_FILES.iter().any(|s| *s == fname_lower) {
             continue;
         }
         let ext_lower = path
@@ -177,4 +219,20 @@ pub fn walk_watch_root(root_path: &str, volume_mount_path: &str) -> Vec<WalkedMe
     }
 
     entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_excluded_rel_path;
+
+    #[test]
+    fn excludes_archive_trash_cache_and_appledouble_paths() {
+        assert!(is_excluded_rel_path("_Exact Duplicates Archive/Photos/100_0987.jpg"));
+        assert!(is_excluded_rel_path("Google Photos/$RECYCLE.BIN\\IMG_1.JPG"));
+        assert!(is_excluded_rel_path(".Trashes/501/IMG_1.JPG"));
+        assert!(is_excluded_rel_path("2024/._IMG_1.JPG"));
+        assert!(is_excluded_rel_path("Photos/.fotosk-cache/thumb.jpg"));
+        assert!(!is_excluded_rel_path("Google Photos Organized/2026/Dec - 2026/IMG_5183.PNG"));
+        assert!(!is_excluded_rel_path("Weddings/Trinkle Bhua/PHOTO/04/DSC_4740.JPG"));
+    }
 }

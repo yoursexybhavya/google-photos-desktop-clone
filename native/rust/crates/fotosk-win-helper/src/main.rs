@@ -1,6 +1,7 @@
 mod ai;
 mod devices;
 mod media;
+mod security;
 mod volumes;
 
 use serde_json::{json, Value};
@@ -71,6 +72,14 @@ pub fn dispatch_request(req: &Value, emit: &Arc<dyn Fn(Value) + Send + Sync>) ->
             let dst = params.get("destDir").and_then(|v| v.as_str()).unwrap_or("");
             let fname = params.get("destFilename").and_then(|v| v.as_str()).unwrap_or("photo.jpg");
             devices::download_device_item(did, iid, dst, fname).map_err(|e| ("device_download_error", e))
+        }
+        "biometric_status" => Ok(security::biometric_status()),
+        "authenticate_biometrics" => {
+            let reason = params
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Unlock Hidden & Archive in FOTOSK");
+            security::authenticate_biometrics(reason).map_err(|e| ("auth_failed", e))
         }
         other => Err(("method_not_found", format!("Unknown helper method '{other}'"))),
     };

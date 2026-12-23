@@ -509,6 +509,20 @@ pub struct DuplicateMember {
     pub filename: String,
     pub size_bytes: i64,
     pub thumb_url: String,
+    pub volume_name: String,
+    pub relative_path: String,
+    pub is_offline: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HiddenLockStatus {
+    pub locked: bool,
+    pub has_passcode: bool,
+    pub biometrics_available: bool,
+    pub system_auth_available: bool,
+    pub auth_label: String,
+    pub auto_lock_on_leave: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

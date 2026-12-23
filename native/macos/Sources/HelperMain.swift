@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 import CRustCore
 
 private let unimplementedMethods: Set<String> = [
@@ -302,6 +303,57 @@ private func handleLine(_ line: String) {
         let saved = outcome.savedPath ?? (destDir as NSString).appendingPathComponent(destFilename)
         let bytesWritten = ((try? FileManager.default.attributesOfItem(atPath: saved)[.size]) as? NSNumber)?.int64Value ?? 0
         writeJsonLine(["id": id, "result": ["savedPath": saved, "bytesWritten": bytesWritten]])
+    case "biometric_status":
+        let ctx = LAContext()
+        var bioErr: NSError?
+        let bioOk = ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &bioErr)
+        let sysOk = ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
+        let (bioType, label): (String, String) = {
+            if bioOk {
+                switch ctx.biometryType {
+                case .touchID: return ("touch_id", "Touch ID")
+                case .faceID: return ("face_id", "Face ID")
+                case .opticID: return ("optic_id", "Optic ID")
+                default: return ("biometrics", "Biometrics")
+                }
+            }
+            return sysOk ? ("system_password", "Mac Password") : ("none", "Passcode")
+        }()
+        writeJsonLine([
+            "id": id,
+            "result": [
+                "available": sysOk || bioOk,
+                "biometricsAvailable": bioOk,
+                "biometryType": bioType,
+                "label": label
+            ]
+        ])
+    case "authenticate_biometrics":
+        let reason = (params["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prompt = (reason?.isEmpty == false ? reason! : "Unlock Hidden & Archive in FOTOSK")
+        let ctx = LAContext()
+        var canErr: NSError?
+        guard ctx.canEvaluatePolicy(.deviceOwnerAuthentication, error: &canErr) else {
+            writeJsonLine([
+                "id": id,
+                "error": ["code": "auth_unavailable", "message": canErr?.localizedDescription ?? "Device authentication unavailable"]
+            ])
+            return
+        }
+        let sem = DispatchSemaphore(value: 0)
+        var okOut = false
+        var msgOut = "Authentication cancelled"
+        ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: prompt) { ok, err in
+            okOut = ok
+            if let err { msgOut = err.localizedDescription }
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + .seconds(90))
+        if okOut {
+            writeJsonLine(["id": id, "result": ["verified": true, "method": "local_authentication"]])
+        } else {
+            writeJsonLine(["id": id, "error": ["code": "auth_failed", "message": msgOut]])
+        }
     default:
         if unimplementedMethods.contains(method) {
             writeJsonLine([

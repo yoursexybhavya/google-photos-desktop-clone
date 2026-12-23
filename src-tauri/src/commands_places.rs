@@ -134,7 +134,7 @@ pub fn places_search_locations(
                 "SELECT COALESCE(place_city, 'Unknown City'), COALESCE(place_region, ''), COALESCE(place_country, ''),
                         COUNT(*) AS cnt, AVG(gps_lat), AVG(gps_lon)
                  FROM media_items
-                 WHERE is_trashed = 0 AND is_hidden_companion = 0 AND gps_lat IS NOT NULL AND gps_lon IS NOT NULL
+                 WHERE is_trashed = 0 AND is_archived = 0 AND is_hidden_companion = 0 AND presence_state != 'missing' AND gps_lat IS NOT NULL AND gps_lon IS NOT NULL
                    AND (lower(COALESCE(place_city,'')) LIKE ?1 OR lower(COALESCE(place_region,'')) LIKE ?1 OR lower(COALESCE(place_country,'')) LIKE ?1)
                  GROUP BY place_country, place_region, place_city
                  ORDER BY cnt DESC LIMIT ?2",
@@ -215,7 +215,7 @@ pub fn places_get_clusters(
             "SELECT {cell_expr}, COUNT(*), MIN(m.media_id), AVG(m.gps_lat), AVG(m.gps_lon),
                     MAX(CASE WHEN m.geo_source LIKE 'estimated_%' THEN 1 ELSE 0 END)
              FROM media_items m
-             WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND {s2_pred}
+             WHERE m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND {s2_pred}
                AND m.gps_lat IS NOT NULL AND m.gps_lon IS NOT NULL AND {geo_where}
              GROUP BY {group_expr}"
         )
@@ -225,7 +225,7 @@ pub fn places_get_clusters(
                     MAX(CASE WHEN m.geo_source LIKE 'estimated_%' THEN 1 ELSE 0 END)
              FROM media_rtree r CROSS JOIN media_items m ON m.rowid = r.rowid_ref
              WHERE r.min_lat >= ?1 AND r.max_lat <= ?2 AND r.min_lon >= ?3 AND r.max_lon <= ?4
-               AND m.is_trashed = 0 AND m.is_hidden_companion = 0 AND {s2_pred}
+               AND m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND {s2_pred}
                AND m.gps_lat IS NOT NULL AND m.gps_lon IS NOT NULL AND {geo_where}
              GROUP BY {group_expr}"
         )
@@ -281,7 +281,7 @@ pub fn places_get_viewport_items(
                 CASE WHEN m.stack_id IS NOT NULL THEN (SELECT COUNT(*) FROM media_items s WHERE s.stack_id = m.stack_id AND s.is_trashed = 0) ELSE 1 END
          FROM media_rtree r JOIN media_items m ON m.rowid = r.rowid_ref
          WHERE r.min_lat >= ?1 AND r.max_lat <= ?2 AND r.min_lon >= ?3 AND r.max_lon <= ?4
-           AND m.is_trashed = 0 AND m.is_hidden_companion = 0 AND {geo_where}
+           AND m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND {geo_where}
          ORDER BY m.capture_ts_utc IS NULL ASC, m.capture_ts_utc DESC LIMIT ?5 OFFSET ?6"
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
@@ -334,7 +334,7 @@ pub fn places_get_directory(
         "SELECT COALESCE(m.place_country, 'Unknown'), COALESCE(m.place_region, ''), COALESCE(m.place_city, 'Unknown City'),
                 COUNT(*), AVG(m.gps_lat), AVG(m.gps_lon), MIN(m.media_id)
          FROM media_items m
-         WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.gps_lat IS NOT NULL AND m.gps_lon IS NOT NULL AND {geo_where}
+         WHERE m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND m.gps_lat IS NOT NULL AND m.gps_lon IS NOT NULL AND {geo_where}
          GROUP BY 1, 2, 3 ORDER BY 4 DESC, 1 ASC, 3 ASC"
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
@@ -378,7 +378,7 @@ pub fn places_get_city_items(
                 m.gps_lat, m.gps_lon, m.geo_source,
                 CASE WHEN m.stack_id IS NOT NULL THEN (SELECT COUNT(*) FROM media_items s WHERE s.stack_id = m.stack_id AND s.is_trashed = 0) ELSE 1 END
          FROM media_items m
-         WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.gps_lat IS NOT NULL AND m.gps_lon IS NOT NULL AND {geo_where}
+         WHERE m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND m.gps_lat IS NOT NULL AND m.gps_lon IS NOT NULL AND {geo_where}
            AND COALESCE(m.place_country, 'Unknown') = ?1 AND COALESCE(m.place_city, 'Unknown City') = ?2{reg_clause}
          ORDER BY m.capture_ts_utc IS NULL ASC, m.capture_ts_utc DESC"
     );
@@ -427,7 +427,7 @@ pub fn places_run_estimated(state: State<'_, AppState>) -> Result<serde_json::Va
         .prepare(
             "SELECT capture_ts_utc, gps_lat, gps_lon, COALESCE(place_country,''), COALESCE(place_region,''), COALESCE(place_city,'')
              FROM media_items
-             WHERE is_trashed = 0 AND is_hidden_companion = 0 AND gps_lat IS NOT NULL AND gps_lon IS NOT NULL
+             WHERE is_trashed = 0 AND is_archived = 0 AND is_hidden_companion = 0 AND presence_state != 'missing' AND gps_lat IS NOT NULL AND gps_lon IS NOT NULL
                AND capture_ts_utc IS NOT NULL AND geo_source IN ('exif','quicktime','takeout_json','manual','extracted')
              ORDER BY capture_ts_utc ASC",
         )
@@ -444,7 +444,7 @@ pub fn places_run_estimated(state: State<'_, AppState>) -> Result<serde_json::Va
         .prepare(
             "SELECT rowid, media_id, capture_ts_utc, relative_path
              FROM media_items
-             WHERE is_trashed = 0 AND is_hidden_companion = 0 AND (gps_lat IS NULL OR gps_lon IS NULL)",
+             WHERE is_trashed = 0 AND is_archived = 0 AND is_hidden_companion = 0 AND presence_state != 'missing' AND (gps_lat IS NULL OR gps_lon IS NULL)",
         )
         .ok()
         .and_then(|mut s| {

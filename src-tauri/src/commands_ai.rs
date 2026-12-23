@@ -180,7 +180,7 @@ fn run_fts_query(conn: &rusqlite::Connection, fts_q: &str) -> (Vec<i64>, HashMap
     if let Ok(mut stmt) = conn.prepare(
         "SELECT m.rowid, snippet(media_fts, -1, '', '', '…', 10)
          FROM media_fts f JOIN media_items m ON m.media_id = f.media_id
-         WHERE media_fts MATCH ?1 AND m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing'
+         WHERE media_fts MATCH ?1 AND m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing'
          ORDER BY bm25(media_fts) ASC LIMIT 120",
     ) {
         if let Ok(rows) = stmt.query_map([fts_q], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))) {
@@ -298,7 +298,7 @@ async fn hybrid_search_async(state: &AppState, raw_query: &str, limit: usize) ->
                 "SELECT m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.aspect_ratio, m.media_type,
                         m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms, m.last_edited_at,
                         CASE WHEN m.stack_id IS NOT NULL THEN (SELECT COUNT(*) FROM media_items s WHERE s.stack_id = m.stack_id AND s.is_trashed = 0) ELSE 1 END
-                 FROM media_items m WHERE m.rowid = ?1 AND m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing'",
+                 FROM media_items m WHERE m.rowid = ?1 AND m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing'",
                 [entry.rowid],
                 |r| {
                     let id: String = r.get(0)?;
@@ -382,7 +382,7 @@ pub async fn ai_index_tier_a(app: AppHandle, state: State<'_, AppState>) -> Resu
                 "SELECT m.rowid, m.media_id, m.relative_path, v.last_mount_path, m.sniffed_mime,
                         EXISTS(SELECT 1 FROM ai_annotations a WHERE a.media_id = m.media_id) AS has_ann
                  FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
-                 WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.media_type IN ('photo', 'raw')
+                 WHERE m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND m.media_type IN ('photo', 'raw')
                    AND v.is_online = 1 AND v.last_mount_path IS NOT NULL
                  ORDER BY m.capture_ts_utc DESC NULLS LAST",
             )
@@ -1107,8 +1107,8 @@ fn collect_untagged_tiles(
     let mut stmt = match conn.prepare(
         "SELECT m.media_id, m.relative_path, v.last_mount_path
          FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
-         WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.media_type IN ('photo', 'raw')
-           AND (v.is_online = 1 OR m.media_id IS NOT NULL)
+         WHERE m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND m.media_type IN ('photo', 'raw')
+           AND v.is_online = 1
            AND m.media_id NOT IN (SELECT media_id FROM ai_annotations WHERE caption IS NOT NULL)
          ORDER BY m.capture_ts_utc DESC NULLS LAST LIMIT ?1",
     ) {
@@ -1416,14 +1416,14 @@ pub async fn ai_get_explore_summary(state: State<'_, AppState>) -> Result<Explor
             let (_, w) = category_sql(k);
             let cnt: i64 = conn
                 .query_row(
-                    &format!("SELECT COUNT(*) FROM media_items m WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND {w}"),
+                    &format!("SELECT COUNT(*) FROM media_items m WHERE m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND {w}"),
                     [],
                     |r| r.get(0),
                 )
                 .unwrap_or(0);
             let cov: Option<String> = conn
                 .query_row(
-                    &format!("SELECT m.media_id FROM media_items m WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND {w} ORDER BY m.capture_ts_utc DESC LIMIT 1"),
+                    &format!("SELECT m.media_id FROM media_items m WHERE m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND {w} ORDER BY m.capture_ts_utc DESC LIMIT 1"),
                     [],
                     |r| r.get(0),
                 )
@@ -1439,7 +1439,11 @@ pub async fn ai_get_explore_summary(state: State<'_, AppState>) -> Result<Explor
 
         let mut tag_counts: BTreeMap<String, i64> = BTreeMap::new();
         let mut tag_media: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        if let Ok(mut stmt) = conn.prepare("SELECT media_id, labels_json FROM ai_annotations WHERE labels_json IS NOT NULL") {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT a.media_id, a.labels_json FROM ai_annotations a
+             JOIN media_items m ON m.media_id = a.media_id
+             WHERE a.labels_json IS NOT NULL AND m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing'",
+        ) {
             if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
                 for (mid, raw) in rows.flatten() {
                     if let Ok(arr) = serde_json::from_str::<Vec<String>>(&raw) {
@@ -1505,7 +1509,7 @@ pub async fn ai_get_category_items(
         let conn = open_readonly_library_db(&app_dir).map_err(|e| e.to_string())?;
         let total_count: i64 = conn
             .query_row(
-                &format!("SELECT COUNT(*) FROM media_items m WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND {where_sql}"),
+                &format!("SELECT COUNT(*) FROM media_items m WHERE m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND {where_sql}"),
                 [],
                 |r| r.get(0),
             )
@@ -1514,7 +1518,7 @@ pub async fn ai_get_category_items(
             "SELECT m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.aspect_ratio, m.media_type,
                     m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms, m.last_edited_at,
                     CASE WHEN m.stack_id IS NOT NULL THEN (SELECT COUNT(*) FROM media_items s WHERE s.stack_id = m.stack_id AND s.is_trashed = 0) ELSE 1 END
-             FROM media_items m WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND {where_sql}
+             FROM media_items m WHERE m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND {where_sql}
              ORDER BY m.capture_ts_utc IS NULL ASC, m.capture_ts_utc DESC LIMIT ?1 OFFSET ?2"
         );
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;

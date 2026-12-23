@@ -422,7 +422,7 @@ pub async fn people_get_media(state: State<'_, AppState>, cluster_id: String) ->
                                  m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms, m.last_edited_at,
                                  CASE WHEN m.stack_id IS NOT NULL THEN (SELECT COUNT(*) FROM media_items s WHERE s.stack_id = m.stack_id AND s.is_trashed = 0) ELSE 1 END
                  FROM faces f JOIN media_items m ON m.media_id = f.media_id
-                 WHERE f.cluster_id = ?1 AND m.is_trashed = 0 AND m.is_hidden_companion = 0
+                 WHERE f.cluster_id = ?1 AND m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing'
                  ORDER BY m.capture_ts_utc IS NULL ASC, m.capture_ts_utc DESC",
             )
             .map_err(|e| e.to_string())?;
@@ -625,7 +625,7 @@ pub fn build_face_scan_status(conn: &Connection, running: bool, processed_in_run
     let total_online: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
-             WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.media_type IN ('photo', 'raw') AND v.is_online = 1",
+             WHERE m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND m.media_type IN ('photo', 'raw') AND v.is_online = 1",
             [],
             |r| r.get(0),
         )
@@ -633,7 +633,7 @@ pub fn build_face_scan_status(conn: &Connection, running: bool, processed_in_run
     let scanned_online: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
-             WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.media_type IN ('photo', 'raw') AND v.is_online = 1 AND m.face_scanned_at IS NOT NULL",
+             WHERE m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND m.media_type IN ('photo', 'raw') AND v.is_online = 1 AND m.face_scanned_at IS NOT NULL",
             [],
             |r| r.get(0),
         )
@@ -641,7 +641,7 @@ pub fn build_face_scan_status(conn: &Connection, running: bool, processed_in_run
     let unscanned_offline: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
-             WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.media_type IN ('photo', 'raw') AND v.is_online = 0 AND m.face_scanned_at IS NULL",
+             WHERE m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND m.media_type IN ('photo', 'raw') AND v.is_online = 0 AND m.face_scanned_at IS NULL",
             [],
             |r| r.get(0),
         )
@@ -726,7 +726,7 @@ pub async fn people_start_scan(
             .prepare(
                 "SELECT m.media_id, m.relative_path, v.last_mount_path, m.sniffed_mime
                  FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
-                 WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.media_type IN ('photo', 'raw')
+                 WHERE m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND m.media_type IN ('photo', 'raw')
                    AND v.is_online = 1 AND m.face_scanned_at IS NULL AND v.last_mount_path IS NOT NULL
                  ORDER BY m.capture_ts_utc DESC NULLS LAST",
             )
@@ -846,7 +846,7 @@ pub async fn drives_get_cache_stats(state: State<'_, AppState>, root_id: Option<
         let where_root = if root_id.is_some() { " AND m.root_id = ?1" } else { "" };
         let sql = format!(
             "SELECT m.media_id, (SELECT 1 FROM ai_annotations a WHERE a.media_id = m.media_id LIMIT 1) AS has_ai
-             FROM media_items m WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0{where_root}"
+             FROM media_items m WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing'{where_root}"
         );
         let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
         let rows: Vec<(String, bool)> = if let Some(ref rid) = root_id {
@@ -918,7 +918,7 @@ pub async fn drives_warm_offline_cache(
             let sql = format!(
                 "SELECT m.media_id, m.relative_path, m.media_type, m.exif_orientation, m.sniffed_mime, v.last_mount_path
                  FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
-                 WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND v.is_online = 1 AND v.last_mount_path IS NOT NULL{where_root}"
+                 WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND v.is_online = 1 AND v.last_mount_path IS NOT NULL{where_root}"
             );
             let items: Vec<(String, String, String, i64, String, String)> = conn
                 .prepare(&sql)

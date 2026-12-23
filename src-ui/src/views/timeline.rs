@@ -7,14 +7,14 @@ use wasm_bindgen_futures::spawn_local;
 use crate::components::SelectionActionBar;
 use crate::icons::Icon;
 use crate::models::{
-    TimelineBrowseLevel, TimelineBucket, TimelineFilter, TimelineGridMode, TimelineItemDescriptor,
-    TimelineLevelSummary,
+    HiddenLockStatus, TimelineBrowseLevel, TimelineBucket, TimelineFilter, TimelineGridMode,
+    TimelineItemDescriptor, TimelineLevelSummary,
 };
 use crate::selection::{
     install_marquee_drag, register_grid_shortcuts, ClientRectBox, GridShortcutsBridge,
     MarqueeOverlay, SelectionController,
 };
-use crate::tauri::{format_comma_int, format_duration, tauri_invoke};
+use crate::tauri::{format_comma_int, format_duration, tauri_call, tauri_invoke};
 use crate::wasm_dsp::{
     estimate_bucket_height, get_effective_row_height, pack_day_groups, DayGroup,
 };
@@ -55,6 +55,16 @@ pub fn TimelineView(
     let marquee_rect = RwSignal::new(None::<ClientRectBox>);
     let start_slideshow = use_context::<Callback<Vec<String>>>()
         .unwrap_or_else(|| Callback::new(|_| {}));
+    let hidden_lock = use_context::<RwSignal<HiddenLockStatus>>()
+        .unwrap_or_else(|| RwSignal::new(HiddenLockStatus::default()));
+    let unlock_pass = RwSignal::new(String::new());
+    let setup_cur_pass = RwSignal::new(String::new());
+    let setup_new_pass = RwSignal::new(String::new());
+    let auto_lock_pref = RwSignal::new(true);
+    let show_passcode_setup = RwSignal::new(false);
+    let lock_error = RwSignal::new(None::<String>);
+    let lock_notice = RwSignal::new(None::<String>);
+    let lock_busy = RwSignal::new(false);
     let hovered_scrubber = RwSignal::new(None::<String>);
 
     let scroll_el_ref = NodeRef::<leptos::html::Div>::new();
@@ -107,21 +117,30 @@ pub fn TimelineView(
         });
     });
 
-    // Reload buckets or level summaries when filter, sort, sub_filter, browse_level, or refresh_tick changes
+    // Reload buckets or level summaries when filter, sort, sub_filter, browse_level, lock state, or refresh_tick changes
     let b_reload_sort = bridge.clone();
     let b_reload_sub = bridge.clone();
     Effect::new(move |_| {
         let f = filter.get();
+        let hl = hidden_lock.get();
+        auto_lock_pref.set(hl.auto_lock_on_leave);
         let lvl = browse_level.get();
         let _ = refresh_tick.get();
         let sort_val = b_reload_sort.as_ref().map(|b| b.sort_mode.get()).unwrap_or_else(|| "newest".to_string());
         let sub_val = b_reload_sub.as_ref().map(|b| b.sub_filter.get()).unwrap_or_else(|| "all".to_string());
-        loading_buckets.set(true);
         timeline_error.set(None);
         bucket_items.set(HashMap::new());
         in_flight.set(HashSet::new());
         failed_keys.set(HashSet::new());
         sel.clear();
+
+        if f == TimelineFilter::Archive && hl.locked {
+            loading_buckets.set(false);
+            level_summaries.set(Vec::new());
+            buckets.set(Vec::new());
+            return;
+        }
+        loading_buckets.set(true);
 
         spawn_local(async move {
             let f_str = f.as_str().to_string();
@@ -315,7 +334,8 @@ pub fn TimelineView(
 
             {move || {
                 let f = filter.get();
-                view! {
+                let is_locked = f == TimelineFilter::Archive && hidden_lock.get().locked;
+                (!is_locked).then(|| view! {
                     <SelectionActionBar
                         sel=sel
                         is_trash=f == TimelineFilter::Trash
@@ -323,12 +343,174 @@ pub fn TimelineView(
                         on_mutated=on_mutated
                         on_open_slideshow=start_slideshow
                     />
-                }
+                })
             }}
 
             <MarqueeOverlay rect=marquee_rect />
 
             {move || {
+                if filter.get() == TimelineFilter::Archive {
+                    let st = hidden_lock.get();
+                    if st.locked {
+                        let bio_label = if st.auth_label.is_empty() {
+                            "Touch ID / System Auth".to_string()
+                        } else {
+                            st.auth_label.clone()
+                        };
+                        return view! {
+                            <div class="main-scroll">
+                                <div class="hidden-lock-stage" data-testid="hidden-lock-screen">
+                                    <div class="hidden-lock-card">
+                                        <div class="hidden-lock-icon">
+                                            <Icon name="lock" size=28 />
+                                        </div>
+                                        <h2>"Hidden"</h2>
+                                        <p class="hidden-lock-sub">
+                                            "Protected items do not appear in your main timeline, Search, Explore, People, or Places."
+                                        </p>
+
+                                        {move || lock_error.get().map(|err| view! {
+                                            <div class="note error" role="alert" style="width:100%">{err}</div>
+                                        })}
+                                        {move || lock_notice.get().map(|msg| view! {
+                                            <div class="note good" style="width:100%">{msg}</div>
+                                        })}
+
+                                        {(st.system_auth_available || st.biometrics_available).then(|| view! {
+                                            <button
+                                                type="button"
+                                                data-testid="hidden-unlock-bio-btn"
+                                                class="btn btn-primary hidden-bio-btn"
+                                                disabled=move || lock_busy.get()
+                                                on:click=move |_| {
+                                                    lock_busy.set(true);
+                                                    lock_error.set(None);
+                                                    lock_notice.set(None);
+                                                    spawn_local(async move {
+                                                        match tauri_call::<HiddenLockStatus>("security_unlock_biometrics").await {
+                                                            Ok(next) => hidden_lock.set(next),
+                                                            Err(e) => lock_error.set(Some(e)),
+                                                        }
+                                                        lock_busy.set(false);
+                                                    });
+                                                }
+                                            >
+                                                <Icon name="shield" size=16 />
+                                                {format!("Unlock with {bio_label}")}
+                                            </button>
+                                        })}
+
+                                        {st.has_passcode.then(|| view! {
+                                            <div class="hidden-pass-row">
+                                                <input
+                                                    type="password"
+                                                    data-testid="hidden-passcode-input"
+                                                    class="input"
+                                                    placeholder="Enter FOTOSK passcode…"
+                                                    prop:value=move || unlock_pass.get()
+                                                    on:input=move |ev| unlock_pass.set(event_target_value(&ev))
+                                                    on:keydown=move |ev| {
+                                                        if ev.key() == "Enter" && !lock_busy.get_untracked() {
+                                                            let code = unlock_pass.get_untracked();
+                                                            if !code.trim().is_empty() {
+                                                                lock_busy.set(true);
+                                                                lock_error.set(None);
+                                                                spawn_local(async move {
+                                                                    match tauri_invoke::<_, HiddenLockStatus>("security_unlock_passcode", &serde_json::json!({ "passcode": code })).await {
+                                                                        Ok(next) => {
+                                                                            unlock_pass.set(String::new());
+                                                                            hidden_lock.set(next);
+                                                                        }
+                                                                        Err(e) => lock_error.set(Some(e)),
+                                                                    }
+                                                                    lock_busy.set(false);
+                                                                });
+                                                            }
+                                                        }
+                                                    }
+                                                />
+                                                <button
+                                                    type="button"
+                                                    data-testid="hidden-unlock-passcode-btn"
+                                                    class="btn btn-sm"
+                                                    disabled=move || lock_busy.get() || unlock_pass.get().trim().len() < 4
+                                                    on:click=move |_| {
+                                                        let code = unlock_pass.get_untracked();
+                                                        lock_busy.set(true);
+                                                        lock_error.set(None);
+                                                        spawn_local(async move {
+                                                            match tauri_invoke::<_, HiddenLockStatus>("security_unlock_passcode", &serde_json::json!({ "passcode": code })).await {
+                                                                Ok(next) => {
+                                                                    unlock_pass.set(String::new());
+                                                                    hidden_lock.set(next);
+                                                                }
+                                                                Err(e) => lock_error.set(Some(e)),
+                                                            }
+                                                            lock_busy.set(false);
+                                                        });
+                                                    }
+                                                >"Unlock"</button>
+                                            </div>
+                                        })}
+
+                                        {(!st.has_passcode).then(|| view! {
+                                            <div class="hidden-setup-toggle">
+                                                <button
+                                                    type="button"
+                                                    data-testid="hidden-setup-passcode-btn"
+                                                    class="btn btn-ghost btn-sm"
+                                                    on:click=move |_| show_passcode_setup.update(|v| *v = !*v)
+                                                >
+                                                    {move || if show_passcode_setup.get() { "Hide Passcode Setup" } else { "Set Custom FOTOSK Passcode" }}
+                                                </button>
+                                            </div>
+                                        })}
+
+                                        {move || (!st.has_passcode && show_passcode_setup.get()).then(|| view! {
+                                            <div class="hidden-setup-box" data-testid="hidden-passcode-setup-box">
+                                                <input
+                                                    type="password"
+                                                    class="input"
+                                                    placeholder="Create passcode (4+ chars)…"
+                                                    prop:value=move || setup_new_pass.get()
+                                                    on:input=move |ev| setup_new_pass.set(event_target_value(&ev))
+                                                />
+                                                <button
+                                                    type="button"
+                                                    data-testid="hidden-save-passcode-btn"
+                                                    class="btn btn-sm btn-primary"
+                                                    disabled=move || lock_busy.get() || setup_new_pass.get().trim().len() < 4
+                                                    on:click=move |_| {
+                                                        let np = setup_new_pass.get_untracked();
+                                                        let auto_l = auto_lock_pref.get_untracked();
+                                                        lock_busy.set(true);
+                                                        lock_error.set(None);
+                                                        spawn_local(async move {
+                                                            match tauri_invoke::<_, HiddenLockStatus>(
+                                                                "security_set_passcode",
+                                                                &serde_json::json!({ "currentPasscode": null, "newPasscode": np, "autoLockOnLeave": auto_l }),
+                                                            ).await {
+                                                                Ok(next) => {
+                                                                    setup_new_pass.set(String::new());
+                                                                    show_passcode_setup.set(false);
+                                                                    hidden_lock.set(next);
+                                                                }
+                                                                Err(e) => lock_error.set(Some(e)),
+                                                            }
+                                                            lock_busy.set(false);
+                                                        });
+                                                    }
+                                                >"Save Passcode & Unlock"</button>
+                                            </div>
+                                        })}
+                                    </div>
+                                </div>
+                            </div>
+                        }.into_any();
+                    }
+                }
+
+                let is_unlocked_archive = filter.get() == TimelineFilter::Archive;
                 let lvl = browse_level.get();
                 if matches!(lvl, TimelineBrowseLevel::Years | TimelineBrowseLevel::Months) {
                     let sums = level_summaries.get();
@@ -425,6 +607,138 @@ pub fn TimelineView(
                 // Persistent scroll container so scrolling & bucket hydration never tear down scroll_el_ref
                 view! {
                     <div class="timeline-stage">
+                        {is_unlocked_archive.then(|| {
+                            let st_un = hidden_lock.get();
+                            view! {
+                                <div class="hidden-vault-bar" data-testid="hidden-unlocked-bar">
+                                    <div class="hvb-left">
+                                        <span class="hvb-badge"><Icon name="unlock" size=13 />"Hidden Unlocked"</span>
+                                        <span class="muted" style="font-size:12px">
+                                            {if st_un.auto_lock_on_leave { "Auto-locks when you leave Hidden" } else { "Stays unlocked until you click Lock" }}
+                                        </span>
+                                    </div>
+                                    <div class="hvb-actions">
+                                        <button
+                                            type="button"
+                                            data-testid="hidden-passcode-settings-btn"
+                                            class="btn btn-ghost btn-sm"
+                                            on:click=move |_| {
+                                                lock_error.set(None);
+                                                lock_notice.set(None);
+                                                show_passcode_setup.update(|v| *v = !*v);
+                                            }
+                                        >"Passcode Settings"</button>
+                                        <button
+                                            type="button"
+                                            data-testid="hidden-lock-now-btn"
+                                            class="btn btn-sm"
+                                            on:click=move |_| spawn_local(async move {
+                                                if let Ok(next) = tauri_call::<HiddenLockStatus>("security_lock_hidden").await {
+                                                    show_passcode_setup.set(false);
+                                                    hidden_lock.set(next);
+                                                }
+                                            })
+                                        >
+                                            <Icon name="lock" size=13 />"Lock Hidden"
+                                        </button>
+                                    </div>
+                                    {move || show_passcode_setup.get().then(|| {
+                                        let has_code = hidden_lock.get().has_passcode;
+                                        view! {
+                                            <div class="hvb-drawer" data-testid="hidden-passcode-drawer">
+                                                {lock_error.get().map(|e| view! { <div class="note error">{e}</div> })}
+                                                {lock_notice.get().map(|m| view! { <div class="note good">{m}</div> })}
+                                                <div class="hvb-drawer-row">
+                                                    {has_code.then(|| view! {
+                                                        <input
+                                                            type="password"
+                                                            class="input"
+                                                            placeholder="Current passcode…"
+                                                            prop:value=move || setup_cur_pass.get()
+                                                            on:input=move |ev| setup_cur_pass.set(event_target_value(&ev))
+                                                        />
+                                                    })}
+                                                    <input
+                                                        type="password"
+                                                        class="input"
+                                                        placeholder="New passcode (4+ chars)…"
+                                                        prop:value=move || setup_new_pass.get()
+                                                        on:input=move |ev| setup_new_pass.set(event_target_value(&ev))
+                                                    />
+                                                    <label class="hvb-check">
+                                                        <input
+                                                            type="checkbox"
+                                                            prop:checked=move || auto_lock_pref.get()
+                                                            on:change=move |ev| {
+                                                                let checked = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()).map(|i| i.checked()).unwrap_or(true);
+                                                                auto_lock_pref.set(checked);
+                                                            }
+                                                        />
+                                                        "Auto-lock on leave"
+                                                    </label>
+                                                    <button
+                                                        type="button"
+                                                        class="btn btn-sm btn-primary"
+                                                        disabled=move || lock_busy.get() || setup_new_pass.get().trim().len() < 4
+                                                        on:click=move |_| {
+                                                            let cp = setup_cur_pass.get_untracked();
+                                                            let np = setup_new_pass.get_untracked();
+                                                            let auto_l = auto_lock_pref.get_untracked();
+                                                            lock_busy.set(true);
+                                                            lock_error.set(None);
+                                                            lock_notice.set(None);
+                                                            spawn_local(async move {
+                                                                match tauri_invoke::<_, HiddenLockStatus>(
+                                                                    "security_set_passcode",
+                                                                    &serde_json::json!({
+                                                                        "currentPasscode": if cp.trim().is_empty() { serde_json::Value::Null } else { serde_json::json!(cp) },
+                                                                        "newPasscode": np,
+                                                                        "autoLockOnLeave": auto_l,
+                                                                    }),
+                                                                ).await {
+                                                                    Ok(next) => {
+                                                                        setup_cur_pass.set(String::new());
+                                                                        setup_new_pass.set(String::new());
+                                                                        lock_notice.set(Some("FOTOSK Hidden passcode updated.".to_string()));
+                                                                        hidden_lock.set(next);
+                                                                    }
+                                                                    Err(e) => lock_error.set(Some(e)),
+                                                                }
+                                                                lock_busy.set(false);
+                                                            });
+                                                        }
+                                                    >{if has_code { "Update Passcode" } else { "Save Passcode" }}</button>
+                                                    {has_code.then(|| view! {
+                                                        <button
+                                                            type="button"
+                                                            class="btn btn-ghost btn-sm"
+                                                            disabled=move || lock_busy.get()
+                                                            on:click=move |_| {
+                                                                lock_busy.set(true);
+                                                                lock_error.set(None);
+                                                                spawn_local(async move {
+                                                                    match tauri_invoke::<_, HiddenLockStatus>(
+                                                                        "security_remove_passcode",
+                                                                        &serde_json::json!({ "currentPasscode": null }),
+                                                                    ).await {
+                                                                        Ok(next) => {
+                                                                            lock_notice.set(Some("Custom passcode removed (system auth remains active).".to_string()));
+                                                                            hidden_lock.set(next);
+                                                                        }
+                                                                        Err(e) => lock_error.set(Some(e)),
+                                                                    }
+                                                                    lock_busy.set(false);
+                                                                });
+                                                            }
+                                                        >"Remove Passcode"</button>
+                                                    })}
+                                                </div>
+                                            </div>
+                                        }
+                                    })}
+                                </div>
+                            }
+                        })}
                         <div
                             node_ref=scroll_el_ref
                             class="timeline-scroll"

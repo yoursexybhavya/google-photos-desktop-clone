@@ -52,4 +52,4 @@ pub use thumb::{
 pub use vectors::{
     cosine_sim_slice, search_top_k_f32_bytes, search_top_k_filtered_f32_bytes, VectorScore,
 };
-pub use walk::{classify_media_type, sniff_mime, walk_watch_root, WalkedMediaEntry};
+pub use walk::{classify_media_type, is_excluded_rel_path, sniff_mime, walk_watch_root, WalkedMediaEntry};

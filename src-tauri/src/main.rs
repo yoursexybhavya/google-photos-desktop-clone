@@ -2,7 +2,7 @@
 
 use fotosk_lib::{
     cache_manager, commands_ai, commands_drives, commands_people, commands_places,
-    commands_timeline, db, helper, media_server,
+    commands_security, commands_timeline, db, helper, media_server,
 };
 
 use db::{
@@ -60,6 +60,9 @@ fn main() {
         .expect("media server start");
 
     let db = open_library_db(&app_support_dir).expect("open library.sqlite");
+    if !smoke_mode {
+        let _ = commands_drives::prune_excluded_and_orphan_stacks_conn(&db);
+    }
     let ai_settings = load_ai_settings(&db);
     let vectors_db = open_vectors_db(&app_support_dir, resources_dir.as_deref());
     let gazetteer_db = open_gazetteer_db(&app_support_dir, resources_dir.as_deref());
@@ -152,6 +155,7 @@ fn main() {
             error: None,
         }),
         ai_settings: Mutex::new(ai_settings),
+        hidden_unlocked: Mutex::new(false),
     };
 
     let builder = tauri::Builder::default()
@@ -348,7 +352,15 @@ fn main() {
             commands_drives::dupes_get_scan_status,
             commands_drives::dupes_stop_scan,
             commands_drives::dupes_list_groups,
+            commands_drives::dupes_set_top_pick,
             commands_drives::dupes_keep_pick,
+            commands_drives::dupes_dismiss_group,
+            commands_security::security_hidden_status,
+            commands_security::security_unlock_biometrics,
+            commands_security::security_unlock_passcode,
+            commands_security::security_set_passcode,
+            commands_security::security_remove_passcode,
+            commands_security::security_lock_hidden,
         ]);
 
     let app = builder

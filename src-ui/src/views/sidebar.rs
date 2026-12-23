@@ -2,7 +2,7 @@ use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::icons::Icon;
-use crate::models::{DrivesSnapshot, NavSection, TimelineFilter, VolumeRecord};
+use crate::models::{DrivesSnapshot, HiddenLockStatus, NavSection, TimelineFilter, VolumeRecord};
 use crate::tauri::{tauri_call, tauri_listen};
 
 fn format_free_compact(vol: &VolumeRecord) -> String {
@@ -36,6 +36,8 @@ pub fn AppleSidebar(
 ) -> impl IntoView {
     let volumes = RwSignal::new(Vec::<VolumeRecord>::new());
     let help_open = RwSignal::new(false);
+    let hidden_lock = use_context::<RwSignal<HiddenLockStatus>>()
+        .unwrap_or_else(|| RwSignal::new(HiddenLockStatus::default()));
 
     let load_drives = move || {
         spawn_local(async move {
@@ -139,6 +141,9 @@ pub fn AppleSidebar(
                     on:click=move |_| go_photos(TimelineFilter::Archive) title="Hidden & Archive (⌘L)">
                     <span class="nav-ic"><Icon name="eyeSlash" size=15 /></span>
                     <span class="truncate">"Hidden"</span>
+                    <span class="nav-lock-ic" aria-hidden="true">
+                        {move || view! { <Icon name=if hidden_lock.get().locked { "lock" } else { "unlock" } size=12 /> }}
+                    </span>
                 </button>
                 <button type="button" data-testid="nav-utility-trash"
                     class=move || if section.get() == NavSection::Photos && photos_filter.get() == TimelineFilter::Trash { "nav-item is-active" } else { "nav-item" }

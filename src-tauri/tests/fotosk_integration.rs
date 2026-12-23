@@ -531,3 +531,114 @@ fn timeline_sort_subfilter_batch_shift_and_quick_rotate_work() {
     assert_eq!((rw, rh), (20, 40));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dupes_set_top_pick_is_non_destructive_and_prune_removes_excluded_cache_rows() {
+    let dir = temp_test_dir("dupes_top_pick_and_prune");
+    let conn = open_library_db(&dir).expect("open_library_db");
+    conn.execute(
+        "INSERT INTO volumes (volume_id, display_name, fs_type, is_external, is_read_only, last_mount_path, is_online, last_seen_at)
+         VALUES ('v1', 'Photos (NTFS)', 'ntfs', 1, 0, '/Volumes/Photos', 1, 1000),
+                ('v2', 'Movies (NTFS)', 'ntfs', 1, 0, '/Volumes/Movies', 0, 1000)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO watch_roots (root_id, volume_id, relative_root_path, label)
+         VALUES ('r1', 'v1', '', 'Photos'), ('r2', 'v2', '', 'Movies')",
+        [],
+    )
+    .unwrap();
+
+    // Real duplicate pair across two drives + 1 missing _Exact Duplicates Archive item + 1 hidden companion item in same stack + 1 orphaned excluded-only stack
+    conn.execute(
+        "INSERT INTO media_items (
+            media_id, volume_id, root_id, relative_path, filename, extension, sniffed_mime,
+            media_type, size_bytes, fs_mtime_ns, partial_hash_xxh3, width, height, aspect_ratio,
+            date_source, date_confidence, is_trashed, is_hidden_companion, presence_state, indexed_at
+         ) VALUES
+            ('m_real_1', 'v1', 'r1', 'DCIM/IMG_5183.PNG', 'IMG_5183.PNG', '.png', 'image/png', 'photo', 4096, 1, 'h5183', 100, 100, 1.0, 'exif', 1.0, 0, 0, 'online', 1000),
+            ('m_real_2', 'v2', 'r2', 'Backup/IMG_5183.PNG', 'IMG_5183.PNG', '.png', 'image/png', 'photo', 4096, 1, 'h5183', 100, 100, 1.0, 'exif', 1.0, 0, 0, 'drive_offline', 1000),
+            ('m_arch_cache', 'v1', 'r1', '_Exact Duplicates Archive/IMG_5183.PNG', 'IMG_5183.PNG', '.png', 'image/png', 'photo', 4096, 1, 'h5183', 100, 100, 1.0, 'exif', 1.0, 0, 0, 'missing', 1000),
+            ('m_comp', 'v1', 'r1', 'DCIM/IMG_5183.MOV', 'IMG_5183.MOV', '.mov', 'video/quicktime', 'video', 4096, 1, 'hmv', 100, 100, 1.0, 'exif', 1.0, 0, 1, 'online', 1000),
+            ('m_only_arch_1', 'v1', 'r1', '_Exact Duplicates Archive/100_0987.jpg', '100_0987.jpg', '.jpg', 'image/jpeg', 'photo', 2048, 1, 'h987', 100, 100, 1.0, 'exif', 1.0, 0, 0, 'missing', 1000),
+            ('m_only_arch_2', 'v1', 'r1', '.fotosk-cache/100_0987.jpg', '100_0987.jpg', '.jpg', 'image/jpeg', 'photo', 2048, 1, 'h987', 100, 100, 1.0, 'exif', 1.0, 0, 0, 'online', 1000)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO media_stacks (stack_id, stack_type, top_pick_media_id, created_at)
+         VALUES ('s_real', 'near_dup', 'm_arch_cache', 2000),
+                ('s_arch_only', 'exact_dup', 'm_only_arch_1', 1000)",
+        [],
+    )
+    .unwrap();
+    conn.execute("UPDATE media_items SET stack_id = 's_real' WHERE media_id IN ('m_real_1', 'm_real_2', 'm_arch_cache', 'm_comp')", []).unwrap();
+    conn.execute("UPDATE media_items SET stack_id = 's_arch_only' WHERE media_id IN ('m_only_arch_1', 'm_only_arch_2')", []).unwrap();
+
+    // Even before pruning, dupes_list_groups_conn filters out missing, companion, and excluded paths
+    let pre = fotosk_lib::commands_drives::dupes_list_groups_conn(&conn, 41234, "tok").unwrap();
+    assert_eq!(pre.len(), 1);
+    assert_eq!(pre[0].members.len(), 2);
+    assert_eq!(pre[0].members[0].volume_name, "Photos (NTFS)");
+    assert!(!pre[0].members[0].is_offline);
+    assert!(pre[0].members[1].is_offline);
+    assert_ne!(pre[0].top_pick_media_id, "m_arch_cache");
+
+    // Pruning deletes excluded index rows and orphaned s_arch_only stack, and repairs s_real top_pick
+    let pruned = fotosk_lib::commands_drives::prune_excluded_and_orphan_stacks_conn(&conn).unwrap();
+    assert_eq!(pruned, 3);
+    let remaining_excluded: i64 = conn
+        .query_row("SELECT COUNT(*) FROM media_items WHERE media_id IN ('m_arch_cache','m_only_arch_1','m_only_arch_2')", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(remaining_excluded, 0);
+    let arch_only_exists: i64 = conn
+        .query_row("SELECT COUNT(*) FROM media_stacks WHERE stack_id = 's_arch_only'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(arch_only_exists, 0);
+
+    // Non-destructive Set Top Pick must NOT trash m_real_1 and must keep s_real intact
+    fotosk_lib::commands_drives::dupes_set_top_pick_conn(&conn, "s_real", "m_real_2").unwrap();
+    let active_cnt: i64 = conn
+        .query_row("SELECT COUNT(*) FROM media_items WHERE media_id IN ('m_real_1','m_real_2') AND is_trashed = 0", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(active_cnt, 2);
+    let after_pick = fotosk_lib::commands_drives::dupes_list_groups_conn(&conn, 41234, "tok").unwrap();
+    assert_eq!(after_pick.len(), 1);
+    assert_eq!(after_pick[0].top_pick_media_id, "m_real_2");
+
+    // Explicit Keep Top Pick trashes only m_real_1 and unstacks m_real_2
+    let trashed = fotosk_lib::commands_drives::dupes_keep_pick_conn(&conn, "s_real", "m_real_2").unwrap();
+    assert_eq!(trashed, 1);
+    let t1: i64 = conn.query_row("SELECT is_trashed FROM media_items WHERE media_id = 'm_real_1'", [], |r| r.get(0)).unwrap();
+    let t2: i64 = conn.query_row("SELECT is_trashed FROM media_items WHERE media_id = 'm_real_2'", [], |r| r.get(0)).unwrap();
+    assert_eq!((t1, t2), (1, 0));
+
+    // Verify Dismiss Group keeps all members untouched
+    conn.execute("UPDATE media_items SET is_trashed = 0, stack_id = NULL WHERE media_id IN ('m_real_1','m_real_2')", []).unwrap();
+    conn.execute("INSERT INTO media_stacks (stack_id, stack_type, top_pick_media_id, created_at) VALUES ('s_dis', 'exact_dup', 'm_real_1', 3000)", []).unwrap();
+    conn.execute("UPDATE media_items SET stack_id = 's_dis' WHERE media_id IN ('m_real_1','m_real_2')", []).unwrap();
+    fotosk_lib::commands_drives::dupes_dismiss_group_conn(&conn, "s_dis").unwrap();
+    let both_alive: i64 = conn
+        .query_row("SELECT COUNT(*) FROM media_items WHERE media_id IN ('m_real_1','m_real_2') AND is_trashed = 0 AND stack_id IS NULL", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(both_alive, 2);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hidden_passcode_stores_salted_hash_and_not_plaintext() {
+    let dir = temp_test_dir("hidden_vault_security");
+    let conn = open_library_db(&dir).expect("open_library_db");
+    let rec = fotosk_lib::commands_security::set_passcode_conn(&conn, None, "MySecret99", Some(true)).unwrap();
+    assert!(rec.has_passcode);
+    assert!(!rec.hash_hex.contains("MySecret99"));
+    assert_eq!(rec.hash_hex.len(), 64);
+    assert!(fotosk_lib::commands_security::verify_passcode_conn(&conn, "MySecret99").unwrap());
+    assert!(!fotosk_lib::commands_security::verify_passcode_conn(&conn, "wrong").unwrap());
+    let raw_json: String = conn
+        .query_row("SELECT value_json FROM app_preferences WHERE pref_key = 'hidden_vault_auth'", [], |r| r.get(0))
+        .unwrap();
+    assert!(!raw_json.contains("MySecret99"));
+    let _ = fs::remove_dir_all(&dir);
+}

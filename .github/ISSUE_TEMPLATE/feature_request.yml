@@ -1,0 +1,29 @@
+name: Feature Request
+description: Suggest an improvement or new capability for FOTOSK
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Summary
+      description: Describe the feature you would like added to FOTOSK.
+    validations:
+      required: true
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Why is this useful?
+      description: Explain how it helps organize drives, phones, AI search, maps, or privacy workflows.
+    validations:
+      required: true
+  - type: dropdown
+    id: target_os
+    attributes:
+      label: Target Platform
+      options:
+        - Both macOS & Windows
+        - macOS only
+        - Windows only
+    validations:
+      required: true

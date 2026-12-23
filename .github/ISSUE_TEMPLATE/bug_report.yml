@@ -1,0 +1,49 @@
+name: Bug Report
+description: Report a bug in FOTOSK (macOS, Windows, or Showcase Website)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug! You can also attach screenshots or screen recordings directly below.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows 11 / 10
+        - Showcase Website (fotosk.vercel.app / embarko.app)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: FOTOSK Version
+      placeholder: "e.g. v0.5.0"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open...
+        2. Click...
+        3. Observe...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Diagnostics / Console output (optional)
+      render: text

@@ -30,6 +30,13 @@ pub struct AppState {
     pub organize_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub update_status: Mutex<crate::models::UpdateStatus>,
     pub ai_settings: Mutex<AiModelSettings>,
+    pub hidden_unlocked: Mutex<bool>,
+}
+
+impl AppState {
+    pub fn is_hidden_unlocked(&self) -> bool {
+        self.hidden_unlocked.lock().map(|g| *g).unwrap_or(false)
+    }
 }
 
 pub fn default_app_support_dir() -> PathBuf {

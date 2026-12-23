@@ -3,6 +3,7 @@ pub mod commands_ai;
 pub mod commands_drives;
 pub mod commands_people;
 pub mod commands_places;
+pub mod commands_security;
 pub mod commands_timeline;
 pub mod db;
 pub mod helper;

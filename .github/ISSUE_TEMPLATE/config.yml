@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: FOTOSK In-App & Web Bug Tracker
+    url: https://fotosk.vercel.app/#bugs
+    about: Submit bug reports with photo/video attachments directly on the showcase site
+  - name: Support & Documentation
+    url: https://github.com/yoursexybhavya/google-photos-desktop-clone#readme
+    about: Installation guides, offline AI setup, and troubleshooting

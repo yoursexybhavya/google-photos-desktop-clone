@@ -9,8 +9,8 @@ use crate::components::{
 use crate::icons::Icon;
 use crate::models::{
     AppStatusSnapshot, DedupeScanStatus, DrivesSnapshot, FaceScanStatus, FolderAlbumRecord,
-    MapJumpTarget, NavSection, OfflineCacheStats, RealtimeScanStatus, TierAProgress,
-    TimelineBrowseLevel, TimelineFilter, TimelineGridMode,
+    HiddenLockStatus, MapJumpTarget, NavSection, OfflineCacheStats, RealtimeScanStatus,
+    TierAProgress, TimelineBrowseLevel, TimelineFilter, TimelineGridMode,
 };
 use crate::selection::GridShortcutsBridge;
 use crate::tauri::{
@@ -54,6 +54,8 @@ pub fn App() -> impl IntoView {
     let show_diagnostics = RwSignal::new(false);
     let show_setup = RwSignal::new(false);
     let show_shortcuts = RwSignal::new(false);
+    let hidden_lock = RwSignal::new(HiddenLockStatus::default());
+    provide_context(hidden_lock);
     let slideshow_ids = RwSignal::new(None::<Vec<String>>);
     let grid_select_mode = RwSignal::new(false);
     let grid_bridge = GridShortcutsBridge::new(grid_select_mode);
@@ -106,6 +108,9 @@ pub fn App() -> impl IntoView {
         spawn_local(async move {
             if let Ok(fs) = tauri_call::<bool>("app_is_fullscreen").await {
                 is_fullscreen.set(fs);
+            }
+            if let Ok(hl) = tauri_call::<HiddenLockStatus>("security_hidden_status").await {
+                hidden_lock.set(hl);
             }
             if let Ok(done) = tauri_call::<bool>("app_get_onboarding").await {
                 if !done {
@@ -294,7 +299,25 @@ pub fn App() -> impl IntoView {
     let b_sub = grid_bridge.clone();
     let b_toggle_sel = grid_bridge.clone();
 
+    let maybe_auto_lock_hidden = move |next_sec: NavSection, next_filt: TimelineFilter| {
+        let was_hidden = nav.get_untracked() == NavSection::Photos
+            && filter.get_untracked() == TimelineFilter::Archive;
+        let staying_hidden = next_sec == NavSection::Photos && next_filt == TimelineFilter::Archive;
+        if was_hidden && !staying_hidden {
+            let hl = hidden_lock.get_untracked();
+            if hl.auto_lock_on_leave && !hl.locked {
+                hidden_lock.update(|s| s.locked = true);
+                spawn_local(async move {
+                    if let Ok(next) = tauri_call::<HiddenLockStatus>("security_lock_hidden").await {
+                        hidden_lock.set(next);
+                    }
+                });
+            }
+        }
+    };
+
     let navigate_to = move |section: NavSection, filt: TimelineFilter| {
+        maybe_auto_lock_hidden(section, filt);
         nav.set(section);
         filter.set(filt);
         active_album_id.set(None);
@@ -528,6 +551,7 @@ pub fn App() -> impl IntoView {
                         if let Some(f) = opts.filter {
                             navigate_to(sec, f);
                         } else {
+                            maybe_auto_lock_hidden(sec, TimelineFilter::Library);
                             nav.set(sec);
                             active_album_id.set(None);
                             active_folder.set(None);
@@ -1240,10 +1264,17 @@ async fn run_wkwebview_ui_audit() {
             record_shot("35_bugs_report", None, None).await;
         }
         if sel == "[data-testid='nav-utility-duplicates']" && dup_cards > 0 {
+            let set_top_click = audit_real_click(&doc, "[data-testid^='dup-set-top-']:not(.is-keeper)");
+            audit_sleep_ms(300).await;
+            let cards_after_top_pick = audit_count(&doc, ".dup-card");
             let sm_click = audit_real_click(&doc, "[data-testid='dupes-show-more-btn']");
             audit_sleep_ms(250).await;
             let after_sm = audit_count(&doc, ".dup-card");
             dup_show_more = serde_json::json!({
+                "setTopPickClick": set_top_click,
+                "cardsBeforeTopPick": dup_cards,
+                "cardsAfterTopPick": cards_after_top_pick,
+                "setTopPickNonDestructive": cards_after_top_pick == dup_cards,
                 "click": sm_click,
                 "beforeCount": dup_cards,
                 "afterCount": after_sm,

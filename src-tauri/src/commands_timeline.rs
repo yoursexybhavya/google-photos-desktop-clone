@@ -160,6 +160,9 @@ pub async fn timeline_get_buckets(
     sub_filter: Option<String>,
     sort_mode: Option<String>,
 ) -> Result<Vec<TimelineBucket>, String> {
+    if view_filter.as_deref() == Some("archive") && !state.is_hidden_unlocked() {
+        return Ok(Vec::new());
+    }
     let app_support = state.app_support_dir.clone();
     tokio::task::spawn_blocking(move || {
         let filter = view_filter.as_deref().unwrap_or("library");
@@ -299,6 +302,9 @@ pub async fn timeline_get_level_summaries(
     view_filter: Option<String>,
     sub_filter: Option<String>,
 ) -> Result<Vec<TimelineLevelSummary>, String> {
+    if view_filter.as_deref() == Some("archive") && !state.is_hidden_unlocked() {
+        return Ok(Vec::new());
+    }
     let app_support = state.app_support_dir.clone();
     let tok = state.media_token.clone();
     let port = state.media_port;
@@ -445,6 +451,9 @@ pub async fn timeline_get_range(
     sub_filter: Option<String>,
     sort_mode: Option<String>,
 ) -> Result<Vec<TimelineItemDescriptor>, String> {
+    if view_filter.as_deref() == Some("archive") && !state.is_hidden_unlocked() {
+        return Ok(Vec::new());
+    }
     let app_support = state.app_support_dir.clone();
     let port = state.media_port;
     let tok = state.media_token.clone();
@@ -463,7 +472,7 @@ pub async fn timeline_get_range(
         let select_cols = "m.media_id, m.capture_ts_utc, m.tz_offset_sec, m.aspect_ratio, m.media_type,
             m.stack_id, m.live_companion_id, m.is_favorite, m.presence_state, m.duration_ms,
             m.last_edited_at, m.indexed_at,
-            CASE WHEN m.stack_id IS NOT NULL THEN (SELECT COUNT(*) FROM media_items s WHERE s.stack_id = m.stack_id AND s.is_trashed = 0) ELSE 1 END AS stack_count";
+            CASE WHEN m.stack_id IS NOT NULL THEN (SELECT COUNT(*) FROM media_items s WHERE s.stack_id = m.stack_id AND s.is_trashed = 0 AND s.is_hidden_companion = 0 AND s.presence_state != 'missing') ELSE 1 END AS stack_count";
 
         let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<TimelineItemDescriptor> {
             let id: String = r.get(0)?;
@@ -683,7 +692,8 @@ pub(crate) fn load_media_detail(
         let mut stmt = conn
             .prepare(
                 "SELECT media_id, filename, extension, media_type, last_edited_at FROM media_items
-                 WHERE stack_id = ?1 AND is_trashed = 0 ORDER BY (media_id = ?2) DESC, filename ASC",
+                 WHERE stack_id = ?1 AND is_trashed = 0 AND is_hidden_companion = 0 AND presence_state != 'missing'
+                 ORDER BY (media_id = ?2) DESC, filename ASC",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt

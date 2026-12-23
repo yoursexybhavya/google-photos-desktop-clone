@@ -128,7 +128,7 @@ pub async fn drives_list(state: State<'_, AppState>) -> Result<DrivesSnapshot, S
                 .prepare(
                     "SELECT v.volume_id, v.display_name, v.fs_type, v.is_external, v.is_read_only,
                             v.last_mount_path, v.total_bytes, v.is_online, v.last_seen_at,
-                            COALESCE((SELECT SUM(m.size_bytes) FROM media_items m WHERE m.volume_id = v.volume_id AND m.is_trashed = 0), 0)
+                            COALESCE((SELECT SUM(m.size_bytes) FROM media_items m WHERE m.volume_id = v.volume_id AND m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing'), 0)
                      FROM volumes v
                      WHERE v.is_external = 1 OR EXISTS (SELECT 1 FROM watch_roots w WHERE w.volume_id = v.volume_id)
                      ORDER BY v.is_online DESC, v.is_external DESC, v.display_name ASC",
@@ -412,12 +412,20 @@ pub fn scan_root_internal(
     }
 
     let mut marked_missing = 0i64;
+    let mut excluded_in_root: Vec<String> = Vec::new();
     for (rel, (mid, _, _)) in &existing {
         if !seen_rels.contains(rel) {
-            marked_missing += conn
-                .execute("UPDATE media_items SET presence_state = 'missing' WHERE media_id = ?1", [mid])
-                .unwrap_or(0) as i64;
+            if fotosk_core::is_excluded_rel_path(rel) {
+                excluded_in_root.push(mid.clone());
+            } else {
+                marked_missing += conn
+                    .execute("UPDATE media_items SET presence_state = 'missing' WHERE media_id = ?1", [mid])
+                    .unwrap_or(0) as i64;
+            }
         }
+    }
+    if !excluded_in_root.is_empty() {
+        let _ = purge_media_ids_in_tx(conn, &excluded_in_root);
     }
 
     let _ = conn.execute("UPDATE watch_roots SET last_scan_at = ?1 WHERE root_id = ?2", params![now, root_id]);
@@ -1075,6 +1083,150 @@ pub fn dupes_stop_scan(app: AppHandle, state: State<'_, AppState>) -> Result<Ded
     Ok(stopped)
 }
 
+fn purge_media_ids_in_tx(conn: &Connection, excluded_ids: &[String]) -> Result<(), String> {
+    for mid in excluded_ids {
+        conn.execute("UPDATE media_items SET stack_id = NULL WHERE media_id = ?1", [mid])
+            .map_err(|e| e.to_string())?;
+    }
+    for mid in excluded_ids {
+        // Reassign stack top_pick_media_id before deleting mid, or unstack & drop if no valid member remains
+        conn.execute(
+            "UPDATE media_stacks
+             SET top_pick_media_id = COALESCE(
+                 (SELECT m.media_id FROM media_items m
+                  WHERE m.stack_id = media_stacks.stack_id
+                    AND m.media_id != ?1
+                    AND m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing'
+                  ORDER BY (m.presence_state = 'online') DESC, LOWER(m.filename) ASC, m.media_id ASC
+                  LIMIT 1),
+                 top_pick_media_id
+             )
+             WHERE top_pick_media_id = ?1",
+            [mid],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE media_items SET stack_id = NULL
+             WHERE stack_id IN (SELECT stack_id FROM media_stacks WHERE top_pick_media_id = ?1)",
+            [mid],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM media_stacks WHERE top_pick_media_id = ?1", [mid])
+            .map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM media_rtree WHERE rowid_ref IN (SELECT rowid FROM media_items WHERE media_id = ?1)",
+            [mid],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM media_fts WHERE media_id = ?1", [mid])
+            .map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM media_items WHERE media_id = ?1", [mid])
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub fn prune_excluded_and_orphan_stacks_conn(conn: &Connection) -> Result<usize, String> {
+    let excluded_ids: Vec<String> = {
+        let mut stmt = conn
+            .prepare("SELECT media_id, relative_path FROM media_items")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        rows.flatten()
+            .filter_map(|(mid, rel)| {
+                if fotosk_core::is_excluded_rel_path(&rel) {
+                    Some(mid)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+
+    let removed_items = excluded_ids.len();
+    conn.execute_batch("BEGIN IMMEDIATE;").map_err(|e| e.to_string())?;
+    purge_media_ids_in_tx(conn, &excluded_ids)?;
+
+    // Clear stack references for missing/trashed/archived/hidden-companion items
+    conn.execute(
+        "UPDATE media_items SET stack_id = NULL
+         WHERE stack_id IS NOT NULL
+           AND stack_id IN (SELECT stack_id FROM media_stacks WHERE stack_type IN ('exact_dup', 'near_dup'))
+           AND (is_trashed != 0 OR is_archived != 0 OR is_hidden_companion != 0 OR presence_state = 'missing')",
+        [],
+    )
+    .map_err(|e| e.to_string())?;
+
+    // Single-pass stack orphan discovery (<30ms) instead of correlated O(N^2) subqueries
+    let dead_stack_ids: Vec<String> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT s.stack_id
+                 FROM media_stacks s
+                 LEFT JOIN media_items m ON m.stack_id = s.stack_id
+                 WHERE s.stack_type IN ('exact_dup', 'near_dup')
+                 GROUP BY s.stack_id
+                 HAVING SUM(CASE WHEN m.media_id IS NOT NULL
+                                  AND m.is_trashed = 0 AND m.is_archived = 0
+                                  AND m.is_hidden_companion = 0 AND m.presence_state != 'missing'
+                                 THEN 1 ELSE 0 END) <= 1",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+        rows.flatten().collect()
+    };
+
+    for sid in &dead_stack_ids {
+        conn.execute("UPDATE media_items SET stack_id = NULL WHERE stack_id = ?1", [sid])
+            .map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM media_stacks WHERE stack_id = ?1", [sid])
+            .map_err(|e| e.to_string())?;
+    }
+
+    // Repair stale top_pick_media_id pointers if their referenced item was trashed/pruned
+    let stale_pick_stacks: Vec<String> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT s.stack_id
+                 FROM media_stacks s
+                 LEFT JOIN media_items tp ON tp.media_id = s.top_pick_media_id
+                 WHERE s.stack_type IN ('exact_dup', 'near_dup')
+                   AND (tp.media_id IS NULL OR tp.stack_id != s.stack_id
+                        OR tp.is_trashed != 0 OR tp.is_archived != 0
+                        OR tp.is_hidden_companion != 0 OR tp.presence_state = 'missing')",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+        rows.flatten().collect()
+    };
+
+    for sid in &stale_pick_stacks {
+        let replacement: Option<String> = conn
+            .query_row(
+                "SELECT m.media_id FROM media_items m
+                 WHERE m.stack_id = ?1
+                   AND m.is_trashed = 0 AND m.is_archived = 0
+                   AND m.is_hidden_companion = 0 AND m.presence_state != 'missing'
+                 ORDER BY (m.presence_state = 'online') DESC, LOWER(m.filename) ASC, m.media_id ASC
+                 LIMIT 1",
+                [sid],
+                |r| r.get(0),
+            )
+            .ok();
+        if let Some(rep) = replacement {
+            conn.execute(
+                "UPDATE media_stacks SET top_pick_media_id = ?1 WHERE stack_id = ?2",
+                params![rep, sid],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    conn.execute_batch("COMMIT;").map_err(|e| e.to_string())?;
+    Ok(removed_items)
+}
+
 #[tauri::command]
 pub async fn dupes_run_scan(app: AppHandle, state: State<'_, AppState>) -> Result<DedupeScanStatus, String> {
     {
@@ -1095,7 +1247,9 @@ pub async fn dupes_run_scan(app: AppHandle, state: State<'_, AppState>) -> Resul
                 .ok()
                 .and_then(|c| {
                     c.query_row(
-                        "SELECT COUNT(*) FROM media_items WHERE is_trashed = 0 AND is_hidden_companion = 0",
+                        "SELECT COUNT(*) FROM media_items
+                         WHERE is_trashed = 0 AND is_archived = 0
+                           AND is_hidden_companion = 0 AND presence_state != 'missing'",
                         [],
                         |r| r.get(0),
                     )
@@ -1128,21 +1282,46 @@ pub async fn dupes_run_scan(app: AppHandle, state: State<'_, AppState>) -> Resul
         let Ok(conn) = open_library_db(&app_support) else {
             return;
         };
-        let items: Vec<(String, i64, String)> = conn
-            .prepare("SELECT media_id, size_bytes, partial_hash_xxh3 FROM media_items WHERE is_trashed = 0 AND is_hidden_companion = 0")
+        let _ = prune_excluded_and_orphan_stacks_conn(&conn);
+
+        let items: Vec<(String, i64, String, String, bool, String)> = conn
+            .prepare(
+                "SELECT media_id, size_bytes, partial_hash_xxh3, relative_path,
+                        (presence_state = 'online'), filename
+                 FROM media_items
+                 WHERE is_trashed = 0 AND is_archived = 0
+                   AND is_hidden_companion = 0 AND presence_state != 'missing'",
+            )
             .ok()
-            .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok().map(|it| it.filter_map(Result::ok).collect()))
-            .unwrap_or_default();
+            .and_then(|mut s| {
+                s.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, bool>(4)?,
+                        r.get::<_, String>(5)?,
+                    ))
+                })
+                .ok()
+                .map(|it| it.filter_map(Result::ok).collect::<Vec<_>>())
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, _, _, rel, _, _)| !fotosk_core::is_excluded_rel_path(rel))
+            .collect();
+
         let item_total = items.len() as i64;
-        let mut groups: HashMap<(i64, String), Vec<String>> = HashMap::new();
+        let mut groups: HashMap<(i64, String), Vec<(String, bool, String)>> = HashMap::new();
         let mut scanned = 0i64;
         let mut was_cancelled = false;
-        for (mid, sz, ph) in items {
+        for (mid, sz, ph, _rel, is_online, filename) in items {
             if cancel.load(Ordering::Relaxed) {
                 was_cancelled = true;
                 break;
             }
-            groups.entry((sz, ph)).or_default().push(mid);
+            groups.entry((sz, ph)).or_default().push((mid, is_online, filename));
             scanned += 1;
             if scanned % 500 == 0 {
                 let st = DedupeScanStatus {
@@ -1165,68 +1344,78 @@ pub async fn dupes_run_scan(app: AppHandle, state: State<'_, AppState>) -> Resul
                 let _ = app_bg.emit("dupes:scan-progress", &st);
             }
         }
-        let mut exact = 0i64;
-        let mut near = 0i64;
-        let mut png_rejected = 0i64;
-        let mut stacked_ids: HashSet<String> = HashSet::new();
 
+        let mut exact_groups_mids: Vec<Vec<String>> = Vec::new();
+        let mut stacked_ids: HashSet<String> = HashSet::new();
         if !was_cancelled {
-            let now = Utc::now().timestamp_millis();
-            let _ = conn.execute_batch("BEGIN IMMEDIATE;");
-            for ((_sz, _ph), mids) in groups {
+            for ((_sz, _ph), mut mids) in groups {
                 if cancel.load(Ordering::Relaxed) {
                     was_cancelled = true;
                     break;
                 }
                 if mids.len() > 1 {
-                    let sid = uuid::Uuid::new_v4().to_string();
-                    let top = mids[0].clone();
-                    let _ = conn.execute(
-                        "INSERT OR IGNORE INTO media_stacks (stack_id, stack_type, top_pick_media_id, created_at) VALUES (?1, 'exact_dup', ?2, ?3)",
-                        params![&sid, &top, now],
-                    );
-                    for mid in mids {
-                        stacked_ids.insert(mid.clone());
-                        let _ = conn.execute("UPDATE media_items SET stack_id = ?1 WHERE media_id = ?2", params![&sid, mid]);
+                    mids.sort_by(|a, b| {
+                        b.1.cmp(&a.1)
+                            .then_with(|| a.2.to_lowercase().cmp(&b.2.to_lowercase()))
+                            .then_with(|| a.0.cmp(&b.0))
+                    });
+                    let ids: Vec<String> = mids.into_iter().map(|(id, _, _)| id).collect();
+                    for id in &ids {
+                        stacked_ids.insert(id.clone());
                     }
-                    exact += 1;
+                    exact_groups_mids.push(ids);
                 }
-            }
-            if was_cancelled {
-                let _ = conn.execute_batch("ROLLBACK;");
-            } else {
-                let _ = conn.execute_batch("COMMIT;");
             }
         }
 
+        let mut near_groups_mids: Vec<Vec<String>> = Vec::new();
+        let mut png_rejected = 0i64;
+
         // Perceptual near-duplicate & burst pass using multi-core Rust MIH pHash matching + PNG pixel guard
         if !was_cancelled {
-            let phash_rows: Vec<(String, i64, String, String, Option<String>)> = conn
+            let phash_rows: Vec<(String, i64, String, String, Option<String>, bool, String)> = conn
                 .prepare(
-                    "SELECT m.media_id, m.phash_64, m.relative_path, m.extension, v.last_mount_path
+                    "SELECT m.media_id, m.phash_64, m.relative_path, m.extension, v.last_mount_path,
+                            (m.presence_state = 'online'), m.filename
                      FROM media_items m LEFT JOIN volumes v ON v.volume_id = m.volume_id
-                     WHERE m.is_trashed = 0 AND m.is_hidden_companion = 0 AND m.phash_64 IS NOT NULL",
+                     WHERE m.is_trashed = 0 AND m.is_archived = 0
+                       AND m.is_hidden_companion = 0 AND m.presence_state != 'missing'
+                       AND m.phash_64 IS NOT NULL",
                 )
                 .ok()
                 .and_then(|mut s| {
-                    s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
-                        .ok()
-                        .map(|it| it.filter_map(Result::ok).collect())
+                    s.query_map([], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, i64>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, Option<String>>(4)?,
+                            r.get::<_, bool>(5)?,
+                            r.get::<_, String>(6)?,
+                        ))
+                    })
+                    .ok()
+                    .map(|it| it.filter_map(Result::ok).collect::<Vec<_>>())
                 })
-                .unwrap_or_default();
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(mid, _, rel, ..)| !stacked_ids.contains(mid) && !fotosk_core::is_excluded_rel_path(rel))
+                .collect();
 
             let phash_items: Vec<fotosk_core::PhashItem> = phash_rows
                 .iter()
-                .filter(|(mid, ..)| !stacked_ids.contains(mid))
                 .map(|(mid, ph, ..)| fotosk_core::PhashItem {
                     id: mid.clone(),
                     hash: *ph as u64,
                 })
                 .collect();
 
-            let meta_by_id: HashMap<&str, (&str, &str, Option<&str>)> = phash_rows
+            let meta_by_id: HashMap<&str, (&str, &str, Option<&str>, bool, &str)> = phash_rows
                 .iter()
-                .map(|(mid, _, rel, ext, mp)| (mid.as_str(), (rel.as_str(), ext.as_str(), mp.as_deref())))
+                .map(|(mid, _, rel, ext, mp, online, fname)| {
+                    (mid.as_str(), (rel.as_str(), ext.as_str(), mp.as_deref(), *online, fname.as_str()))
+                })
                 .collect();
 
             let pairs = fotosk_core::find_phash_pairs(&phash_items, 5);
@@ -1247,7 +1436,7 @@ pub async fn dupes_run_scan(app: AppHandle, state: State<'_, AppState>) -> Resul
                 let b = &phash_items[pair.b_idx as usize];
                 let ma = meta_by_id.get(a.id.as_str());
                 let mb = meta_by_id.get(b.id.as_str());
-                if let (Some((ra, ea, Some(mpa))), Some((rb, eb, Some(mpb)))) = (ma, mb) {
+                if let (Some((ra, ea, Some(mpa), _, _)), Some((rb, eb, Some(mpb), _, _))) = (ma, mb) {
                     if ea.eq_ignore_ascii_case(".png") || eb.eq_ignore_ascii_case(".png") {
                         let pa = if *mpa == "/" { PathBuf::from(format!("/{ra}")) } else { PathBuf::from(mpa).join(ra) };
                         let pb = if *mpb == "/" { PathBuf::from(format!("/{rb}")) } else { PathBuf::from(mpb).join(rb) };
@@ -1265,25 +1454,65 @@ pub async fn dupes_run_scan(app: AppHandle, state: State<'_, AppState>) -> Resul
             }
 
             if !was_cancelled {
-                let mut components: HashMap<usize, Vec<String>> = HashMap::new();
+                let mut components: HashMap<usize, Vec<(String, bool, String)>> = HashMap::new();
                 for i in 0..phash_items.len() {
                     let r = uf_find(&mut parent_uf, i);
-                    components.entry(r).or_default().push(phash_items[i].id.clone());
+                    let mid = phash_items[i].id.clone();
+                    let (online, fname) = meta_by_id
+                        .get(mid.as_str())
+                        .map(|m| (m.3, m.4.to_string()))
+                        .unwrap_or((false, String::new()));
+                    components.entry(r).or_default().push((mid, online, fname));
                 }
-                let now = Utc::now().timestamp_millis();
-                let _ = conn.execute_batch("BEGIN IMMEDIATE;");
-                for (_root, mids) in components {
+                for (_root, mut mids) in components {
                     if mids.len() > 1 {
-                        let sid = uuid::Uuid::new_v4().to_string();
-                        let top = mids[0].clone();
-                        let _ = conn.execute(
-                            "INSERT OR IGNORE INTO media_stacks (stack_id, stack_type, top_pick_media_id, created_at) VALUES (?1, 'near_dup', ?2, ?3)",
-                            params![&sid, &top, now],
-                        );
-                        for mid in mids {
-                            let _ = conn.execute("UPDATE media_items SET stack_id = ?1 WHERE media_id = ?2", params![&sid, mid]);
-                        }
-                        near += 1;
+                        mids.sort_by(|a, b| {
+                            b.1.cmp(&a.1)
+                                .then_with(|| a.2.to_lowercase().cmp(&b.2.to_lowercase()))
+                                .then_with(|| a.0.cmp(&b.0))
+                        });
+                        near_groups_mids.push(mids.into_iter().map(|(id, _, _)| id).collect());
+                    }
+                }
+            }
+        }
+
+        let exact = exact_groups_mids.len() as i64;
+        let near = near_groups_mids.len() as i64;
+
+        // Replace prior duplicate stacks atomically ONLY after scan succeeds without cancellation
+        if !was_cancelled {
+            let now = Utc::now().timestamp_millis();
+            if conn.execute_batch("BEGIN IMMEDIATE;").is_ok() {
+                let _ = conn.execute(
+                    "UPDATE media_items SET stack_id = NULL
+                     WHERE stack_id IN (SELECT stack_id FROM media_stacks WHERE stack_type IN ('exact_dup', 'near_dup'))",
+                    [],
+                );
+                let _ = conn.execute(
+                    "DELETE FROM media_stacks WHERE stack_type IN ('exact_dup', 'near_dup')",
+                    [],
+                );
+                for mids in exact_groups_mids {
+                    let sid = uuid::Uuid::new_v4().to_string();
+                    let top = mids[0].clone();
+                    let _ = conn.execute(
+                        "INSERT OR IGNORE INTO media_stacks (stack_id, stack_type, top_pick_media_id, created_at) VALUES (?1, 'exact_dup', ?2, ?3)",
+                        params![&sid, &top, now],
+                    );
+                    for mid in mids {
+                        let _ = conn.execute("UPDATE media_items SET stack_id = ?1 WHERE media_id = ?2", params![&sid, mid]);
+                    }
+                }
+                for mids in near_groups_mids {
+                    let sid = uuid::Uuid::new_v4().to_string();
+                    let top = mids[0].clone();
+                    let _ = conn.execute(
+                        "INSERT OR IGNORE INTO media_stacks (stack_id, stack_type, top_pick_media_id, created_at) VALUES (?1, 'near_dup', ?2, ?3)",
+                        params![&sid, &top, now],
+                    );
+                    for mid in mids {
+                        let _ = conn.execute("UPDATE media_items SET stack_id = ?1 WHERE media_id = ?2", params![&sid, mid]);
                     }
                 }
                 let _ = conn.execute_batch("COMMIT;");
@@ -1320,11 +1549,18 @@ pub fn dupes_list_groups_conn(
 ) -> Result<Vec<DuplicateGroupRecord>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT s.stack_id, s.stack_type, s.top_pick_media_id, m.media_id, m.filename, m.size_bytes
+            "SELECT s.stack_id, s.stack_type, COALESCE(s.top_pick_media_id, ''),
+                    m.media_id, m.filename, m.size_bytes,
+                    COALESCE(v.display_name, 'Local Drive'), m.relative_path, m.presence_state
              FROM media_stacks s
-             JOIN media_items m ON m.stack_id = s.stack_id AND m.is_trashed = 0
+             JOIN media_items m ON m.stack_id = s.stack_id
+             LEFT JOIN volumes v ON v.volume_id = m.volume_id
              WHERE s.stack_type IN ('exact_dup', 'near_dup')
-             ORDER BY s.created_at DESC, s.stack_id ASC, m.filename ASC",
+               AND m.is_trashed = 0
+               AND m.is_archived = 0
+               AND m.is_hidden_companion = 0
+               AND m.presence_state != 'missing'
+             ORDER BY s.created_at DESC, s.stack_id ASC, (m.presence_state = 'online') DESC, LOWER(m.filename) ASC",
         )
         .map_err(|e| e.to_string())?;
 
@@ -1339,16 +1575,25 @@ pub fn dupes_list_groups_conn(
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
                 r.get::<_, i64>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, String>(8)?,
             ))
         })
         .map_err(|e| e.to_string())?;
 
-    for (sid, stype, top, mid, filename, size_bytes) in rows.flatten() {
+    for (sid, stype, top, mid, filename, size_bytes, volume_name, relative_path, presence_state) in rows.flatten() {
+        if fotosk_core::is_excluded_rel_path(&relative_path) {
+            continue;
+        }
         let member = DuplicateMember {
             thumb_url: media_url(port, tok, &mid, "grid", false, None),
             media_id: mid,
             filename,
             size_bytes,
+            volume_name,
+            relative_path,
+            is_offline: presence_state != "online",
         };
         if let Some(&idx) = idx_by_stack.get(&sid) {
             grouped[idx].members.push(member);
@@ -1364,6 +1609,13 @@ pub fn dupes_list_groups_conn(
         }
     }
     grouped.retain(|g| g.members.len() > 1);
+    for g in &mut grouped {
+        if !g.members.iter().any(|m| m.media_id == g.top_pick_media_id) {
+            if let Some(first) = g.members.first() {
+                g.top_pick_media_id = first.media_id.clone();
+            }
+        }
+    }
     Ok(grouped)
 }
 
@@ -1380,24 +1632,99 @@ pub async fn dupes_list_groups(state: State<'_, AppState>) -> Result<Vec<Duplica
     .map_err(|e| e.to_string())?
 }
 
+pub fn dupes_set_top_pick_conn(conn: &rusqlite::Connection, stack_id: &str, media_id: &str) -> Result<(), String> {
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM media_items WHERE media_id = ?1 AND stack_id = ?2 AND is_trashed = 0 AND is_archived = 0 AND is_hidden_companion = 0 AND presence_state != 'missing')",
+            params![media_id, stack_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if !exists {
+        return Err("Selected photo does not belong to this duplicate group".to_string());
+    }
+    let updated = conn
+        .execute(
+            "UPDATE media_stacks SET top_pick_media_id = ?1 WHERE stack_id = ?2",
+            params![media_id, stack_id],
+        )
+        .map_err(|e| e.to_string())?;
+    if updated == 0 {
+        return Err("Duplicate group not found".to_string());
+    }
+    Ok(())
+}
+
 #[tauri::command]
-pub async fn dupes_keep_pick(state: State<'_, AppState>, stack_id: String, keeper_id: String) -> Result<(), String> {
+pub async fn dupes_set_top_pick(state: State<'_, AppState>, stack_id: String, media_id: String) -> Result<(), String> {
     let app_support = state.app_support_dir.clone();
     tokio::task::spawn_blocking(move || {
         let conn = open_library_db(&app_support).map_err(|e| e.to_string())?;
-        conn.execute(
-            "UPDATE media_items SET is_trashed = 1 WHERE stack_id = ?1 AND media_id != ?2",
-            params![&stack_id, &keeper_id],
+        dupes_set_top_pick_conn(&conn, &stack_id, &media_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+pub fn dupes_keep_pick_conn(conn: &rusqlite::Connection, stack_id: &str, keeper_id: &str) -> Result<i64, String> {
+    let keeper_valid: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM media_items WHERE media_id = ?1 AND stack_id = ?2 AND is_trashed = 0)",
+            params![keeper_id, stack_id],
+            |r| r.get(0),
         )
         .map_err(|e| e.to_string())?;
-        conn.execute(
-            "UPDATE media_items SET stack_id = NULL WHERE stack_id = ?1 AND media_id = ?2",
-            params![&stack_id, &keeper_id],
+    if !keeper_valid {
+        return Err("Selected Top Pick is not part of this duplicate group".to_string());
+    }
+    conn.execute_batch("BEGIN IMMEDIATE;").map_err(|e| e.to_string())?;
+    let trashed = conn
+        .execute(
+            "UPDATE media_items SET is_trashed = 1, stack_id = NULL WHERE stack_id = ?1 AND media_id != ?2 AND is_trashed = 0",
+            params![stack_id, keeper_id],
         )
+        .map_err(|e| e.to_string())? as i64;
+    conn.execute(
+        "UPDATE media_items SET stack_id = NULL WHERE stack_id = ?1",
+        params![stack_id],
+    )
+    .map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM media_stacks WHERE stack_id = ?1", [stack_id])
         .map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM media_stacks WHERE stack_id = ?1", [&stack_id])
-            .map_err(|e| e.to_string())?;
-        Ok(())
+    conn.execute_batch("COMMIT;").map_err(|e| e.to_string())?;
+    Ok(trashed)
+}
+
+#[tauri::command]
+pub async fn dupes_keep_pick(state: State<'_, AppState>, stack_id: String, keeper_id: String) -> Result<i64, String> {
+    let app_support = state.app_support_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = open_library_db(&app_support).map_err(|e| e.to_string())?;
+        dupes_keep_pick_conn(&conn, &stack_id, &keeper_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+pub fn dupes_dismiss_group_conn(conn: &rusqlite::Connection, stack_id: &str) -> Result<(), String> {
+    conn.execute_batch("BEGIN IMMEDIATE;").map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE media_items SET stack_id = NULL WHERE stack_id = ?1",
+        [stack_id],
+    )
+    .map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM media_stacks WHERE stack_id = ?1", [stack_id])
+        .map_err(|e| e.to_string())?;
+    conn.execute_batch("COMMIT;").map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn dupes_dismiss_group(state: State<'_, AppState>, stack_id: String) -> Result<(), String> {
+    let app_support = state.app_support_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = open_library_db(&app_support).map_err(|e| e.to_string())?;
+        dupes_dismiss_group_conn(&conn, &stack_id)
     })
     .await
     .map_err(|e| e.to_string())?

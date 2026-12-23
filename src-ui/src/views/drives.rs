@@ -534,6 +534,21 @@ pub fn DrivesView(#[prop(into)] on_mutated: Callback<()>) -> impl IntoView {
     }
 }
 
+fn short_parent_folder(rel: &str) -> String {
+    let norm = rel.replace('\\', "/");
+    let trimmed = norm.trim_matches('/');
+    let Some((parent, _)) = trimmed.rsplit_once('/') else {
+        return "Root".to_string();
+    };
+    let chars: Vec<char> = parent.chars().collect();
+    if chars.len() > 28 {
+        let tail: String = chars[chars.len() - 27..].iter().collect();
+        format!("…{tail}")
+    } else {
+        parent.to_string()
+    }
+}
+
 #[component]
 pub fn DuplicatesView(
     #[prop(into)] on_open_lightbox: Callback<(String, Vec<String>)>,
@@ -650,36 +665,110 @@ pub fn DuplicatesView(
                                 let st_type = g.stack_type.replace('_', " ").to_uppercase();
                                 let sid = g.stack_id.clone();
                                 let top = g.top_pick_media_id.clone();
+                                let total_bytes: i64 = g.members.iter().map(|m| m.size_bytes.max(0)).sum();
+                                let trash_count = g.members.len().saturating_sub(1);
+                                let sid_dismiss = sid.clone();
+                                let sid_keep = sid.clone();
+                                let top_keep = top.clone();
                                 let flat2 = std::rc::Rc::clone(&flat_rc);
                                 view! {
-                                    <div class="dup-card">
-                                        <div class="dup-type">{format!("{st_type} · {} items", g.members.len())}</div>
+                                    <div class="dup-card" data-testid=format!("dup-card-{}", sid)>
+                                        <div class="dup-card-head">
+                                            <div class="dup-type">
+                                                {format!("{st_type} · {} items · {}", g.members.len(), format_bytes(total_bytes))}
+                                            </div>
+                                            <div class="dup-card-actions">
+                                                <button
+                                                    type="button"
+                                                    data-testid=format!("dup-dismiss-{}", sid_dismiss)
+                                                    class="btn btn-ghost btn-sm"
+                                                    disabled=move || busy_stack.get().is_some()
+                                                    on:click=move |_| {
+                                                        let s_id = sid_dismiss.clone();
+                                                        busy_stack.set(Some(s_id.clone()));
+                                                        spawn_local(async move {
+                                                            match tauri_invoke_unit("dupes_dismiss_group", &serde_json::json!({ "stackId": s_id })).await {
+                                                                Ok(()) => {
+                                                                    summary.set(Some("Group dismissed — all copies kept in your library.".to_string()));
+                                                                    groups.update(|v| v.retain(|x| x.stack_id != s_id));
+                                                                }
+                                                                Err(e) => load_error.set(Some(e)),
+                                                            }
+                                                            busy_stack.set(None);
+                                                        });
+                                                    }
+                                                >"Dismiss"</button>
+                                                <button
+                                                    type="button"
+                                                    data-testid=format!("dup-keep-{}", sid_keep)
+                                                    class="btn btn-sm dup-keep-btn"
+                                                    disabled=move || busy_stack.get().is_some() || trash_count == 0
+                                                    on:click=move |_| {
+                                                        let s_id = sid_keep.clone();
+                                                        let k_id = top_keep.clone();
+                                                        busy_stack.set(Some(s_id.clone()));
+                                                        spawn_local(async move {
+                                                            match tauri_invoke::<_, i64>("dupes_keep_pick", &serde_json::json!({ "stackId": s_id, "keeperId": k_id })).await {
+                                                                Ok(n) => {
+                                                                    summary.set(Some(format!("Kept Top Pick and moved {n} duplicate(s) to Recently Deleted.")));
+                                                                    reload();
+                                                                    on_mutated.run(());
+                                                                }
+                                                                Err(e) => load_error.set(Some(e)),
+                                                            }
+                                                            busy_stack.set(None);
+                                                        });
+                                                    }
+                                                >{format!("Keep Top Pick (Trash {trash_count})")}</button>
+                                            </div>
+                                        </div>
                                         <div class="dup-strip">
                                             {g.members.into_iter().map(|m| {
                                                 let is_keep = m.media_id == top;
                                                 let mid_clk = m.media_id.clone();
-                                                let mid_keep = m.media_id.clone();
+                                                let mid_pick = m.media_id.clone();
                                                 let sid2 = sid.clone();
                                                 let flat3 = std::rc::Rc::clone(&flat2);
+                                                let vol_label = if m.volume_name.is_empty() { "Drive".to_string() } else { m.volume_name.clone() };
+                                                let folder_lbl = short_parent_folder(&m.relative_path);
+                                                let path_title = if m.relative_path.is_empty() {
+                                                    m.filename.clone()
+                                                } else {
+                                                    format!("{}: {}", vol_label, m.relative_path)
+                                                };
                                                 view! {
-                                                    <div class="dup-member">
+                                                    <div class="dup-member" title=path_title>
                                                         <button type="button" data-testid=format!("dup-thumb-{}", m.media_id) class=if is_keep { "dup-thumb is-keeper" } else { "dup-thumb" } on:click=move |_| on_open_lightbox.run((mid_clk.clone(), (*flat3).clone()))>
                                                             <img src=m.thumb_url loading="lazy" decoding="async" alt=m.filename.clone() style="width:100%;height:100%;object-fit:cover;display:block" />
+                                                            {m.is_offline.then(|| view! {
+                                                                <span class="dup-offline-pill">"Offline"</span>
+                                                            })}
                                                         </button>
                                                         <div class="dup-name truncate">{m.filename}</div>
+                                                        <div class="dup-meta truncate">{format!("{} · {}", vol_label, format_bytes(m.size_bytes))}</div>
+                                                        <div class="dup-folder truncate">{folder_lbl}</div>
                                                         <button
                                                             type="button"
+                                                            data-testid=format!("dup-set-top-{}", m.media_id)
                                                             disabled=move || is_keep || busy_stack.get().is_some()
                                                             class=if is_keep { "dup-pick is-keeper" } else { "dup-pick" }
                                                             on:click=move |_| {
                                                                 let s_id = sid2.clone();
-                                                                let k_id = mid_keep.clone();
+                                                                let k_id = mid_pick.clone();
                                                                 busy_stack.set(Some(s_id.clone()));
                                                                 spawn_local(async move {
-                                                                    let _ = tauri_invoke_unit("dupes_keep_pick", &serde_json::json!({ "stackId": s_id, "keeperId": k_id })).await;
+                                                                    match tauri_invoke_unit("dupes_set_top_pick", &serde_json::json!({ "stackId": s_id, "mediaId": k_id })).await {
+                                                                        Ok(()) => {
+                                                                            groups.update(|list| {
+                                                                                if let Some(grp) = list.iter_mut().find(|x| x.stack_id == s_id) {
+                                                                                    grp.top_pick_media_id = k_id.clone();
+                                                                                }
+                                                                            });
+                                                                            summary.set(Some("Top Pick updated — click “Keep Top Pick” when ready to move other copies to Recently Deleted.".to_string()));
+                                                                        }
+                                                                        Err(e) => load_error.set(Some(e)),
+                                                                    }
                                                                     busy_stack.set(None);
-                                                                    reload();
-                                                                    on_mutated.run(());
                                                                 });
                                                             }
                                                         >{if is_keep { "Top Pick" } else { "Set Top Pick" }}</button>

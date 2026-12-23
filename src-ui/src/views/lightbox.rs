@@ -868,7 +868,13 @@ pub fn InfoPanel(
                 <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
                     <span>{detail.volume_name.clone()}</span>
                     <span class=if detail.presence_state == "online" { "info-pill online" } else { "info-pill offline" }>
-                        {if detail.presence_state == "online" { "Online" } else { "Drive Offline (Cached)" }}
+                        {if detail.presence_state == "online" {
+                            "Online"
+                        } else if detail.presence_state == "drive_offline" {
+                            "Drive Offline (Cached)"
+                        } else {
+                            "File Missing (Cached)"
+                        }}
                     </span>
                 </div>
                 <div class="ib-sub code">{detail.relative_path.clone()}</div>
@@ -1108,10 +1114,17 @@ pub fn LightboxModal(
                         "Back"<span class="lb-back-hint" style="opacity:0.6">" (Esc)"</span>
                     </button>
                     <span class="lb-filename">{move || detail.get().map(|d| d.filename).unwrap_or_else(|| "Loading…".to_string())}</span>
-                    {move || detail.get().filter(|d| d.presence_state != "online").map(|_| view! {
-                        <span data-testid="lightbox-offline-badge" class="info-pill offline">
-                            <Icon name="cloud" size=12 />"Drive Offline · Cached Preview"
-                        </span>
+                    {move || detail.get().filter(|d| d.presence_state != "online").map(|d| {
+                        let msg = if d.presence_state == "drive_offline" {
+                            "Drive Offline · Cached Preview"
+                        } else {
+                            "File Missing · Cached Preview"
+                        };
+                        view! {
+                            <span data-testid="lightbox-offline-badge" class="info-pill offline">
+                                <Icon name="cloud" size=12 />{msg}
+                            </span>
+                        }
                     })}
                 </div>
 
