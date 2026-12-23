@@ -426,6 +426,7 @@ pub fn FolderAlbumDetailView(
     };
     let scroll_ref = NodeRef::<leptos::html::Div>::new();
     let marquee_rect = RwSignal::new(None::<ClientRectBox>);
+    let visible_limit = RwSignal::new(80usize);
     let start_slideshow = use_context::<Callback<Vec<String>>>()
         .unwrap_or_else(|| Callback::new(|_| {}));
 
@@ -493,7 +494,7 @@ pub fn FolderAlbumDetailView(
             />
             <MarqueeOverlay rect=marquee_rect />
             <div class="sub-head">
-                <button type="button" class="btn btn-sm" on:click=move |_| on_back.run(())>
+                <button type="button" data-testid="album-back-btn" class="btn btn-sm" on:click=move |_| on_back.run(())>
                     <Icon name="chevronLeft" size=15 />
                     "Albums"
                 </button>
@@ -522,48 +523,62 @@ pub fn FolderAlbumDetailView(
                     return view! { <div class="loading-box">"Loading folder photos…"</div> }.into_any();
                 }
                 let list = items.get();
+                let total_items = list.len();
+                let lim = visible_limit.get().min(total_items);
                 let ids = std::rc::Rc::new(list.iter().map(|i| i.id.clone()).collect::<Vec<String>>());
                 if list.is_empty() {
                     return view! { <div class="empty-card">"No visible photos found in this folder."</div> }.into_any();
                 }
                 view! {
-                    <div class="person-grid">
-                        {list.into_iter().map(|it| {
-                            let iid = it.id.clone();
-                            let iid_attr = it.id.clone();
-                            let iid_sel = it.id.clone();
-                            let iid_cls = it.id.clone();
-                            let iid_chk = it.id.clone();
-                            let all_ids = std::rc::Rc::clone(&ids);
-                            let all_ids2 = std::rc::Rc::clone(&ids);
-                            view! {
-                                <div
-                                    class=move || if sel.selected_ids.get().contains(&iid_cls) { "tl-tile is-selected" } else { "tl-tile" }
-                                    data-media-id=iid_attr
-                                    on:click=move |ev| {
-                                        let id_c = iid.clone();
-                                        let list = (*all_ids).clone();
-                                        sel.handle_tile_click(&id_c, &list, &ev, || {
-                                            on_open_lightbox.run((iid.clone(), (*all_ids).clone()));
-                                        });
-                                    }
-                                >
-                                    <img src=it.thumb_url loading="lazy" draggable="false" alt="" />
-                                    <button
-                                        type="button"
-                                        class=move || if sel.selected_ids.get().contains(&iid_chk) { "sel-check is-on" } else { "sel-check" }
-                                        aria-label="Select item"
+                    <div style="display:flex;flex-direction:column;gap:14px">
+                        <div class="person-grid">
+                            {list.into_iter().take(lim).enumerate().map(|(idx, it)| {
+                                let iid = it.id.clone();
+                                let iid_attr = it.id.clone();
+                                let iid_sel = it.id.clone();
+                                let iid_cls = it.id.clone();
+                                let iid_chk = it.id.clone();
+                                let all_ids = std::rc::Rc::clone(&ids);
+                                let all_ids2 = std::rc::Rc::clone(&ids);
+                                let load_attr = if idx < 36 { "eager" } else { "lazy" };
+                                view! {
+                                    <div
+                                        class=move || if sel.selected_ids.get().contains(&iid_cls) { "tl-tile is-selected" } else { "tl-tile" }
+                                        data-media-id=iid_attr
                                         on:click=move |ev| {
-                                            ev.stop_propagation();
-                                            sel.toggle_single(&iid_sel, &(*all_ids2), ev.shift_key());
+                                            let id_c = iid.clone();
+                                            let list = (*all_ids).clone();
+                                            sel.handle_tile_click(&id_c, &list, &ev, || {
+                                                on_open_lightbox.run((iid.clone(), (*all_ids).clone()));
+                                            });
                                         }
-                                    />
-                                    {it.is_offline.then(|| view! { <span class="badge-offline" title="Cached preview — drive offline"><Icon name="cloud" size=10 /></span> })}
-                                    {it.is_fav.then(|| view! { <span class="badge-fav">"★"</span> })}
-                                    {(it.media_type == "video").then(|| view! { <span class="badge-pill">"▶ Video"</span> })}
-                                </div>
-                            }
-                        }).collect_view()}
+                                    >
+                                        <img src=it.thumb_url loading=load_attr decoding="async" draggable="false" alt="" />
+                                        <button
+                                            type="button"
+                                            class=move || if sel.selected_ids.get().contains(&iid_chk) { "sel-check is-on" } else { "sel-check" }
+                                            aria-label="Select item"
+                                            on:click=move |ev| {
+                                                ev.stop_propagation();
+                                                sel.toggle_single(&iid_sel, &(*all_ids2), ev.shift_key());
+                                            }
+                                        />
+                                        {it.is_offline.then(|| view! { <span class="badge-offline" title="Cached preview — drive offline"><Icon name="cloud" size=10 /></span> })}
+                                        {it.is_fav.then(|| view! { <span class="badge-fav">"★"</span> })}
+                                        {(it.media_type == "video").then(|| view! { <span class="badge-pill">"▶ Video"</span> })}
+                                    </div>
+                                }
+                            }).collect_view()}
+                        </div>
+                        {(lim < total_items).then(|| view! {
+                            <div style="display:flex;justify-content:center;padding:8px 0">
+                                <button
+                                    type="button"
+                                    class="btn btn-sm"
+                                    on:click=move |_| visible_limit.update(|n| *n += 120)
+                                >{format!("Show more ({} remaining)", format_comma_int((total_items - lim) as i64))}</button>
+                            </div>
+                        })}
                     </div>
                 }.into_any()
             }}
@@ -591,6 +606,7 @@ pub fn AlbumDetailView(
     let selected = sel.selected_ids;
     let scroll_ref = NodeRef::<leptos::html::Div>::new();
     let marquee_rect = RwSignal::new(None::<ClientRectBox>);
+    let visible_limit = RwSignal::new(80usize);
     let start_slideshow = use_context::<Callback<Vec<String>>>()
         .unwrap_or_else(|| Callback::new(|_| {}));
     let export_msg = RwSignal::new(None::<String>);
@@ -811,6 +827,8 @@ pub fn AlbumDetailView(
                     return view! { <div class="loading-box">"Loading album items…"</div> }.into_any();
                 }
                 let list = items.get();
+                let total_items = list.len();
+                let lim = visible_limit.get().min(total_items);
                 let ids = std::rc::Rc::new(list.iter().map(|i| i.id.clone()).collect::<Vec<String>>());
                 if list.is_empty() {
                     return view! {
@@ -820,42 +838,54 @@ pub fn AlbumDetailView(
                     }.into_any();
                 }
                 view! {
-                    <div class="person-grid">
-                        {list.into_iter().map(|it| {
-                            let iid = it.id.clone();
-                            let iid_attr = it.id.clone();
-                            let iid_sel = it.id.clone();
-                            let iid_cls = it.id.clone();
-                            let iid_chk = it.id.clone();
-                            let all_ids = std::rc::Rc::clone(&ids);
-                            let all_ids2 = std::rc::Rc::clone(&ids);
-                            let is_sel = move || selected.get().contains(&iid_cls);
-                            view! {
-                                <div
-                                    class=move || if is_sel() { "tl-tile is-selected" } else { "tl-tile" }
-                                    data-media-id=iid_attr
-                                    on:click=move |ev| {
-                                        let id_c = iid.clone();
-                                        let list = (*all_ids).clone();
-                                        sel.handle_tile_click(&id_c, &list, &ev, || {
-                                            on_open_lightbox.run((iid.clone(), (*all_ids).clone()));
-                                        });
-                                    }
-                                >
-                                    <img src=it.thumb_url loading="lazy" draggable="false" alt="" />
-                                    <button
-                                        type="button"
-                                        class=move || if selected.get().contains(&iid_chk) { "sel-check is-on" } else { "sel-check" }
-                                        aria-label="Select item"
+                    <div style="display:flex;flex-direction:column;gap:14px">
+                        <div class="person-grid">
+                            {list.into_iter().take(lim).enumerate().map(|(idx, it)| {
+                                let iid = it.id.clone();
+                                let iid_attr = it.id.clone();
+                                let iid_sel = it.id.clone();
+                                let iid_cls = it.id.clone();
+                                let iid_chk = it.id.clone();
+                                let all_ids = std::rc::Rc::clone(&ids);
+                                let all_ids2 = std::rc::Rc::clone(&ids);
+                                let is_sel = move || selected.get().contains(&iid_cls);
+                                let load_attr = if idx < 36 { "eager" } else { "lazy" };
+                                view! {
+                                    <div
+                                        class=move || if is_sel() { "tl-tile is-selected" } else { "tl-tile" }
+                                        data-media-id=iid_attr
                                         on:click=move |ev| {
-                                            ev.stop_propagation();
-                                            sel.toggle_single(&iid_sel, &(*all_ids2), ev.shift_key());
+                                            let id_c = iid.clone();
+                                            let list = (*all_ids).clone();
+                                            sel.handle_tile_click(&id_c, &list, &ev, || {
+                                                on_open_lightbox.run((iid.clone(), (*all_ids).clone()));
+                                            });
                                         }
-                                    />
-                                    {(it.media_type == "video").then(|| view! { <span class="badge-pill">"▶"</span> })}
-                                </div>
-                            }
-                        }).collect_view()}
+                                    >
+                                        <img src=it.thumb_url loading=load_attr decoding="async" draggable="false" alt="" />
+                                        <button
+                                            type="button"
+                                            class=move || if selected.get().contains(&iid_chk) { "sel-check is-on" } else { "sel-check" }
+                                            aria-label="Select item"
+                                            on:click=move |ev| {
+                                                ev.stop_propagation();
+                                                sel.toggle_single(&iid_sel, &(*all_ids2), ev.shift_key());
+                                            }
+                                        />
+                                        {(it.media_type == "video").then(|| view! { <span class="badge-pill">"▶"</span> })}
+                                    </div>
+                                }
+                            }).collect_view()}
+                        </div>
+                        {(lim < total_items).then(|| view! {
+                            <div style="display:flex;justify-content:center;padding:8px 0">
+                                <button
+                                    type="button"
+                                    class="btn btn-sm"
+                                    on:click=move |_| visible_limit.update(|n| *n += 120)
+                                >{format!("Show more ({} remaining)", format_comma_int((total_items - lim) as i64))}</button>
+                            </div>
+                        })}
                     </div>
                 }.into_any()
             }}

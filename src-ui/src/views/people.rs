@@ -1,5 +1,7 @@
 use leptos::prelude::*;
 use std::collections::HashSet;
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::components::SelectionActionBar;
@@ -360,6 +362,43 @@ fn PersonDetailView(
     };
     let grid_ref = NodeRef::<leptos::html::Div>::new();
     let marquee_rect = RwSignal::new(None::<ClientRectBox>);
+    let visible_limit = RwSignal::new(80usize);
+    let container_w = RwSignal::new(860.0_f64);
+    let measure_grid_w = move || {
+        if let Some(el) = grid_ref.get_untracked() {
+            let html: &web_sys::HtmlElement = &el;
+            let rect = html.get_bounding_client_rect();
+            if rect.width() > 80.0 {
+                let w = (rect.width() - 2.0).max(260.0);
+                if (container_w.get_untracked() - w).abs() > 2.0 {
+                    container_w.set(w);
+                }
+            }
+        }
+    };
+    Effect::new(move |_| {
+        let _ = grid_ref.get();
+        let _ = items.get();
+        measure_grid_w();
+    });
+    let resize_cb = StoredValue::new_local(None::<Closure<dyn FnMut()>>);
+    Effect::new(move |_| {
+        let Some(win) = web_sys::window() else {
+            return;
+        };
+        let cb = Closure::<dyn FnMut()>::new(move || measure_grid_w());
+        let _ = win.add_event_listener_with_callback("resize", cb.as_ref().unchecked_ref());
+        resize_cb.set_value(Some(cb));
+    });
+    on_cleanup(move || {
+        resize_cb.update_value(|opt| {
+            if let Some(c) = opt.take() {
+                if let Some(win) = web_sys::window() {
+                    let _ = win.remove_event_listener_with_callback("resize", c.as_ref().unchecked_ref());
+                }
+            }
+        });
+    });
     let start_slideshow = use_context::<Callback<Vec<String>>>()
         .unwrap_or_else(|| Callback::new(|_| {}));
 
@@ -549,48 +588,63 @@ fn PersonDetailView(
                 }.into_any()
             } else {
                 let list = items.get();
+                let total_items = list.len();
+                let lim = visible_limit.get().min(total_items);
+                let visible_slice = list[..lim].to_vec();
                 let ids = std::rc::Rc::new(list.iter().map(|i| i.id.clone()).collect::<Vec<String>>());
-                let (rows, total_h) = pack_justified_rows(&list, 920.0, 200.0, 4.0, TimelineGridMode::Ar);
+                let (rows, total_h) = pack_justified_rows(&visible_slice, container_w.get().max(260.0), 200.0, 4.0, TimelineGridMode::Ar);
                 view! {
-                    <div
-                        node_ref=grid_ref
-                        class="justified-canvas"
-                        style=format!("position:relative;height:{total_h}px;width:100%")
-                    >
-                        {rows.into_iter().flat_map(|r| r.boxes).map(move |bx| {
-                            let id = bx.item.id.clone();
-                            let id_attr = bx.item.id.clone();
-                            let id_cls = bx.item.id.clone();
-                            let id_sel = bx.item.id.clone();
-                            let id_chk = bx.item.id.clone();
-                            let ord = std::rc::Rc::clone(&ids);
-                            let ord2 = std::rc::Rc::clone(&ids);
-                            view! {
-                                <div
-                                    class=move || if sel.selected_ids.get().contains(&id_cls) { "photo-tile is-selected" } else { "photo-tile" }
-                                    data-media-id=id_attr
-                                    style=format!("left:{}px;top:{}px;width:{}px;height:{}px;border-radius:8px", bx.x, bx.y, bx.width, bx.height)
-                                    on:click=move |ev| {
-                                        let id_c = id.clone();
-                                        let list = (*ord).clone();
-                                        sel.handle_tile_click(&id_c, &list, &ev, || {
-                                            on_open_lightbox.run((id.clone(), (*ord).clone()));
-                                        });
-                                    }
-                                >
-                                    <img src=bx.item.thumb_url loading="lazy" draggable="false" alt="" />
-                                    <button
-                                        type="button"
-                                        class=move || if sel.selected_ids.get().contains(&id_chk) { "tile-select is-on" } else { "tile-select" }
-                                        aria-label="Select item"
+                    <div style="display:flex;flex-direction:column;gap:14px">
+                        <div
+                            node_ref=grid_ref
+                            class="justified-canvas"
+                            style=format!("position:relative;height:{total_h}px;width:100%")
+                        >
+                            {rows.into_iter().flat_map(|r| r.boxes).enumerate().map(move |(idx, bx)| {
+                                let id = bx.item.id.clone();
+                                let id_attr = bx.item.id.clone();
+                                let id_cls = bx.item.id.clone();
+                                let id_sel = bx.item.id.clone();
+                                let id_chk = bx.item.id.clone();
+                                let ord = std::rc::Rc::clone(&ids);
+                                let ord2 = std::rc::Rc::clone(&ids);
+                                let load_attr = if idx < 36 { "eager" } else { "lazy" };
+                                view! {
+                                    <div
+                                        class=move || if sel.selected_ids.get().contains(&id_cls) { "photo-tile is-selected" } else { "photo-tile" }
+                                        data-media-id=id_attr
+                                        style=format!("left:{}px;top:{}px;width:{}px;height:{}px;border-radius:8px", bx.x, bx.y, bx.width, bx.height)
                                         on:click=move |ev| {
-                                            ev.stop_propagation();
-                                            sel.toggle_single(&id_sel, &(*ord2), ev.shift_key());
+                                            let id_c = id.clone();
+                                            let list = (*ord).clone();
+                                            sel.handle_tile_click(&id_c, &list, &ev, || {
+                                                on_open_lightbox.run((id.clone(), (*ord).clone()));
+                                            });
                                         }
-                                    />
-                                </div>
-                            }
-                        }).collect_view()}
+                                    >
+                                        <img src=bx.item.thumb_url loading=load_attr decoding="async" draggable="false" alt="" />
+                                        <button
+                                            type="button"
+                                            class=move || if sel.selected_ids.get().contains(&id_chk) { "tile-select is-on" } else { "tile-select" }
+                                            aria-label="Select item"
+                                            on:click=move |ev| {
+                                                ev.stop_propagation();
+                                                sel.toggle_single(&id_sel, &(*ord2), ev.shift_key());
+                                            }
+                                        />
+                                    </div>
+                                }
+                            }).collect_view()}
+                        </div>
+                        {(lim < total_items).then(|| view! {
+                            <div style="display:flex;justify-content:center;padding:8px 0">
+                                <button
+                                    type="button"
+                                    class="btn btn-sm"
+                                    on:click=move |_| visible_limit.update(|n| *n += 120)
+                                >{format!("Show more photos ({} remaining)", format_comma_int((total_items - lim) as i64))}</button>
+                            </div>
+                        })}
                     </div>
                 }.into_any()
             }}

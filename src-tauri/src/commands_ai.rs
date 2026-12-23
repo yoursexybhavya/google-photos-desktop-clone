@@ -2184,6 +2184,81 @@ pub fn app_get_ui_audit_mode(state: State<'_, AppState>) -> serde_json::Value {
 }
 
 #[tauri::command]
+pub async fn app_audit_capture(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    width: Option<u32>,
+    height: Option<u32>,
+) -> Result<(), String> {
+    if std::env::var("GPHOTOS_UI_AUDIT").ok().as_deref() != Some("1") {
+        return Ok(());
+    }
+    if let (Some(w), Some(h)) = (width, height) {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(w as f64, h as f64)));
+            tokio::time::sleep(std::time::Duration::from_millis(220)).await;
+        }
+    }
+    let out_dir = std::env::var("GPHOTOS_AUDIT_SHOTS_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| state.app_support_dir.join("audit-shots"));
+    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    let clean_name: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    if clean_name.starts_with("00_") {
+        return Ok(());
+    }
+    let dst = out_dir.join(format!("{clean_name}.png"));
+    tokio::task::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            static CACHED_WID: std::sync::Mutex<Option<u32>> = std::sync::Mutex::new(None);
+            let mut cached = CACHED_WID.lock().ok().and_then(|g| *g);
+            if cached.is_none() {
+                let pid = std::process::id();
+                let swift_src = format!(
+                    "import Foundation; import CoreGraphics; let l = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String:Any]] ?? []; var bestW: UInt32 = 0; var bestArea: Double = 0; for w in l {{ let p = (w[kCGWindowOwnerPID as String] as? NSNumber)?.uint32Value ?? 0; let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1; let b = w[kCGWindowBounds as String] as? [String:Any]; let ww = (b?[\"Width\"] as? NSNumber)?.doubleValue ?? 0; let hh = (b?[\"Height\"] as? NSNumber)?.doubleValue ?? 0; let wid = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value ?? 0; if p == {pid} && layer == 0 && ww >= 700 && hh >= 500 && wid > 0 && (ww * hh) > bestArea {{ bestArea = ww * hh; bestW = wid }} }}; if bestW > 0 {{ print(bestW) }}"
+                );
+                if let Ok(out) = std::process::Command::new("/usr/bin/swift")
+                    .args(["-e", &swift_src])
+                    .output()
+                {
+                    if let Ok(id) = String::from_utf8_lossy(&out.stdout).trim().parse::<u32>() {
+                        if id > 0 {
+                            cached = Some(id);
+                            if let Ok(mut g) = CACHED_WID.lock() {
+                                *g = cached;
+                            }
+                        }
+                    } else if !out.stderr.is_empty() {
+                        eprintln!("[audit_capture] swift wid lookup stderr: {}", String::from_utf8_lossy(&out.stderr));
+                    }
+                }
+            }
+            if let Some(w) = cached {
+                if let Ok(st) = std::process::Command::new("/usr/sbin/screencapture")
+                    .args(["-l", &w.to_string(), "-o", "-x", &dst.to_string_lossy()])
+                    .status()
+                {
+                    if !st.success() {
+                        eprintln!("[audit_capture] screencapture exited with {:?} for {:?}", st.code(), dst);
+                    }
+                }
+            } else {
+                eprintln!("[audit_capture] no window id found for pid={} ({:?})", std::process::id(), dst);
+            }
+        }
+        let _ = dst;
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
 pub fn app_finish_ui_audit(state: State<'_, AppState>, report: Value) -> Result<(), String> {
     let p = state.app_support_dir.join("ui-audit.json");
     let pretty = serde_json::to_string_pretty(&report).unwrap_or_else(|_| report.to_string());

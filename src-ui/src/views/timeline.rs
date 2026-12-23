@@ -373,7 +373,7 @@ pub fn TimelineView(
                                             }
                                         >
                                             {match s.cover_thumb_url {
-                                                Some(u) => view! { <img src=u loading="lazy" alt="" /> }.into_any(),
+                                                Some(u) => view! { <img src=u loading="eager" decoding="async" alt="" /> }.into_any(),
                                                 None => view! { <div class="tsc-placeholder" /> }.into_any(),
                                             }}
                                             <div class="tsc-overlay">
@@ -393,16 +393,30 @@ pub fn TimelineView(
                     return view! { <div class="main-scroll"><div class="timeline-loading-state">"Loading timeline…"</div></div> }.into_any();
                 }
                 if is_empty {
+                    let cur_filter = filter.get();
+                    let (empty_sub, show_drives_cta) = match cur_filter {
+                        TimelineFilter::Archive => ("Select photos in your Library and choose Hide to move them here safely.", false),
+                        TimelineFilter::Trash => ("Items you delete appear here until you restore them or empty trash.", false),
+                        TimelineFilter::Favorites => ("Mark photos with ★ Favorite to collect them here.", false),
+                        TimelineFilter::Videos => ("Connect a drive or scan a folder containing videos.", true),
+                        TimelineFilter::Portrait => ("No portrait or depth-effect photos found in the current drives.", true),
+                        TimelineFilter::Screenshots => ("No screenshots found in the current drives.", true),
+                        TimelineFilter::Raw => ("No RAW camera files found in the current drives.", true),
+                        TimelineFilter::Documents => ("Run Index Scenes & Text in Explore to surface scanned documents.", false),
+                        _ => ("Connect an external drive or add a folder to scan.", true),
+                    };
                     return view! {
                         <div class="main-scroll">
                             <div class="empty-state" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
                                 <div>
-                                    <div class="es-title">{format!("No items in {}", filter.get().label())}</div>
-                                    <div>"Connect an external drive or add a folder to scan."</div>
+                                    <div class="es-title">{format!("No items in {}", cur_filter.label())}</div>
+                                    <div>{empty_sub}</div>
                                 </div>
-                                <button type="button" class="btn btn-sm btn-primary" on:click=move |_| on_open_drives.run(())>
-                                    <Icon name="drives" size=14 />"Open Drives & Devices"
-                                </button>
+                                {show_drives_cta.then(|| view! {
+                                    <button type="button" class="btn btn-sm btn-primary" on:click=move |_| on_open_drives.run(())>
+                                        <Icon name="drives" size=14 />"Open Drives & Devices"
+                                    </button>
+                                })}
                             </div>
                         </div>
                     }.into_any();
@@ -570,19 +584,25 @@ pub fn TimelineView(
                         {move || {
                             let (layouts, _, _) = layout_info.get();
                             (layouts.len() > 2).then(|| {
-                                let step = (layouts.len() / 24).max(1);
-                                let marks: Vec<(String, f64)> = layouts.iter().enumerate()
-                                    .filter(|(i, _)| i % step == 0)
-                                    .map(|(_, l)| {
-                                        let short_y: String = l.bucket.bucket_key.chars().take(4).collect();
-                                        let lbl = if short_y.chars().all(|c| c.is_ascii_digit()) && short_y.len() == 4 {
-                                            short_y
-                                        } else {
-                                            l.bucket.label.clone()
-                                        };
-                                        (lbl, l.top)
-                                    })
-                                    .collect();
+                                let mut marks: Vec<(String, f64)> = Vec::new();
+                                for l in &layouts {
+                                    let short_y: String = l.bucket.bucket_key.chars().take(4).collect();
+                                    let lbl = if short_y.chars().all(|c| c.is_ascii_digit()) && short_y.len() == 4 {
+                                        short_y
+                                    } else {
+                                        l.bucket.label.clone()
+                                    };
+                                    if marks.last().map(|(prev, _)| prev != &lbl).unwrap_or(true) {
+                                        marks.push((lbl, l.top));
+                                    }
+                                }
+                                if marks.len() > 24 {
+                                    let step = (marks.len() / 24).max(1);
+                                    marks = marks.into_iter().enumerate()
+                                        .filter(|(i, _)| i % step == 0)
+                                        .map(|(_, m)| m)
+                                        .collect();
+                                }
                                 view! {
                                     <div class="date-scrubber" aria-label="Date scrubber">
                                         {hovered_scrubber.get().map(|lbl| view! { <div class="scrub-tooltip">{lbl}</div> })}
@@ -590,7 +610,11 @@ pub fn TimelineView(
                                             {marks.into_iter().map(|(lbl, y_top)| {
                                                 let l1 = lbl.clone();
                                                 let l2 = lbl.clone();
-                                                let disp = lbl.clone();
+                                                let disp = if lbl.eq_ignore_ascii_case("undated") {
+                                                    "—".to_string()
+                                                } else {
+                                                    lbl.clone()
+                                                };
                                                 view! {
                                                     <button
                                                         type="button"

@@ -499,13 +499,13 @@ pub fn LocationEditorModal(
 #[component]
 pub fn InfoPanel(
     detail: MediaDetail,
+    show_editor: RwSignal<bool>,
     #[prop(into)] on_detail_updated: Callback<MediaDetail>,
     #[prop(into)] on_open_on_map: Callback<(f64, f64, f64)>,
     #[prop(into)] on_close: Callback<()>,
 ) -> impl IntoView {
     let map_config = RwSignal::new(None::<MapConfig>);
     let copied = RwSignal::new(false);
-    let show_editor = RwSignal::new(false);
     let extracting = RwSignal::new(false);
     let candidate = RwSignal::new(None::<ExtractedLocationCandidate>);
     let extract_note = RwSignal::new(None::<String>);
@@ -583,7 +583,6 @@ pub fn InfoPanel(
     let mid_copy = detail.media_id.clone();
     let mid_save = detail.media_id.clone();
     let mid_rev = detail.media_id.clone();
-    let detail_ed = StoredValue::new(detail.clone());
 
     view! {
         <aside data-testid="lightbox-info-panel" class="info-panel">
@@ -946,21 +945,6 @@ pub fn InfoPanel(
                 </div>
                 {move || storage_feedback.get().map(|m| view! { <div class="ib-sub" style="margin-top:6px;color:var(--accent-ink)">{m}</div> })}
             </div>
-
-            {move || show_editor.get().then(|| {
-                let d = detail_ed.get_value();
-                view! {
-                    <LocationEditorModal
-                        media_id=d.media_id
-                        filename=d.filename
-                        initial_lat=d.gps_lat
-                        initial_lon=d.gps_lon
-                        initial_place=d.place_city
-                        on_close=move |_| show_editor.set(false)
-                        on_saved=on_detail_updated
-                    />
-                }
-            })}
         </aside>
     }
 }
@@ -980,6 +964,7 @@ pub fn LightboxModal(
     let media_error = RwSignal::new(None::<String>);
     let action_notice = RwSignal::new(None::<String>);
     let show_info = RwSignal::new(initial_show_info);
+    let show_editor = RwSignal::new(false);
     let is_editing = RwSignal::new(false);
     let show_help = RwSignal::new(false);
     let pinned_live = RwSignal::new(false);
@@ -1042,7 +1027,9 @@ pub fn LightboxModal(
             match ev.key().as_str() {
                 "Escape" => {
                     ev.prevent_default();
-                    if show_help.get_untracked() {
+                    if show_editor.get_untracked() {
+                        show_editor.set(false);
+                    } else if show_help.get_untracked() {
                         show_help.set(false);
                     } else {
                         on_close.run(());
@@ -1213,9 +1200,9 @@ pub fn LightboxModal(
                     <button
                         type="button"
                         data-testid="lightbox-location-btn"
-                        class="lb-btn"
+                        class=move || if show_editor.get() { "lb-btn is-on" } else { "lb-btn" }
                         disabled=move || detail.get().is_none()
-                        on:click=move |_| show_info.set(true)
+                        on:click=move |_| show_editor.set(true)
                     >
                         <Icon name="pin" size=14 />"Location"
                     </button>
@@ -1335,6 +1322,7 @@ pub fn LightboxModal(
                 {move || show_info.get().then(|| detail.get().map(|d| view! {
                     <InfoPanel
                         detail=d
+                        show_editor=show_editor
                         on_close=move |_| show_info.set(false)
                         on_detail_updated=move |updated| {
                             detail.set(Some(updated));
@@ -1344,6 +1332,21 @@ pub fn LightboxModal(
                             on_close.run(());
                             on_open_on_map.run((la, lo, z));
                             dispatch_window_event("fotosk:jump-to-map", Some(&format!(r#"{{"lat":{la},"lon":{lo},"zoom":{z}}}"#)));
+                        }
+                    />
+                }))}
+
+                {move || show_editor.get().then(|| detail.get().map(|d| view! {
+                    <LocationEditorModal
+                        media_id=d.media_id
+                        filename=d.filename
+                        initial_lat=d.gps_lat
+                        initial_lon=d.gps_lon
+                        initial_place=d.place_city
+                        on_close=move |_| show_editor.set(false)
+                        on_saved=move |updated| {
+                            detail.set(Some(updated));
+                            on_mutated.run(());
                         }
                     />
                 }))}

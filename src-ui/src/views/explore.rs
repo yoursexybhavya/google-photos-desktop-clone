@@ -402,7 +402,7 @@ pub fn ExploreView(
                                                     }}
                                                     <div class="cc-grad">
                                                         <div class="cc-title">{c.label}</div>
-                                                        <div class="cc-count tnum">{format!("{} items", format_comma_int(c.count))}</div>
+                                                        <div class="cc-count tnum">{if c.count == 1 { "1 item".to_string() } else { format!("{} items", format_comma_int(c.count)) }}</div>
                                                     </div>
                                                 </button>
                                             }

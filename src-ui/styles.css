@@ -1249,9 +1249,9 @@ select.input {
 /* selection action bar (bottom, critically damped slide-in) */
 .selection-bar {
   position: fixed;
-  left: calc(50% + 112px);
+  left: calc(50% + 116px);
   bottom: 26px;
-  max-width: calc(100vw - 244px);
+  max-width: calc(100vw - 252px);
   transform: translateX(-50%) translateY(20px);
   display: flex;
   align-items: center;
@@ -1268,6 +1268,10 @@ select.input {
   opacity: 0;
   pointer-events: none;
   animation: bar-spring 0.34s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.app.side-collapsed .selection-bar {
+  left: 50%;
+  max-width: calc(100vw - 32px);
 }
 .selection-bar.show {
   opacity: 1;
@@ -1286,15 +1290,24 @@ select.input {
   animation: none;
   width: 100%;
 }
-@media (max-width: 1050px) {
+@media (max-width: 1180px) {
   .selection-bar {
-    gap: 4px;
-    padding: 7px 10px;
+    gap: 3px;
+    padding: 7px 9px;
+  }
+  .selection-bar .sb-count {
+    font-size: 12px;
+    padding: 0 4px;
   }
   .selection-bar button {
-    padding: 6px 8px;
-    font-size: 12px;
+    padding: 6px 7px;
+    font-size: 11.5px;
     gap: 4px;
+  }
+}
+@media (max-width: 960px) {
+  .selection-bar {
+    flex-wrap: wrap;
   }
 }
 @media (max-width: 780px) {
@@ -3321,17 +3334,20 @@ select.input {
 }
 
 .merge-picker-modal {
-  width: min(680px, 94vw);
+  width: min(720px, 94vw);
+  height: min(640px, 82vh);
   max-height: 82vh;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  overflow: hidden;
 }
 .mp-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-shrink: 0;
 }
 .mp-controls-row {
   display: flex;
@@ -3339,6 +3355,7 @@ select.input {
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 .mp-selected-pill {
   font-size: 11px;
@@ -3349,11 +3366,20 @@ select.input {
   border-radius: 999px;
 }
 .mp-grid {
+  flex: 1 1 0;
+  min-height: 200px;
   overflow-y: auto;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
+  align-content: start;
   gap: 10px;
-  padding-right: 4px;
+  padding: 2px 4px 2px 0;
+}
+.merge-picker-modal .modal-foot {
+  flex-shrink: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--hair);
+  background: var(--elevated);
 }
 .mp-card {
   position: relative;
@@ -5735,6 +5761,23 @@ button.ap-section.is-active {
   opacity: 0.55;
   cursor: default;
 }
+@media (max-width: 1180px) {
+  .ed-topbar {
+    gap: 8px;
+    padding: 0 10px 0 14px;
+  }
+  .ed-topbar-left,
+  .ed-topbar-right {
+    flex: 0 1 auto;
+    gap: 6px;
+  }
+  .ed-seg button {
+    padding: 0 11px;
+  }
+  .ed-done-btn {
+    padding: 0 14px;
+  }
+}
 
 /* ------------------------------ stage ------------------------------------ */
 .ed-body {
@@ -7513,8 +7556,10 @@ a:focus-visible {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-width: 0;
-  flex: 1 1 0;
+  min-width: 96px;
+  max-width: 240px;
+  flex: 0 1 auto;
+  overflow: hidden;
 }
 
 .ap-side-toggle {
@@ -7554,6 +7599,9 @@ a:focus-visible {
   line-height: 1.15;
   color: var(--ink) !important;
   text-shadow: none !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .timeline-meta,
 .ap-date-range {
@@ -7573,12 +7621,16 @@ a:focus-visible {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0 auto;
 }
 .ap-tools-cluster {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  flex-wrap: nowrap;
 }
 
 .ap-pill {
@@ -7688,12 +7740,22 @@ a:focus-visible {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  flex: 1 1 0;
-  min-width: 0;
+  flex: 0 1 360px;
+  min-width: 196px;
+}
+.studio-header-left + .studio-header-right {
+  margin-left: auto;
+}
+.studio-header-right .ap-select-btn,
+.studio-header-right .ap-side-toggle {
+  flex-shrink: 0;
 }
 .app-header .search-wrap {
   position: relative;
-  width: min(324px, 100%) !important;
+  flex: 1 1 180px !important;
+  width: auto !important;
+  min-width: 108px;
+  max-width: 292px;
 }
 .app-header .search-pill {
   height: 30px !important;
@@ -7732,6 +7794,62 @@ a:focus-visible {
   background: var(--surface-2);
   border: 1px solid var(--hair);
   color: var(--ink-3);
+}
+@media (max-width: 1240px) {
+  .app-header {
+    gap: 8px;
+    padding: 0 12px !important;
+  }
+  :root[data-platform='darwin']:not([data-fullscreen='true']) .app-header {
+    padding-left: 80px !important;
+  }
+  .studio-header-left {
+    min-width: 96px;
+    max-width: 194px;
+    gap: 7px;
+  }
+  .ap-tools-cluster {
+    gap: 5px;
+  }
+  .timeline-segmented.ap-pill button {
+    padding: 0 7px !important;
+    font-size: 11px !important;
+  }
+  .ap-zoom-pill {
+    padding: 0 5px !important;
+    gap: 3px !important;
+  }
+  .ap-zoom-pill input[type='range'] {
+    width: 36px;
+  }
+  .studio-header-right {
+    flex: 0 1 228px;
+    min-width: 164px;
+    gap: 6px;
+  }
+  .app-header .search-wrap {
+    min-width: 88px;
+    max-width: 160px;
+  }
+  .app-header .search-pill .kbd {
+    display: none !important;
+  }
+  .ap-select-btn {
+    padding: 0 8px;
+    font-size: 11.5px;
+  }
+  .ap-tools-select {
+    width: auto;
+    max-width: 82px;
+    padding: 0 14px 0 5px;
+    font-size: 11px;
+  }
+  [data-testid='timeline-sort-select'] {
+    max-width: 70px;
+  }
+  [data-testid='timeline-subfilter-select'] {
+    max-width: 82px;
+  }
 }
 
 /* Split body below header */
@@ -8740,16 +8858,28 @@ a:focus-visible {
 }
 
 .ap-tools-select {
-  height: 26px;
-  padding: 0 8px;
+  appearance: none;
+  -webkit-appearance: none;
+  height: 24px;
+  max-width: 96px;
+  padding: 0 18px 0 8px;
   border: none;
-  background: transparent;
+  border-left: 1px solid var(--hair);
+  border-radius: 0;
+  background-color: transparent;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 16 16' fill='none' stroke='%238e95a2' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 6px center;
   color: var(--ink-2);
   font: inherit;
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
   outline: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
 }
 .ap-tools-select:hover {
   color: var(--ink);
@@ -8834,6 +8964,13 @@ a:focus-visible {
   color: #f4f4f2;
   background: rgba(17, 18, 20, 0.72);
   backdrop-filter: blur(14px);
+  -webkit-app-region: drag;
+}
+:root[data-platform='darwin']:not([data-fullscreen='true']) .slideshow-topbar {
+  padding-left: 88px;
+}
+.slideshow-topbar button {
+  -webkit-app-region: no-drag;
 }
 .slideshow-stage {
   flex: 1 1 0;

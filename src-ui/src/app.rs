@@ -507,7 +507,7 @@ pub fn App() -> impl IntoView {
                                 node_ref=search_input_ref
                                 type="search"
                                 data-testid="global-search-input"
-                                placeholder="Search photos, people, places…"
+                                placeholder="Search photos…"
                                 prop:value=move || search_input.get()
                                 on:input=move |ev| search_input.set(event_target_value(&ev))
                             />
@@ -815,6 +815,7 @@ fn audit_real_click(doc: &web_sys::Document, sel: &str) -> serde_json::Value {
     let Some(el) = doc.query_selector(sel).ok().flatten() else {
         return serde_json::json!({ "selector": sel, "found": false });
     };
+    el.scroll_into_view();
     let rect = el.get_bounding_client_rect();
     let cx = rect.left() + rect.width() * 0.5;
     let cy = rect.top() + rect.height() * 0.5;
@@ -853,47 +854,345 @@ fn audit_real_click(doc: &web_sys::Document, sel: &str) -> serde_json::Value {
     })
 }
 
+fn audit_elem_desc(el: &web_sys::Element) -> String {
+    let tag = el.tag_name().to_lowercase();
+    let tid = el.get_attribute("data-testid").unwrap_or_default();
+    let cls = el.get_attribute("class").unwrap_or_default();
+    let txt: String = el
+        .text_content()
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let short_txt: String = txt.chars().take(28).collect();
+    if !tid.is_empty() {
+        format!("{tag}[data-testid={tid}] ({short_txt})")
+    } else if !cls.is_empty() {
+        format!("{tag}.{cls} ({short_txt})")
+    } else {
+        format!("{tag} ({short_txt})")
+    }
+}
+
+fn audit_inspect_layout(doc: &web_sys::Document) -> serde_json::Value {
+    let mut controls: Vec<(web_sys::Element, f64, f64, f64, f64)> = Vec::new();
+    let win = web_sys::window();
+    let vw = win
+        .as_ref()
+        .and_then(|w| w.inner_width().ok())
+        .and_then(|v| v.as_f64())
+        .unwrap_or(1440.0);
+    let vh = win
+        .as_ref()
+        .and_then(|w| w.inner_height().ok())
+        .and_then(|v| v.as_f64())
+        .unwrap_or(900.0);
+
+    // Scope inspection to the topmost active overlay when open so background chrome isn't compared against modal/editor controls.
+    let mut overlay_root: Option<web_sys::Element> = None;
+    for ov_sel in [".ed-root", ".slideshow-backdrop", ".loc-modal-backdrop", ".modal-backdrop", "[data-testid='lightbox-modal']"] {
+        if let Ok(list) = doc.query_selector_all(ov_sel) {
+            for idx in (0..list.length()).rev() {
+                if let Some(el) = list.get(idx).and_then(|n| n.dyn_into::<web_sys::Element>().ok()) {
+                    let r = el.get_bounding_client_rect();
+                    if r.width() > 40.0 && r.height() > 40.0 {
+                        overlay_root = Some(el);
+                        break;
+                    }
+                }
+            }
+        }
+        if overlay_root.is_some() {
+            break;
+        }
+    }
+
+    let query_nodes = if let Some(ref ov) = overlay_root {
+        ov.query_selector_all("button, select, input, .ap-pill, .ed-seg, .ed-zoom-pill, .mp-card")
+    } else {
+        doc.query_selector_all(
+            "header button, header select, header input, .ap-pill, .tab-row button, .people-toolbar button, .people-toolbar select, .selection-bar button, .places-view > button, .places-mode-pill button, .places-view .apple-search-pill, .bugs-tabs-bar button, .album-create-bar button, .album-create-bar input, .sidebar-popover button",
+        )
+    };
+
+    if let Ok(nodes) = query_nodes {
+        for i in 0..nodes.length() {
+            let Some(el) = nodes.get(i).and_then(|n| n.dyn_into::<web_sys::Element>().ok()) else {
+                continue;
+            };
+            let r = el.get_bounding_client_rect();
+            if r.width() < 2.0 || r.height() < 2.0 {
+                continue;
+            }
+            if r.right() <= 0.0 || r.left() >= vw || r.bottom() <= 0.0 || r.top() >= vh {
+                continue;
+            }
+            if let Some(cs) = win.as_ref().and_then(|w| w.get_computed_style(&el).ok()).flatten() {
+                let vis = cs.get_property_value("visibility").unwrap_or_default();
+                let op: f64 = cs.get_property_value("opacity").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
+                if vis == "hidden" || op < 0.05 {
+                    continue;
+                }
+            }
+            // Clip element bounds against any scrollable/overflow-clipping ancestor so off-fold scrolled cards are excluded cleanly.
+            let mut l = r.left();
+            let mut t = r.top();
+            let mut rt = r.right();
+            let mut b = r.bottom();
+            let mut hidden_by_ancestor = false;
+            let mut cur = el.parent_element();
+            while let Some(anc) = cur {
+                if let Some(acs) = win.as_ref().and_then(|w| w.get_computed_style(&anc).ok()).flatten() {
+                    let oy = acs.get_property_value("overflow-y").unwrap_or_default();
+                    let ox = acs.get_property_value("overflow-x").unwrap_or_default();
+                    let clip_y = matches!(oy.as_str(), "auto" | "scroll" | "hidden" | "clip");
+                    let clip_x = matches!(ox.as_str(), "auto" | "scroll" | "hidden" | "clip");
+                    if clip_x || clip_y {
+                        let ar = anc.get_bounding_client_rect();
+                        if clip_x {
+                            l = l.max(ar.left());
+                            rt = rt.min(ar.right());
+                        }
+                        if clip_y {
+                            t = t.max(ar.top());
+                            b = b.min(ar.bottom());
+                        }
+                        if rt - l <= 1.0 || b - t <= 1.0 {
+                            hidden_by_ancestor = true;
+                            break;
+                        }
+                    }
+                }
+                if overlay_root.as_ref().map(|ov| ov.is_same_node(Some(anc.unchecked_ref()))).unwrap_or(false) {
+                    break;
+                }
+                cur = anc.parent_element();
+            }
+            if hidden_by_ancestor {
+                continue;
+            }
+            controls.push((el, l, t, rt, b));
+        }
+    }
+
+    let mut overlaps = Vec::new();
+    for i in 0..controls.len() {
+        for j in (i + 1)..controls.len() {
+            let (ref a, al, at, ar, ab) = controls[i];
+            let (ref b, bl, bt, br, bb) = controls[j];
+            if a.contains(Some(b.unchecked_ref())) || b.contains(Some(a.unchecked_ref())) {
+                continue;
+            }
+            let ix = ar.min(br) - al.max(bl);
+            let iy = ab.min(bb) - at.max(bt);
+            if ix > 2.0 && iy > 2.0 {
+                overlaps.push(serde_json::json!({
+                    "a": audit_elem_desc(a),
+                    "b": audit_elem_desc(b),
+                    "overlapW": ix.round(),
+                    "overlapH": iy.round(),
+                    "aRect": [al.round(), at.round(), ar.round(), ab.round()],
+                    "bRect": [bl.round(), bt.round(), br.round(), bb.round()],
+                }));
+            }
+        }
+    }
+
+    let mut clipped = Vec::new();
+    for (el, l, _t, r, _b) in &controls {
+        let cls = el.get_attribute("class").unwrap_or_default();
+        if cls.contains("truncate") || cls.contains("mp-card") || el.tag_name().eq_ignore_ascii_case("INPUT") {
+            continue;
+        }
+        let sw = el.scroll_width();
+        let cw = el.client_width();
+        if cw > 0 && sw > cw + 3 {
+            clipped.push(serde_json::json!({
+                "el": audit_elem_desc(el),
+                "scrollW": sw,
+                "clientW": cw,
+            }));
+        }
+        if *r > vw + 1.0 || *l < -1.0 {
+            clipped.push(serde_json::json!({
+                "el": audit_elem_desc(el),
+                "offscreen": [l.round() as i32, r.round() as i32, vw as i32],
+            }));
+        }
+    }
+
+    let mut container_overflow = Vec::new();
+    let bar_selectors: &[&str] = if overlay_root.is_some() {
+        &[".ed-topbar", ".lightbox-header", ".loc-editor-modal", ".modal"]
+    } else {
+        &[".app-header", ".selection-bar"]
+    };
+    for bar_sel in bar_selectors {
+        if let Some(bar) = doc.query_selector(bar_sel).ok().flatten() {
+            let br = bar.get_bounding_client_rect();
+            if br.width() > 0.0 {
+                for (el, _l, _t, _r, _b) in &controls {
+                    let raw = el.get_bounding_client_rect();
+                    if bar.contains(Some(el.unchecked_ref()))
+                        && !el.is_same_node(Some(bar.unchecked_ref()))
+                        && (raw.right() > br.right() + 2.0 || raw.left() < br.left() - 2.0)
+                    {
+                        container_overflow.push(serde_json::json!({
+                            "bar": bar_sel,
+                            "child": audit_elem_desc(el),
+                            "barRect": [br.left().round(), br.right().round()],
+                            "childRect": [raw.left().round(), raw.right().round()],
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut broken_imgs = 0usize;
+    let mut visible_imgs = 0usize;
+    if let Ok(imgs) = doc.query_selector_all("img") {
+        for i in 0..imgs.length() {
+            if let Some(img) = imgs.get(i).and_then(|n| n.dyn_into::<web_sys::HtmlImageElement>().ok()) {
+                let r = img.get_bounding_client_rect();
+                if r.width() > 4.0 && r.height() > 4.0 && r.bottom() > 0.0 && r.top() < vh {
+                    visible_imgs += 1;
+                    if img.complete() && img.natural_width() == 0 {
+                        broken_imgs += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    serde_json::json!({
+        "viewport": [vw.round(), vh.round()],
+        "overlapCount": overlaps.len(),
+        "overlaps": overlaps,
+        "clippedCount": clipped.len(),
+        "clipped": clipped,
+        "containerOverflowCount": container_overflow.len(),
+        "containerOverflow": container_overflow,
+        "visibleImgs": visible_imgs,
+        "brokenImgs": broken_imgs,
+    })
+}
+
+async fn audit_capture(step_name: &str, width: Option<u32>, height: Option<u32>) {
+    let _ = crate::tauri::tauri_invoke_unit(
+        "app_audit_capture",
+        &serde_json::json!({ "name": step_name, "width": width, "height": height }),
+    )
+    .await;
+}
+
 async fn run_wkwebview_ui_audit() {
     let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
         return;
     };
-    audit_sleep_ms(1400).await;
+    audit_sleep_ms(1800).await;
     let _ = crate::tauri::tauri_invoke_unit(
         "app_log_diag",
         &serde_json::json!({ "kind": "audit", "message": "starting full WKWebView UI audit" }),
     )
     .await;
 
-    let steps: [(&str, i32); 23] = [
-        ("[data-testid='nav-utility-duplicates']", 1200),
-        ("[data-testid='nav-people']", 800),
-        ("[data-testid='nav-explore']", 600),
-        ("[data-testid='explore-tab-ask']", 400),
-        ("[data-testid='explore-tab-ai']", 600),
-        ("[data-testid='nav-places']", 900),
-        ("[data-testid='nav-albums']", 600),
-        ("[data-testid='nav-media-videos']", 500),
-        ("[data-testid='nav-media-portrait']", 500),
-        ("[data-testid='nav-media-screenshots']", 500),
-        ("[data-testid='nav-media-raw']", 500),
-        ("[data-testid='nav-utility-documents']", 500),
-        ("[data-testid='nav-utility-hidden']", 500),
-        ("[data-testid='nav-utility-trash']", 500),
-        ("[data-testid='nav-drives']", 700),
-        ("[data-testid='drives-tab-phone']", 400),
-        ("[data-testid='drives-tab-arrange']", 400),
-        ("[data-testid='sidebar-help-btn']", 250),
-        ("[data-testid='nav-utilities']", 400),
-        ("[data-testid='sidebar-help-btn']", 250),
-        ("[data-testid='nav-bugs']", 600),
-        ("[data-testid='sidebar-help-btn']", 250),
-        ("[data-testid='nav-support']", 400),
+    let mut layout_checks: Vec<serde_json::Value> = Vec::new();
+    let mut record_shot = async |shot_name: &str, width: Option<u32>, height: Option<u32>| {
+        if width.is_some() && height.is_some() {
+            audit_capture(shot_name, width, height).await;
+            audit_sleep_ms(250).await;
+        } else {
+            audit_capture(shot_name, None, None).await;
+        }
+        let mut chk = audit_inspect_layout(&doc);
+        if let Some(obj) = chk.as_object_mut() {
+            obj.insert("shot".to_string(), serde_json::json!(shot_name));
+        }
+        crate::sync_diag("audit_layout", &chk.to_string());
+        layout_checks.push(chk);
+    };
+
+    // Baseline Library at 1440x900 and minimum supported 1080x760 + collapsed sidebar
+    record_shot("01_library_1440", Some(1440), Some(900)).await;
+    record_shot("02_library_1080", Some(1080), Some(760)).await;
+    let _ = audit_real_click(&doc, "[data-testid='toggle-sidebar-btn']");
+    audit_sleep_ms(300).await;
+    record_shot("03_library_1080_collapsed", None, None).await;
+    let _ = audit_real_click(&doc, "[data-testid='toggle-sidebar-btn']");
+    audit_sleep_ms(300).await;
+    audit_capture("00_restore_1440", Some(1440), Some(900)).await;
+    audit_sleep_ms(250).await;
+
+    // Library Years -> Months -> Days -> All Photos
+    if let Ok(seg_btns) = doc.query_selector_all(".timeline-segmented button") {
+        if let Some(b0) = seg_btns.get(0).and_then(|n| n.dyn_into::<web_sys::Element>().ok()) {
+            let r = b0.get_bounding_client_rect();
+            let mi = web_sys::MouseEventInit::new();
+            mi.set_bubbles(true); mi.set_button(0);
+            mi.set_client_x((r.left() + r.width() * 0.5) as i32);
+            mi.set_client_y((r.top() + r.height() * 0.5) as i32);
+            if let Ok(me) = web_sys::MouseEvent::new_with_mouse_event_init_dict("click", &mi) {
+                let _ = b0.dispatch_event(&me);
+            }
+            audit_sleep_ms(450).await;
+            record_shot("04_library_years", None, None).await;
+        }
+        if let Some(b1) = seg_btns.get(1).and_then(|n| n.dyn_into::<web_sys::Element>().ok()) {
+            let r = b1.get_bounding_client_rect();
+            let mi = web_sys::MouseEventInit::new();
+            mi.set_bubbles(true); mi.set_button(0);
+            mi.set_client_x((r.left() + r.width() * 0.5) as i32);
+            mi.set_client_y((r.top() + r.height() * 0.5) as i32);
+            if let Ok(me) = web_sys::MouseEvent::new_with_mouse_event_init_dict("click", &mi) {
+                let _ = b1.dispatch_event(&me);
+            }
+            audit_sleep_ms(450).await;
+            record_shot("05_library_months", None, None).await;
+        }
+        if let Some(b2) = seg_btns.get(2).and_then(|n| n.dyn_into::<web_sys::Element>().ok()) {
+            let r = b2.get_bounding_client_rect();
+            let mi = web_sys::MouseEventInit::new();
+            mi.set_bubbles(true); mi.set_button(0);
+            mi.set_client_x((r.left() + r.width() * 0.5) as i32);
+            mi.set_client_y((r.top() + r.height() * 0.5) as i32);
+            if let Ok(me) = web_sys::MouseEvent::new_with_mouse_event_init_dict("click", &mi) {
+                let _ = b2.dispatch_event(&me);
+            }
+            audit_sleep_ms(500).await;
+        }
+    }
+
+    let steps: [(&str, &str, i32); 23] = [
+        ("24_duplicates", "[data-testid='nav-utility-duplicates']", 1200),
+        ("11_people_grid", "[data-testid='nav-people']", 800),
+        ("07_explore_categories", "[data-testid='nav-explore']", 600),
+        ("09_explore_ask_photos", "[data-testid='explore-tab-ask']", 450),
+        ("10_explore_ai_models", "[data-testid='explore-tab-ai']", 650),
+        ("15_places_satellite", "[data-testid='nav-places']", 1000),
+        ("18_albums", "[data-testid='nav-albums']", 600),
+        ("20_videos", "[data-testid='nav-media-videos']", 550),
+        ("21_portrait", "[data-testid='nav-media-portrait']", 550),
+        ("22_screenshots", "[data-testid='nav-media-screenshots']", 550),
+        ("23_raw", "[data-testid='nav-media-raw']", 550),
+        ("25_documents", "[data-testid='nav-utility-documents']", 550),
+        ("26_hidden", "[data-testid='nav-utility-hidden']", 550),
+        ("27_trash", "[data-testid='nav-utility-trash']", 550),
+        ("28_drives_library", "[data-testid='nav-drives']", 750),
+        ("29_drives_phone", "[data-testid='drives-tab-phone']", 450),
+        ("30_drives_arrange", "[data-testid='drives-tab-arrange']", 450),
+        ("30b_sidebar_popover", "[data-testid='sidebar-help-btn']", 250),
+        ("31_utilities", "[data-testid='nav-utilities']", 450),
+        ("31b_sidebar_popover", "[data-testid='sidebar-help-btn']", 250),
+        ("34_bugs_browse", "[data-testid='nav-bugs']", 600),
+        ("35b_sidebar_popover", "[data-testid='sidebar-help-btn']", 250),
+        ("36_support", "[data-testid='nav-support']", 450),
     ];
 
     let mut trace = Vec::new();
     let mut dup_show_more = serde_json::Value::Null;
     let mut person_detail = serde_json::Value::Null;
-    for (sel, wait_ms) in steps {
+    for (shot, sel, wait_ms) in steps {
         let before = audit_text(&doc, ".ap-title");
         let t0 = js_sys::Date::now();
         let click_info = audit_real_click(&doc, sel);
@@ -905,6 +1204,41 @@ async fn run_wkwebview_ui_audit() {
         let empty_cnt = audit_count(&doc, ".empty-state");
         let has_fault = doc.get_element_by_id("fotosk-runtime-fault-banner").is_some();
         let fault_text = audit_text(&doc, "#fotosk-runtime-fault-banner");
+
+        record_shot(shot, None, None).await;
+
+        if sel == "[data-testid='nav-places']" {
+            let _ = audit_real_click(&doc, "[data-testid='map-by-place-btn']");
+            audit_sleep_ms(450).await;
+            record_shot("16_places_by_place", None, None).await;
+            let _ = audit_real_click(&doc, "[data-testid='places-mode-grid']");
+            audit_sleep_ms(450).await;
+            record_shot("17_places_grid", None, None).await;
+            let _ = audit_real_click(&doc, "[data-testid='places-mode-satellite']");
+            audit_sleep_ms(300).await;
+            record_shot("15b_places_1080", Some(1080), Some(760)).await;
+            audit_capture("00_restore_1440_places", Some(1440), Some(900)).await;
+            audit_sleep_ms(220).await;
+        }
+        if sel == "[data-testid='nav-albums']" {
+            if doc.query_selector(".album-card").ok().flatten().is_some() {
+                let _ = audit_real_click(&doc, ".album-card");
+                audit_sleep_ms(450).await;
+                record_shot("19_album_detail", None, None).await;
+                let _ = audit_real_click(&doc, "[data-testid='album-back-btn']");
+                audit_sleep_ms(250).await;
+            }
+        }
+        if sel == "[data-testid='nav-drives']" {
+            record_shot("28b_drives_1080", Some(1080), Some(760)).await;
+            audit_capture("00_restore_1440_drives", Some(1440), Some(900)).await;
+            audit_sleep_ms(220).await;
+        }
+        if sel == "[data-testid='nav-bugs']" {
+            let _ = audit_real_click(&doc, "[data-testid='bugs-tab-report']");
+            audit_sleep_ms(350).await;
+            record_shot("35_bugs_report", None, None).await;
+        }
         if sel == "[data-testid='nav-utility-duplicates']" && dup_cards > 0 {
             let sm_click = audit_real_click(&doc, "[data-testid='dupes-show-more-btn']");
             audit_sleep_ms(250).await;
@@ -917,8 +1251,14 @@ async fn run_wkwebview_ui_audit() {
         }
         if sel == "[data-testid='nav-people']" && people_cards > 0 {
             let pc_click = audit_real_click(&doc, "[data-testid^='person-card-']");
-            audit_sleep_ms(400).await;
+            audit_sleep_ms(450).await;
             let detail_open = doc.query_selector("[data-testid='person-detail-view']").ok().flatten().is_some();
+            record_shot("12_person_detail", None, None).await;
+            let _ = audit_real_click(&doc, "[data-testid='open-merge-picker-btn']");
+            audit_sleep_ms(350).await;
+            record_shot("14_person_merge_picker", None, None).await;
+            let _ = audit_real_click(&doc, ".modal .btn-ghost");
+            audit_sleep_ms(150).await;
             let back_click = audit_real_click(&doc, ".back-link");
             audit_sleep_ms(250).await;
             let grid_back = doc.query_selector("[data-testid='people-grid-view']").ok().flatten().is_some();
@@ -951,13 +1291,19 @@ async fn run_wkwebview_ui_audit() {
     let _ = audit_real_click(&doc, "[data-testid='diagnostics-btn']");
     audit_sleep_ms(450).await;
     let diag_open = doc.query_selector("[aria-label='Library Diagnostics']").ok().flatten().is_some();
+    record_shot("32_diagnostics_modal", None, None).await;
     let _ = audit_real_click(&doc, "[aria-label='Library Diagnostics'] .btn");
     audit_sleep_ms(200).await;
     let diag_closed = doc.query_selector("[aria-label='Library Diagnostics']").ok().flatten().is_none();
 
-    // Return to Library & test Select Mode, click-anywhere, Shift+Click range, Marquee drag, Esc, Shortcuts modal, Slideshow & header drag ACL
+    // Return to Library & test Light theme -> back to Dark -> Select Mode + SelectionActionBar + Shortcuts + Lightbox + Editor
     let _ = audit_real_click(&doc, "[data-testid='nav-photos']");
-    audit_sleep_ms(1000).await;
+    audit_sleep_ms(900).await;
+    let _ = audit_real_click(&doc, "[data-testid='theme-toggle-btn']");
+    audit_sleep_ms(300).await;
+    record_shot("06_library_light_theme", None, None).await;
+    let _ = audit_real_click(&doc, "[data-testid='theme-toggle-btn']");
+    audit_sleep_ms(300).await;
 
     // Exercise header drag region mousedown (verifies Tauri start_dragging ACL no longer throws unhandled_rejection)
     if let Some(hdr) = doc.query_selector(".ap-title-block").ok().flatten() {
@@ -1014,8 +1360,12 @@ async fn run_wkwebview_ui_audit() {
             if let Ok(me) = web_sys::MouseEvent::new_with_mouse_event_init_dict("click", &mi) {
                 let _ = n3.dispatch_event(&me);
             }
-            audit_sleep_ms(150).await;
+            audit_sleep_ms(200).await;
             shift_range_count = audit_count(&doc, "[data-media-id].is-selected");
+            record_shot("04b_select_bar_1440", None, None).await;
+            record_shot("04c_select_bar_1080", Some(1080), Some(760)).await;
+            audit_capture("00_restore_1440b", Some(1440), Some(900)).await;
+            audit_sleep_ms(200).await;
         }
     }
 
@@ -1075,8 +1425,9 @@ async fn run_wkwebview_ui_audit() {
 
     // Slideshow from selection action bar -> close slideshow
     let _ = audit_real_click(&doc, "[data-testid='selection-slideshow-btn']");
-    audit_sleep_ms(350).await;
+    audit_sleep_ms(400).await;
     let slideshow_open = doc.query_selector("[data-testid='slideshow-modal']").ok().flatten().is_some();
+    record_shot("37b_slideshow_modal", None, None).await;
     let _ = audit_real_click(&doc, "[data-testid='slideshow-close-btn']");
     audit_sleep_ms(150).await;
     let _ = audit_real_click(&doc, "[data-testid='selection-clear-btn']");
@@ -1084,24 +1435,37 @@ async fn run_wkwebview_ui_audit() {
 
     // Keyboard Shortcuts modal (? button) -> close
     let _ = audit_real_click(&doc, "[data-testid='shortcuts-btn']");
-    audit_sleep_ms(200).await;
+    audit_sleep_ms(250).await;
     let shortcuts_open = doc.query_selector("[data-testid='keyboard-shortcuts-modal']").ok().flatten().is_some();
+    record_shot("37_shortcuts_modal", None, None).await;
     let _ = audit_real_click(&doc, "[data-testid='shortcuts-close-btn']");
     audit_sleep_ms(150).await;
 
-    // Test opening Lightbox + Inspector + Editor cleanly
+    // Test opening Lightbox + Inspector + 1080x760 + Location Modal + Editor cleanly
     let lb_click = audit_real_click(&doc, "[data-testid^='tl-tile-']");
-    audit_sleep_ms(600).await;
+    audit_sleep_ms(650).await;
     let lb_open = doc.query_selector("[data-testid='lightbox-modal']").ok().flatten().is_some();
     let _ = audit_real_click(&doc, "[data-testid='lightbox-info-btn']");
-    audit_sleep_ms(300).await;
+    audit_sleep_ms(350).await;
     let info_open = doc.query_selector("[data-testid='lightbox-info-panel']").ok().flatten().is_some();
+    record_shot("38_lightbox_info", None, None).await;
+    record_shot("38b_lightbox_1080", Some(1080), Some(760)).await;
+    audit_capture("00_restore_1440_lb", Some(1440), Some(900)).await;
+    audit_sleep_ms(220).await;
+    let _ = audit_real_click(&doc, "[data-testid='lightbox-location-btn']");
+    audit_sleep_ms(300).await;
+    record_shot("39_location_editor_modal", None, None).await;
+    let _ = audit_real_click(&doc, "[data-testid='location-editor-cancel']");
+    audit_sleep_ms(180).await;
     let _ = audit_real_click(&doc, "[data-testid='lightbox-edit-btn']");
-    audit_sleep_ms(450).await;
+    audit_sleep_ms(500).await;
     let editor_open = doc.query_selector("[data-testid='photo-editor'], .ed-root").ok().flatten().is_some();
+    record_shot("40_photo_editor", None, None).await;
+    record_shot("40b_editor_1080", Some(1080), Some(760)).await;
 
     let report = serde_json::json!({
         "steps": trace,
+        "layoutChecks": layout_checks,
         "dupShowMore": dup_show_more,
         "personDetail": person_detail,
         "diagnostics": { "diagOpen": diag_open, "diagClosed": diag_closed },

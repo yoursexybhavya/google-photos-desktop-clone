@@ -261,6 +261,7 @@ fn main() {
             commands_ai::app_open_external_url,
             commands_ai::app_log_diag,
             commands_ai::app_get_ui_audit_mode,
+            commands_ai::app_audit_capture,
             commands_ai::app_finish_ui_audit,
             commands_timeline::timeline_get_buckets,
             commands_timeline::timeline_get_level_summaries,
