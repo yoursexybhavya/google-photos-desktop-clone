@@ -1040,7 +1040,7 @@ pub fn dupes_stop_scan(app: AppHandle, state: State<'_, AppState>) -> Result<Ded
 }
 
 #[tauri::command]
-pub fn dupes_run_scan(app: AppHandle, state: State<'_, AppState>) -> Result<DedupeScanStatus, String> {
+pub async fn dupes_run_scan(app: AppHandle, state: State<'_, AppState>) -> Result<DedupeScanStatus, String> {
     {
         let cur = state.dedupe_status.lock().map_err(|e| e.to_string())?;
         if cur.running {
@@ -1052,16 +1052,24 @@ pub fn dupes_run_scan(app: AppHandle, state: State<'_, AppState>) -> Result<Dedu
     let cancel = state.dedupe_cancel.clone();
     let app_bg = app.clone();
 
-    let total: i64 = state
-        .db
-        .lock()
-        .map_err(|e| e.to_string())?
-        .query_row(
-            "SELECT COUNT(*) FROM media_items WHERE is_trashed = 0 AND is_hidden_companion = 0",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
+    let total: i64 = tokio::task::spawn_blocking({
+        let dir = app_support.clone();
+        move || {
+            open_readonly_library_db(&dir)
+                .ok()
+                .and_then(|c| {
+                    c.query_row(
+                        "SELECT COUNT(*) FROM media_items WHERE is_trashed = 0 AND is_hidden_companion = 0",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .ok()
+                })
+                .unwrap_or(0)
+        }
+    })
+    .await
+    .unwrap_or(0);
 
     let initial = DedupeScanStatus {
         running: true,
@@ -1128,6 +1136,7 @@ pub fn dupes_run_scan(app: AppHandle, state: State<'_, AppState>) -> Result<Dedu
 
         if !was_cancelled {
             let now = Utc::now().timestamp_millis();
+            let _ = conn.execute_batch("BEGIN IMMEDIATE;");
             for ((_sz, _ph), mids) in groups {
                 if cancel.load(Ordering::Relaxed) {
                     was_cancelled = true;
@@ -1146,6 +1155,11 @@ pub fn dupes_run_scan(app: AppHandle, state: State<'_, AppState>) -> Result<Dedu
                     }
                     exact += 1;
                 }
+            }
+            if was_cancelled {
+                let _ = conn.execute_batch("ROLLBACK;");
+            } else {
+                let _ = conn.execute_batch("COMMIT;");
             }
         }
 
@@ -1221,6 +1235,7 @@ pub fn dupes_run_scan(app: AppHandle, state: State<'_, AppState>) -> Result<Dedu
                     components.entry(r).or_default().push(phash_items[i].id.clone());
                 }
                 let now = Utc::now().timestamp_millis();
+                let _ = conn.execute_batch("BEGIN IMMEDIATE;");
                 for (_root, mids) in components {
                     if mids.len() > 1 {
                         let sid = uuid::Uuid::new_v4().to_string();
@@ -1235,6 +1250,7 @@ pub fn dupes_run_scan(app: AppHandle, state: State<'_, AppState>) -> Result<Dedu
                         near += 1;
                     }
                 }
+                let _ = conn.execute_batch("COMMIT;");
             }
         }
 
@@ -1261,6 +1277,60 @@ pub fn dupes_run_scan(app: AppHandle, state: State<'_, AppState>) -> Result<Dedu
     Ok(initial)
 }
 
+pub fn dupes_list_groups_conn(
+    conn: &rusqlite::Connection,
+    port: u16,
+    tok: &str,
+) -> Result<Vec<DuplicateGroupRecord>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT s.stack_id, s.stack_type, s.top_pick_media_id, m.media_id, m.filename, m.size_bytes
+             FROM media_stacks s
+             JOIN media_items m ON m.stack_id = s.stack_id AND m.is_trashed = 0
+             WHERE s.stack_type IN ('exact_dup', 'near_dup')
+             ORDER BY s.created_at DESC, s.stack_id ASC, m.filename ASC",
+        )
+        .map_err(|e| e.to_string())?;
+
+    let mut grouped: Vec<DuplicateGroupRecord> = Vec::new();
+    let mut idx_by_stack: HashMap<String, usize> = HashMap::new();
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, i64>(5)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+
+    for (sid, stype, top, mid, filename, size_bytes) in rows.flatten() {
+        let member = DuplicateMember {
+            thumb_url: media_url(port, tok, &mid, "grid", false, None),
+            media_id: mid,
+            filename,
+            size_bytes,
+        };
+        if let Some(&idx) = idx_by_stack.get(&sid) {
+            grouped[idx].members.push(member);
+        } else {
+            let idx = grouped.len();
+            idx_by_stack.insert(sid.clone(), idx);
+            grouped.push(DuplicateGroupRecord {
+                stack_id: sid,
+                stack_type: stype,
+                top_pick_media_id: top,
+                members: vec![member],
+            });
+        }
+    }
+    grouped.retain(|g| g.members.len() > 1);
+    Ok(grouped)
+}
+
 #[tauri::command]
 pub async fn dupes_list_groups(state: State<'_, AppState>) -> Result<Vec<DuplicateGroupRecord>, String> {
     let app_support = state.app_support_dir.clone();
@@ -1268,59 +1338,31 @@ pub async fn dupes_list_groups(state: State<'_, AppState>) -> Result<Vec<Duplica
     let tok = state.media_token.clone();
     tokio::task::spawn_blocking(move || {
         let conn = open_readonly_library_db(&app_support).map_err(|e| e.to_string())?;
-        let stacks: Vec<(String, String, String)> = conn
-            .prepare("SELECT stack_id, stack_type, top_pick_media_id FROM media_stacks WHERE stack_type IN ('exact_dup', 'near_dup') ORDER BY created_at DESC")
-            .ok()
-            .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok().map(|it| it.filter_map(Result::ok).collect()))
-            .unwrap_or_default();
-
-        let mut out = Vec::new();
-        for (sid, stype, top) in stacks {
-            let mut stmt = conn
-                .prepare("SELECT media_id, filename, size_bytes FROM media_items WHERE stack_id = ?1 AND is_trashed = 0")
-                .map_err(|e| e.to_string())?;
-            let members: Vec<DuplicateMember> = stmt
-                .query_map([&sid], |r| {
-                    let id: String = r.get(0)?;
-                    Ok(DuplicateMember {
-                        thumb_url: media_url(port, &tok, &id, "grid", false, None),
-                        media_id: id,
-                        filename: r.get(1)?,
-                        size_bytes: r.get(2)?,
-                    })
-                })
-                .map_err(|e| e.to_string())?
-                .filter_map(Result::ok)
-                .collect();
-            if members.len() > 1 {
-                out.push(DuplicateGroupRecord {
-                    stack_id: sid,
-                    stack_type: stype,
-                    top_pick_media_id: top,
-                    members,
-                });
-            }
-        }
-        Ok(out)
+        dupes_list_groups_conn(&conn, port, &tok)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn dupes_keep_pick(state: State<'_, AppState>, stack_id: String, keeper_id: String) -> Result<(), String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    conn.execute(
-        "UPDATE media_items SET is_trashed = 1 WHERE stack_id = ?1 AND media_id != ?2",
-        params![&stack_id, &keeper_id],
-    )
-    .map_err(|e| e.to_string())?;
-    conn.execute(
-        "UPDATE media_items SET stack_id = NULL WHERE stack_id = ?1 AND media_id = ?2",
-        params![&stack_id, &keeper_id],
-    )
-    .map_err(|e| e.to_string())?;
-    conn.execute("DELETE FROM media_stacks WHERE stack_id = ?1", [&stack_id])
+pub async fn dupes_keep_pick(state: State<'_, AppState>, stack_id: String, keeper_id: String) -> Result<(), String> {
+    let app_support = state.app_support_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = open_library_db(&app_support).map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE media_items SET is_trashed = 1 WHERE stack_id = ?1 AND media_id != ?2",
+            params![&stack_id, &keeper_id],
+        )
         .map_err(|e| e.to_string())?;
-    Ok(())
+        conn.execute(
+            "UPDATE media_items SET stack_id = NULL WHERE stack_id = ?1 AND media_id = ?2",
+            params![&stack_id, &keeper_id],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM media_stacks WHERE stack_id = ?1", [&stack_id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

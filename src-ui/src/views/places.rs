@@ -452,11 +452,12 @@ pub fn PlacesMapView(
                                             </div>
                                         </div>
                                         <div class="abp-photos-grid">
-                                            {list.into_iter().take(120).map(|it| {
+                                            {let ids = std::rc::Rc::new(ids);
+                                            list.into_iter().take(120).map(|it| {
                                                 let id = it.id.clone();
-                                                let ord = ids.clone();
+                                                let ord = std::rc::Rc::clone(&ids);
                                                 view! {
-                                                    <button type="button" class="abp-photo-tile" on:click=move |_| on_open_lightbox.run((id.clone(), ord.clone()))>
+                                                    <button type="button" class="abp-photo-tile" on:click=move |_| on_open_lightbox.run((id.clone(), (*ord).clone()))>
                                                         <img src=it.thumb_url loading="lazy" alt="" />
                                                     </button>
                                                 }
@@ -600,11 +601,12 @@ pub fn PlacesMapView(
                                     <strong>{sp.city}</strong>
                                 </div>
                                 <div class="places-grid-photos">
-                                    {list.into_iter().take(120).map(|it| {
+                                    {let ids = std::rc::Rc::new(ids);
+                                    list.into_iter().take(120).map(|it| {
                                         let id = it.id.clone();
-                                        let ord = ids.clone();
+                                        let ord = std::rc::Rc::clone(&ids);
                                         view! {
-                                            <button type="button" class="places-grid-tile" on:click=move |_| on_open_lightbox.run((id.clone(), ord.clone()))>
+                                            <button type="button" class="places-grid-tile" on:click=move |_| on_open_lightbox.run((id.clone(), (*ord).clone()))>
                                                 <img src=it.thumb_url loading="lazy" alt="" />
                                             </button>
                                         }

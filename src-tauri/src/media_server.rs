@@ -162,17 +162,36 @@ pub async fn start_media_server(
 
     let cors = CorsLayer::new()
         .allow_origin(Any)
-        .allow_methods([Method::GET, Method::HEAD, Method::OPTIONS])
+        .allow_methods([Method::GET, Method::POST, Method::HEAD, Method::OPTIONS])
         .allow_headers(Any);
 
     let app = Router::new()
         .route("/health", get(health_handler))
+        .route("/diag", axum::routing::post(diag_handler))
         .route("/media/:id", get(media_handler))
         .route("/faces/:face_id", get(face_handler))
         .route("/assets/*path", get(asset_handler))
         .route("/maptile/:layer/:z/:x/:y", get(maptile_handler))
-        .layer(cors)
-        .with_state(state);
+        .layer(cors.clone())
+        .with_state(state.clone());
+
+    if std::env::var("GPHOTOS_UI_AUDIT").ok().as_deref() == Some("1") {
+        let app_diag = Router::new()
+            .route("/diag", axum::routing::post(diag_handler))
+            .layer(cors)
+            .with_state(state);
+        let diag_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| format!("Failed to bind diag server: {e}"))?;
+        let diag_port = diag_listener.local_addr().map_err(|e| e.to_string())?.port();
+        let _ = std::fs::write(std::env::temp_dir().join("fotosk-diag-port.txt"), diag_port.to_string());
+        tokio::spawn(async move {
+            let _ = axum::serve(diag_listener, app_diag).await;
+        });
+    } else {
+        drop(state);
+        drop(cors);
+    }
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -197,6 +216,25 @@ fn check_token(state: &MediaServerState, headers: &HeaderMap, query_token: Optio
 
 async fn health_handler() -> impl IntoResponse {
     (StatusCode::OK, axum::Json(json!({ "ok": true, "rust": true })))
+}
+
+async fn diag_handler(
+    State(state): State<MediaServerState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    body: axum::body::Bytes,
+) -> impl IntoResponse {
+    if !check_token(&state, &headers, q.token.as_deref()) {
+        return StatusCode::UNAUTHORIZED;
+    }
+    let msg = String::from_utf8_lossy(&body).to_string();
+    eprintln!("[SYNC_UI_DIAG] {msg}");
+    let p = state.app_support_dir.join("ui-runtime.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        use std::io::Write;
+        let _ = f.write_all(format!("[{}] [sync_diag] {msg}\n", chrono::Utc::now().to_rfc3339()).as_bytes());
+    }
+    StatusCode::OK
 }
 
 fn stream_file_response(headers: &HeaderMap, file_path: &Path, mime_type: &str, cache_control: &str) -> Response {

@@ -141,7 +141,7 @@ pub fn OfflineAiInstallerCard(
     };
     load_status();
 
-    let _listen = tauri_listen::<OfflineAiInstallProgress>("ai:offline-install-progress", move |p| {
+    let listen_handle = StoredValue::new_local(tauri_listen::<OfflineAiInstallProgress>("ai:offline-install-progress", move |p| {
         let model = p.model.clone();
         let stage = p.stage.clone();
         progress.set(Some(p));
@@ -154,7 +154,8 @@ pub fn OfflineAiInstallerCard(
         } else if stage == "error" {
             installing.set(false);
         }
-    });
+    }));
+    on_cleanup(move || listen_handle.update_value(|v| *v = None));
 
     let handle_install = move |_| {
         if installing.get_untracked() {
@@ -527,7 +528,8 @@ pub fn DiagnosticsModal(
         }
     });
 
-    let _u_listen = tauri_listen::<UpdateStatus>("app:update-status", move |u| update.set(Some(u)));
+    let u_listen = StoredValue::new_local(tauri_listen::<UpdateStatus>("app:update-status", move |u| update.set(Some(u))));
+    on_cleanup(move || u_listen.update_value(|v| *v = None));
 
     view! {
         <div class="modal-backdrop" role="dialog" aria-label="Library Diagnostics" on:click=move |_| on_close.run(())>

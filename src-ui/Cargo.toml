@@ -42,8 +42,10 @@ features = [
   "ImageData",
   "KeyboardEvent",
   "MouseEvent",
+  "MouseEventInit",
   "Navigator",
   "Node",
+  "NodeList",
   "PointerEvent",
   "ResizeObserver",
   "ResizeObserverEntry",
@@ -53,6 +55,7 @@ features = [
   "Url",
   "WheelEvent",
   "Window",
+  "XmlHttpRequest",
 ]
 
 [profile.release]

@@ -1,4 +1,4 @@
-use crate::db::{open_readonly_library_db, AppState};
+use crate::db::{open_library_db, open_readonly_library_db, AppState};
 use crate::media_server::{media_url, pick_cached_cover_id, thumb_cache_path};
 use crate::models::{
     AlbumRecord, AlbumsOverview, CopyImageResult, DownloadItemResult, ExifDetails,
@@ -529,13 +529,17 @@ pub async fn timeline_get_range(
     .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
-pub fn timeline_get_detail(state: State<'_, AppState>, media_id: String) -> Result<Option<MediaDetail>, String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let port = state.media_port;
-    let tok = &state.media_token;
-    let now = Utc::now().timestamp_millis();
-    let _ = conn.execute("UPDATE media_items SET last_viewed_at = ?1 WHERE media_id = ?2", params![now, &media_id]);
+pub(crate) fn load_media_detail(
+    conn: &Connection,
+    port: u16,
+    tok: &str,
+    media_id: &str,
+    mark_viewed: bool,
+) -> Result<Option<MediaDetail>, String> {
+    if mark_viewed {
+        let now = Utc::now().timestamp_millis();
+        let _ = conn.execute("UPDATE media_items SET last_viewed_at = ?1 WHERE media_id = ?2", params![now, media_id]);
+    }
 
     let row = conn
         .query_row(
@@ -547,7 +551,7 @@ pub fn timeline_get_detail(state: State<'_, AppState>, media_id: String) -> Resu
                     m.live_companion_id, m.stack_id, m.custom_title, m.custom_caption, m.custom_keywords_json,
                     m.date_offset_sec, m.edit_adjustments_json, m.edited_preview_path, m.last_edited_at
              FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id WHERE m.media_id = ?1",
-            [&media_id],
+            [media_id],
             |r| {
                 Ok((
                     (
@@ -699,6 +703,19 @@ pub fn timeline_get_detail(state: State<'_, AppState>, media_id: String) -> Resu
 }
 
 #[tauri::command]
+pub async fn timeline_get_detail(state: State<'_, AppState>, media_id: String) -> Result<Option<MediaDetail>, String> {
+    let app_support = state.app_support_dir.clone();
+    let port = state.media_port;
+    let tok = state.media_token.clone();
+    tokio::task::spawn_blocking(move || {
+        let conn = open_library_db(&app_support).map_err(|e| e.to_string())?;
+        load_media_detail(&conn, port, &tok, &media_id, true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub fn media_save_edit(
     state: State<'_, AppState>,
     media_id: String,
@@ -724,8 +741,8 @@ pub fn media_save_edit(
             params![edit_state_json, preview_path.to_string_lossy().to_string(), now, &media_id],
         )
         .map_err(|e| e.to_string())?;
+        load_media_detail(&conn, state.media_port, &state.media_token, &media_id, false)
     }
-    timeline_get_detail(state, media_id)
 }
 
 #[tauri::command]
@@ -741,8 +758,8 @@ pub fn media_revert_edit(state: State<'_, AppState>, media_id: String) -> Result
             [&media_id],
         )
         .map_err(|e| e.to_string())?;
+        load_media_detail(&conn, state.media_port, &state.media_token, &media_id, false)
     }
-    timeline_get_detail(state, media_id)
 }
 
 #[tauri::command]
@@ -774,8 +791,8 @@ pub fn media_update_metadata(
             .map_err(|e| e.to_string())?;
         }
         rebuild_fts_row(&conn, &media_id);
+        load_media_detail(&conn, state.media_port, &state.media_token, &media_id, false)
     }
-    timeline_get_detail(state, media_id)
 }
 
 fn resolve_media_source_path(conn: &Connection, media_id: &str) -> Option<(PathBuf, String, i64, String)> {
@@ -798,28 +815,40 @@ fn resolve_media_source_path(conn: &Connection, media_id: &str) -> Option<(PathB
 }
 
 #[tauri::command]
-pub fn media_extract_location(state: State<'_, AppState>, media_id: String) -> Result<ExtractLocationResult, String> {
-    let (lat_opt, lon_opt, alt_opt, city, region, country, geo_src) = {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        conn.query_row(
-            "SELECT gps_lat, gps_lon, gps_alt_m, place_city, place_region, place_country, geo_source
-             FROM media_items WHERE media_id = ?1",
-            [&media_id],
-            |r| {
-                Ok((
-                    r.get::<_, Option<f64>>(0)?,
-                    r.get::<_, Option<f64>>(1)?,
-                    r.get::<_, Option<f64>>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                    r.get::<_, Option<String>>(4)?,
-                    r.get::<_, Option<String>>(5)?,
-                    r.get::<_, Option<String>>(6)?,
-                ))
-            },
-        )
-        .map_err(|e| e.to_string())?
-    };
+pub async fn media_extract_location(state: State<'_, AppState>, media_id: String) -> Result<ExtractLocationResult, String> {
+    let app_support = state.app_support_dir.clone();
+    let mid = media_id.clone();
+    let (found_row, src) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        let conn = open_readonly_library_db(&app_support).map_err(|e| e.to_string())?;
+        let row = conn
+            .query_row(
+                "SELECT gps_lat, gps_lon, gps_alt_m, place_city, place_region, place_country, geo_source
+                 FROM media_items WHERE media_id = ?1",
+                [&mid],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<f64>>(0)?,
+                        r.get::<_, Option<f64>>(1)?,
+                        r.get::<_, Option<f64>>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, Option<String>>(6)?,
+                    ))
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        let src = if row.0.is_none() || row.1.is_none() {
+            resolve_media_source_path(&conn, &mid)
+        } else {
+            None
+        };
+        Ok((row, src))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
+    let (lat_opt, lon_opt, alt_opt, city, region, country, geo_src) = found_row;
     if let (Some(lat), Some(lon)) = (lat_opt, lon_opt) {
         return Ok(ExtractLocationResult {
             found: true,
@@ -838,16 +867,16 @@ pub fn media_extract_location(state: State<'_, AppState>, media_id: String) -> R
     }
 
     // Also try re-extracting fresh metadata from source via Swift helper if online
-    let src = {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        resolve_media_source_path(&conn, &media_id)
-    };
     if let Some((path, _, online, _)) = src {
         if online != 0 && path.exists() {
-            if let Ok(val) = state.helper.block_on_call(
-                "extract_metadata",
-                serde_json::json!({ "paths": [path.to_string_lossy()] }),
-            ) {
+            if let Ok(val) = state
+                .helper
+                .call(
+                    "extract_metadata",
+                    serde_json::json!({ "paths": [path.to_string_lossy()] }),
+                )
+                .await
+            {
                 if let Some(first) = val.as_array().and_then(|a| a.first()) {
                     if let (Some(lat), Some(lon)) = (
                         first.get("gpsLat").and_then(|v| v.as_f64()),
@@ -941,8 +970,8 @@ pub fn media_set_location(
             params![rid, input.lat, input.lon],
         );
         rebuild_fts_row(&conn, &media_id);
+        load_media_detail(&conn, state.media_port, &state.media_token, &media_id, false)
     }
-    timeline_get_detail(state, media_id)
 }
 
 #[tauri::command]
@@ -964,8 +993,8 @@ pub fn media_clear_location(state: State<'_, AppState>, media_id: String) -> Res
             let _ = conn.execute("DELETE FROM media_rtree WHERE rowid_ref = ?1", [r]);
         }
         rebuild_fts_row(&conn, &media_id);
+        load_media_detail(&conn, state.media_port, &state.media_token, &media_id, false)
     }
-    timeline_get_detail(state, media_id)
 }
 
 #[tauri::command]

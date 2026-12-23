@@ -425,7 +425,7 @@ pub fn TimelineView(
                                     let overscan = vh * 1.1;
                                     let vis_min = (top - overscan).max(0.0);
                                     let vis_max = top + vh + overscan;
-                                    let ord_ids = all_ordered_ids.get();
+                                    let ord_ids = std::rc::Rc::new(all_ordered_ids.get());
 
                                     layouts
                                         .into_iter()
@@ -436,7 +436,7 @@ pub fn TimelineView(
                                             let blabel = bl.bucket.label.clone();
                                             let bcount = bl.bucket.count;
                                             let packed = packed_map.get(&bkey).cloned();
-                                            let ord_for_bucket = ord_ids.clone();
+                                            let ord_for_bucket = std::rc::Rc::clone(&ord_ids);
 
                                             view! {
                                                 <div
@@ -460,7 +460,7 @@ pub fn TimelineView(
                                                                         let show_head = !g.label.is_empty();
                                                                         let row_y_offset = if show_head { 38 } else { 0 };
                                                                         let group_count: usize = g.rows.iter().map(|r| r.boxes.len()).sum();
-                                                                        let ord = ord_for_bucket.clone();
+                                                                        let ord = std::rc::Rc::clone(&ord_for_bucket);
                                                                         view! {
                                                                             <div class="day-group" style=format!("top:{y_base}px;height:{}px", g.total_height)>
                                                                                 {show_head.then(|| view! {
@@ -476,7 +476,7 @@ pub fn TimelineView(
                                                                                     let iid_cls = it.id.clone();
                                                                                     let iid_chk = it.id.clone();
                                                                                     let is_stk = it.stack_count > 1;
-                                                                                    let ord2 = ord.clone();
+                                                                                    let ord2 = std::rc::Rc::clone(&ord);
                                                                                     let top_px = row_y_offset + bx.y;
                                                                                     view! {
                                                                                         <div
@@ -492,7 +492,7 @@ pub fn TimelineView(
                                                                                                 c
                                                                                             }
                                                                                             style=format!("left:{}px;top:{}px;width:{}px;height:{}px", bx.x, top_px, bx.width, bx.height)
-                                                                                            on:click=move |_| on_open_lightbox.run((iid_click.clone(), ord2.clone()))
+                                                                                            on:click=move |_| on_open_lightbox.run((iid_click.clone(), (*ord2).clone()))
                                                                                         >
                                                                                             <img src=it.thumb_url loading="lazy" decoding="async" alt="" />
                                                                                             <button

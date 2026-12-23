@@ -98,6 +98,14 @@ pub fn App() -> impl IntoView {
                     show_setup.set(true);
                 }
             }
+            if let Ok(cfg) = tauri_call::<serde_json::Value>("app_get_ui_audit_mode").await {
+                if cfg.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    if let Some(u) = cfg.get("diagUrl").and_then(|v| v.as_str()) {
+                        crate::set_sync_diag_url(u.to_string());
+                    }
+                    run_wkwebview_ui_audit().await;
+                }
+            }
         });
     });
 
@@ -590,4 +598,201 @@ pub fn App() -> impl IntoView {
             })}
         </div>
     }
+}
+
+async fn audit_sleep_ms(ms: i32) {
+    let p = js_sys::Promise::new(&mut |resolve, _| {
+        if let Some(w) = web_sys::window() {
+            let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
+        }
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(p).await;
+}
+
+fn audit_text(doc: &web_sys::Document, sel: &str) -> String {
+    doc.query_selector(sel)
+        .ok()
+        .flatten()
+        .and_then(|e| e.text_content())
+        .unwrap_or_default()
+}
+
+fn audit_count(doc: &web_sys::Document, sel: &str) -> usize {
+    doc.query_selector_all(sel).map(|n| n.length() as usize).unwrap_or(0)
+}
+
+fn audit_real_click(doc: &web_sys::Document, sel: &str) -> serde_json::Value {
+    let Some(el) = doc.query_selector(sel).ok().flatten() else {
+        return serde_json::json!({ "selector": sel, "found": false });
+    };
+    let rect = el.get_bounding_client_rect();
+    let cx = rect.left() + rect.width() * 0.5;
+    let cy = rect.top() + rect.height() * 0.5;
+    let hit = doc.element_from_point(cx as f32, cy as f32);
+    let hit_inside = hit
+        .as_ref()
+        .map(|h| el.contains(Some(h.unchecked_ref())))
+        .unwrap_or(false);
+    let hit_desc = hit
+        .as_ref()
+        .map(|h| {
+            let cls = h.get_attribute("class").unwrap_or_default();
+            format!("{}.{cls}", h.tag_name())
+        })
+        .unwrap_or_else(|| "none".to_string());
+    let target: web_sys::Element = hit.unwrap_or_else(|| el.clone());
+
+    for ev_name in ["mousedown", "mouseup", "click"] {
+        let init = web_sys::MouseEventInit::new();
+        init.set_bubbles(true);
+        init.set_cancelable(true);
+        init.set_button(0);
+        init.set_client_x(cx as i32);
+        init.set_client_y(cy as i32);
+        if let Ok(me) = web_sys::MouseEvent::new_with_mouse_event_init_dict(ev_name, &init) {
+            let _ = target.dispatch_event(&me);
+        }
+    }
+    serde_json::json!({
+        "selector": sel,
+        "found": true,
+        "w": rect.width().round(),
+        "h": rect.height().round(),
+        "hitInside": hit_inside,
+        "hitTarget": hit_desc,
+    })
+}
+
+async fn run_wkwebview_ui_audit() {
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    audit_sleep_ms(1400).await;
+    let _ = crate::tauri::tauri_invoke_unit(
+        "app_log_diag",
+        &serde_json::json!({ "kind": "audit", "message": "starting full WKWebView UI audit" }),
+    )
+    .await;
+
+    let steps: [(&str, i32); 22] = [
+        ("[data-testid='nav-utility-duplicates']", 1200),
+        ("[data-testid='nav-people']", 800),
+        ("[data-testid='nav-explore']", 600),
+        ("[data-testid='explore-tab-ask']", 400),
+        ("[data-testid='explore-tab-ai']", 600),
+        ("[data-testid='nav-places']", 900),
+        ("[data-testid='nav-albums']", 600),
+        ("[data-testid='nav-media-videos']", 500),
+        ("[data-testid='nav-media-portrait']", 500),
+        ("[data-testid='nav-media-screenshots']", 500),
+        ("[data-testid='nav-media-raw']", 500),
+        ("[data-testid='nav-utility-documents']", 500),
+        ("[data-testid='nav-utility-trash']", 500),
+        ("[data-testid='nav-drives']", 700),
+        ("[data-testid='drives-tab-phone']", 400),
+        ("[data-testid='drives-tab-arrange']", 400),
+        ("[data-testid='sidebar-help-btn']", 250),
+        ("[data-testid='nav-utilities']", 400),
+        ("[data-testid='sidebar-help-btn']", 250),
+        ("[data-testid='nav-bugs']", 600),
+        ("[data-testid='sidebar-help-btn']", 250),
+        ("[data-testid='nav-support']", 400),
+    ];
+
+    let mut trace = Vec::new();
+    let mut dup_show_more = serde_json::Value::Null;
+    let mut person_detail = serde_json::Value::Null;
+    for (sel, wait_ms) in steps {
+        let before = audit_text(&doc, ".ap-title");
+        let t0 = js_sys::Date::now();
+        let click_info = audit_real_click(&doc, sel);
+        audit_sleep_ms(wait_ms).await;
+        let dt_ms = (js_sys::Date::now() - t0).round();
+        let after = audit_text(&doc, ".ap-title");
+        let dup_cards = audit_count(&doc, ".dup-card");
+        let people_cards = audit_count(&doc, ".person-card");
+        let empty_cnt = audit_count(&doc, ".empty-state");
+        let has_fault = doc.get_element_by_id("fotosk-runtime-fault-banner").is_some();
+        let fault_text = audit_text(&doc, "#fotosk-runtime-fault-banner");
+        if sel == "[data-testid='nav-utility-duplicates']" && dup_cards > 0 {
+            let sm_click = audit_real_click(&doc, "[data-testid='dupes-show-more-btn']");
+            audit_sleep_ms(250).await;
+            let after_sm = audit_count(&doc, ".dup-card");
+            dup_show_more = serde_json::json!({
+                "click": sm_click,
+                "beforeCount": dup_cards,
+                "afterCount": after_sm,
+            });
+        }
+        if sel == "[data-testid='nav-people']" && people_cards > 0 {
+            let pc_click = audit_real_click(&doc, "[data-testid^='person-card-']");
+            audit_sleep_ms(400).await;
+            let detail_open = doc.query_selector("[data-testid='person-detail-view']").ok().flatten().is_some();
+            let back_click = audit_real_click(&doc, ".back-link");
+            audit_sleep_ms(250).await;
+            let grid_back = doc.query_selector("[data-testid='people-grid-view']").ok().flatten().is_some();
+            person_detail = serde_json::json!({
+                "cardClick": pc_click,
+                "detailOpen": detail_open,
+                "backClick": back_click,
+                "gridRestored": grid_back,
+            });
+        }
+        let rec = serde_json::json!({
+            "step": sel,
+            "click": click_info,
+            "before": before,
+            "after": after,
+            "dtMs": dt_ms,
+            "dupCards": dup_cards,
+            "peopleCards": people_cards,
+            "emptyStates": empty_cnt,
+            "hasFault": has_fault,
+            "faultText": fault_text,
+        });
+        crate::sync_diag("audit_step", &rec.to_string());
+        trace.push(rec);
+    }
+
+    // Test Library Diagnostics modal open & close
+    let _ = audit_real_click(&doc, "[data-testid='sidebar-help-btn']");
+    audit_sleep_ms(200).await;
+    let _ = audit_real_click(&doc, "[data-testid='diagnostics-btn']");
+    audit_sleep_ms(450).await;
+    let diag_open = doc.query_selector("[aria-label='Library Diagnostics']").ok().flatten().is_some();
+    let _ = audit_real_click(&doc, "[aria-label='Library Diagnostics'] .btn");
+    audit_sleep_ms(200).await;
+    let diag_closed = doc.query_selector("[aria-label='Library Diagnostics']").ok().flatten().is_none();
+
+    // Return to Library and test opening Lightbox + Inspector + Editor
+    let _ = audit_real_click(&doc, "[data-testid='nav-photos']");
+    audit_sleep_ms(900).await;
+    let lb_click = audit_real_click(&doc, "[data-testid^='tl-tile-']");
+    audit_sleep_ms(600).await;
+    let lb_open = doc.query_selector("[data-testid='lightbox-modal']").ok().flatten().is_some();
+    let _ = audit_real_click(&doc, "[data-testid='lightbox-info-btn']");
+    audit_sleep_ms(300).await;
+    let info_open = doc.query_selector("[data-testid='lightbox-info-panel']").ok().flatten().is_some();
+    let _ = audit_real_click(&doc, "[data-testid='lightbox-edit-btn']");
+    audit_sleep_ms(450).await;
+    let editor_open = doc.query_selector("[data-testid='photo-editor'], .ed-root").ok().flatten().is_some();
+
+    let report = serde_json::json!({
+        "steps": trace,
+        "dupShowMore": dup_show_more,
+        "personDetail": person_detail,
+        "diagnostics": { "diagOpen": diag_open, "diagClosed": diag_closed },
+        "lightbox": {
+            "tileClick": lb_click,
+            "lbOpen": lb_open,
+            "infoOpen": info_open,
+            "editorOpen": editor_open,
+        },
+        "finalFault": audit_text(&doc, "#fotosk-runtime-fault-banner"),
+    });
+    let _ = crate::tauri::tauri_invoke_unit(
+        "app_finish_ui_audit",
+        &serde_json::json!({ "report": report }),
+    )
+    .await;
 }

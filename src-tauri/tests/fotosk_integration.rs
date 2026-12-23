@@ -401,3 +401,77 @@ fn fts_strict_and_prevents_good_morning_matching_baked_goods() {
     assert_eq!(gm_prefix_cnt, 0);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dupes_list_groups_single_join_groups_cleanly_and_excludes_singletons() {
+    let dir = temp_test_dir("dupes_single_join");
+    let conn = open_library_db(&dir).expect("open_library_db");
+    conn.execute(
+        "INSERT INTO volumes (volume_id, display_name, fs_type, is_external, is_read_only, last_mount_path, is_online, last_seen_at)
+         VALUES ('v1', 'Photos', 'apfs', 0, 0, '/tmp', 1, 1000)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO watch_roots (root_id, volume_id, relative_root_path, label) VALUES ('r1', 'v1', '', 'Root')",
+        [],
+    )
+    .unwrap();
+
+    // Insert 200 duplicate stacks (2 members each), 1 singleton stack (trashed partner), and 1 burst stack (excluded).
+    conn.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    for g in 0..200 {
+        let sid = format!("s_{g:04}");
+        let top = format!("m_{g:04}_a");
+        for suffix in ["a", "b"] {
+            let mid = format!("m_{g:04}_{suffix}");
+            conn.execute(
+                "INSERT INTO media_items (
+                    media_id, volume_id, root_id, relative_path, filename, extension, sniffed_mime,
+                    media_type, size_bytes, fs_mtime_ns, partial_hash_xxh3, width, height, aspect_ratio,
+                    date_source, date_confidence, is_trashed, is_hidden_companion, presence_state, indexed_at
+                 ) VALUES (?1, 'v1', 'r1', ?2, ?2, '.jpg', 'image/jpeg', 'photo', 2048, 1, ?1, 100, 100, 1.0, 'exif', 1.0, 0, 0, 'online', 1000)",
+                rusqlite::params![mid, format!("{mid}.jpg")],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO media_stacks (stack_id, stack_type, top_pick_media_id, created_at) VALUES (?1, 'near_dup', ?2, ?3)",
+            rusqlite::params![sid, top, 10_000i64 - g as i64],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE media_items SET stack_id = ?1 WHERE media_id IN (?2, ?3)",
+            rusqlite::params![sid, format!("m_{g:04}_a"), format!("m_{g:04}_b")],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO media_items (
+            media_id, volume_id, root_id, relative_path, filename, extension, sniffed_mime,
+            media_type, size_bytes, fs_mtime_ns, partial_hash_xxh3, width, height, aspect_ratio,
+            date_source, date_confidence, is_trashed, is_hidden_companion, presence_state, indexed_at
+         ) VALUES ('m_sing_1', 'v1', 'r1', 'sing1.jpg', 'sing1.jpg', '.jpg', 'image/jpeg', 'photo', 100, 1, 'h', 10, 10, 1.0, 'exif', 1.0, 0, 0, 'online', 1000),
+                  ('m_sing_2', 'v1', 'r1', 'sing2.jpg', 'sing2.jpg', '.jpg', 'image/jpeg', 'photo', 100, 1, 'h', 10, 10, 1.0, 'exif', 1.0, 1, 0, 'online', 1000),
+                  ('m_b1', 'v1', 'r1', 'b1.jpg', 'b1.jpg', '.jpg', 'image/jpeg', 'photo', 100, 1, 'hb', 10, 10, 1.0, 'exif', 1.0, 0, 0, 'online', 1000),
+                  ('m_b2', 'v1', 'r1', 'b2.jpg', 'b2.jpg', '.jpg', 'image/jpeg', 'photo', 100, 1, 'hb2', 10, 10, 1.0, 'exif', 1.0, 0, 0, 'online', 1000)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO media_stacks (stack_id, stack_type, top_pick_media_id, created_at) VALUES ('s_singleton', 'exact_dup', 'm_sing_1', 99999), ('s_burst', 'burst', 'm_b1', 99999)",
+        [],
+    )
+    .unwrap();
+    conn.execute("UPDATE media_items SET stack_id = 's_singleton' WHERE media_id IN ('m_sing_1', 'm_sing_2')", []).unwrap();
+    conn.execute("UPDATE media_items SET stack_id = 's_burst' WHERE media_id IN ('m_b1', 'm_b2')", []).unwrap();
+    conn.execute_batch("COMMIT;").unwrap();
+
+    let groups = fotosk_lib::commands_drives::dupes_list_groups_conn(&conn, 41234, "tok")
+        .expect("dupes_list_groups_conn");
+    assert_eq!(groups.len(), 200);
+    assert_eq!(groups[0].stack_id, "s_0000");
+    assert_eq!(groups[0].members.len(), 2);
+    assert!(groups[0].members[0].thumb_url.contains("41234/media/m_0000_a"));
+    let _ = fs::remove_dir_all(&dir);
+}

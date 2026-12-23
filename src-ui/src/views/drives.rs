@@ -540,18 +540,25 @@ pub fn DuplicatesView(
     #[prop(into)] on_mutated: Callback<()>,
 ) -> impl IntoView {
     let groups = RwSignal::new(Vec::<DuplicateGroupRecord>::new());
+    let loading = RwSignal::new(true);
+    let load_error = RwSignal::new(None::<String>);
+    let visible_limit = RwSignal::new(60usize);
     let scan_status = RwSignal::new(None::<DedupeScanStatus>);
     let summary = RwSignal::new(None::<String>);
     let busy_stack = RwSignal::new(None::<String>);
 
     let reload = move || {
+        loading.set(true);
+        load_error.set(None);
         spawn_local(async move {
-            if let Ok(g) = tauri_call::<Vec<DuplicateGroupRecord>>("dupes_list_groups").await {
-                groups.set(g);
+            match tauri_call::<Vec<DuplicateGroupRecord>>("dupes_list_groups").await {
+                Ok(g) => groups.set(g),
+                Err(e) => load_error.set(Some(e)),
             }
             if let Ok(st) = tauri_call::<DedupeScanStatus>("dupes_get_scan_status").await {
                 scan_status.set(Some(st));
             }
+            loading.set(false);
         });
     };
 
@@ -575,7 +582,16 @@ pub fn DuplicatesView(
             <div class="page-head">
                 <div>
                     <h2>"Duplicates"</h2>
-                    <div class="muted">"Multi-core SHA-256 exact & visual similarity check"</div>
+                    <div class="muted">
+                        {move || {
+                            let n = groups.with(|v| v.len());
+                            if n > 0 {
+                                format!("{} duplicate & burst stacks · Multi-core SHA-256 & pHash", format_comma_int(n as i64))
+                            } else {
+                                "Multi-core SHA-256 exact & visual similarity check".to_string()
+                            }
+                        }}
+                    </div>
                 </div>
                 {move || {
                     let scanning = scan_status.get().map(|x| x.running).unwrap_or(false);
@@ -609,57 +625,85 @@ pub fn DuplicatesView(
                     }
                 })}
                 {move || summary.get().map(|m| view! { <div class="note good">{m}</div> })}
+                {move || load_error.get().map(|e| view! { <div class="note error">{format!("Failed to load duplicate stacks: {e}")}</div> })}
 
                 {move || {
                     let list = groups.get();
                     if list.is_empty() {
+                        if loading.get() {
+                            return view! { <div class="loading-box">"Loading duplicate stacks…"</div> }.into_any();
+                        }
                         return view! { <div class="empty-state">"No duplicate stacks flagged. Click “Scan Duplicates & Bursts” to check."</div> }.into_any();
                     }
-                    let flat: Vec<String> = list.iter().flat_map(|g| g.members.iter().map(|m| m.media_id.clone())).collect();
-                    list.into_iter().map(|g| {
-                        let st_type = g.stack_type.replace('_', " ").to_uppercase();
-                        let sid = g.stack_id.clone();
-                        let top = g.top_pick_media_id.clone();
-                        let flat2 = flat.clone();
-                        view! {
-                            <div class="dup-card">
-                                <div class="dup-type">{format!("{st_type} · {} items", g.members.len())}</div>
-                                <div class="dup-strip">
-                                    {g.members.into_iter().map(|m| {
-                                        let is_keep = m.media_id == top;
-                                        let mid_clk = m.media_id.clone();
-                                        let mid_keep = m.media_id.clone();
-                                        let sid2 = sid.clone();
-                                        let flat3 = flat2.clone();
-                                        view! {
-                                            <div class="dup-member">
-                                                <button type="button" data-testid=format!("dup-thumb-{}", m.media_id) class=if is_keep { "dup-thumb is-keeper" } else { "dup-thumb" } on:click=move |_| on_open_lightbox.run((mid_clk.clone(), flat3.clone()))>
-                                                    <img src=m.thumb_url alt=m.filename.clone() style="width:100%;height:100%;object-fit:cover;display:block" />
-                                                </button>
-                                                <div class="dup-name truncate">{m.filename}</div>
-                                                <button
-                                                    type="button"
-                                                    disabled=move || is_keep || busy_stack.get().is_some()
-                                                    class=if is_keep { "dup-pick is-keeper" } else { "dup-pick" }
-                                                    on:click=move |_| {
-                                                        let s_id = sid2.clone();
-                                                        let k_id = mid_keep.clone();
-                                                        busy_stack.set(Some(s_id.clone()));
-                                                        spawn_local(async move {
-                                                            let _ = tauri_invoke_unit("dupes_keep_pick", &serde_json::json!({ "stackId": s_id, "keeperId": k_id })).await;
-                                                            busy_stack.set(None);
-                                                            reload();
-                                                            on_mutated.run(());
-                                                        });
-                                                    }
-                                                >{if is_keep { "Top Pick" } else { "Set Top Pick" }}</button>
-                                            </div>
-                                        }
-                                    }).collect_view()}
+                    let total_groups = list.len();
+                    let cap = visible_limit.get().min(total_groups);
+                    let shown: Vec<DuplicateGroupRecord> = list.into_iter().take(cap).collect();
+                    let flat_rc = std::rc::Rc::new(
+                        shown
+                            .iter()
+                            .flat_map(|g| g.members.iter().map(|m| m.media_id.clone()))
+                            .collect::<Vec<String>>(),
+                    );
+                    view! {
+                        <>
+                            {shown.into_iter().map(|g| {
+                                let st_type = g.stack_type.replace('_', " ").to_uppercase();
+                                let sid = g.stack_id.clone();
+                                let top = g.top_pick_media_id.clone();
+                                let flat2 = std::rc::Rc::clone(&flat_rc);
+                                view! {
+                                    <div class="dup-card">
+                                        <div class="dup-type">{format!("{st_type} · {} items", g.members.len())}</div>
+                                        <div class="dup-strip">
+                                            {g.members.into_iter().map(|m| {
+                                                let is_keep = m.media_id == top;
+                                                let mid_clk = m.media_id.clone();
+                                                let mid_keep = m.media_id.clone();
+                                                let sid2 = sid.clone();
+                                                let flat3 = std::rc::Rc::clone(&flat2);
+                                                view! {
+                                                    <div class="dup-member">
+                                                        <button type="button" data-testid=format!("dup-thumb-{}", m.media_id) class=if is_keep { "dup-thumb is-keeper" } else { "dup-thumb" } on:click=move |_| on_open_lightbox.run((mid_clk.clone(), (*flat3).clone()))>
+                                                            <img src=m.thumb_url loading="lazy" decoding="async" alt=m.filename.clone() style="width:100%;height:100%;object-fit:cover;display:block" />
+                                                        </button>
+                                                        <div class="dup-name truncate">{m.filename}</div>
+                                                        <button
+                                                            type="button"
+                                                            disabled=move || is_keep || busy_stack.get().is_some()
+                                                            class=if is_keep { "dup-pick is-keeper" } else { "dup-pick" }
+                                                            on:click=move |_| {
+                                                                let s_id = sid2.clone();
+                                                                let k_id = mid_keep.clone();
+                                                                busy_stack.set(Some(s_id.clone()));
+                                                                spawn_local(async move {
+                                                                    let _ = tauri_invoke_unit("dupes_keep_pick", &serde_json::json!({ "stackId": s_id, "keeperId": k_id })).await;
+                                                                    busy_stack.set(None);
+                                                                    reload();
+                                                                    on_mutated.run(());
+                                                                });
+                                                            }
+                                                        >{if is_keep { "Top Pick" } else { "Set Top Pick" }}</button>
+                                                    </div>
+                                                }
+                                            }).collect_view()}
+                                        </div>
+                                    </div>
+                                }
+                            }).collect_view()}
+                            {(cap < total_groups).then(|| view! {
+                                <div style="display:flex;justify-content:center;padding:8px 0 20px">
+                                    <button
+                                        type="button"
+                                        data-testid="dupes-show-more-btn"
+                                        class="btn btn-sm"
+                                        on:click=move |_| visible_limit.update(|n| *n += 80)
+                                    >
+                                        {format!("Show More Stacks ({} / {})", format_comma_int(cap as i64), format_comma_int(total_groups as i64))}
+                                    </button>
                                 </div>
-                            </div>
-                        }
-                    }).collect_view().into_any()
+                            })}
+                        </>
+                    }.into_any()
                 }}
             </div>
         </div>

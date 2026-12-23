@@ -486,7 +486,7 @@ pub fn FolderAlbumDetailView(
                     return view! { <div class="loading-box">"Loading folder photos…"</div> }.into_any();
                 }
                 let list = items.get();
-                let ids: Vec<String> = list.iter().map(|i| i.id.clone()).collect();
+                let ids = std::rc::Rc::new(list.iter().map(|i| i.id.clone()).collect::<Vec<String>>());
                 if list.is_empty() {
                     return view! { <div class="empty-card">"No visible photos found in this folder."</div> }.into_any();
                 }
@@ -494,9 +494,9 @@ pub fn FolderAlbumDetailView(
                     <div class="person-grid">
                         {list.into_iter().map(|it| {
                             let iid = it.id.clone();
-                            let all_ids = ids.clone();
+                            let all_ids = std::rc::Rc::clone(&ids);
                             view! {
-                                <div class="tl-tile" on:click=move |_| on_open_lightbox.run((iid.clone(), all_ids.clone()))>
+                                <div class="tl-tile" on:click=move |_| on_open_lightbox.run((iid.clone(), (*all_ids).clone()))>
                                     <img src=it.thumb_url loading="lazy" alt="" />
                                     {it.is_offline.then(|| view! { <span class="badge-offline" title="Cached preview — drive offline"><Icon name="cloud" size=10 /></span> })}
                                     {it.is_fav.then(|| view! { <span class="badge-fav">"★"</span> })}
@@ -722,7 +722,7 @@ pub fn AlbumDetailView(
                     return view! { <div class="loading-box">"Loading album items…"</div> }.into_any();
                 }
                 let list = items.get();
-                let ids: Vec<String> = list.iter().map(|i| i.id.clone()).collect();
+                let ids = std::rc::Rc::new(list.iter().map(|i| i.id.clone()).collect::<Vec<String>>());
                 if list.is_empty() {
                     return view! {
                         <div class="empty-card">
@@ -736,12 +736,12 @@ pub fn AlbumDetailView(
                             let iid = it.id.clone();
                             let iid_sel = it.id.clone();
                             let iid_chk = it.id.clone();
-                            let all_ids = ids.clone();
+                            let all_ids = std::rc::Rc::clone(&ids);
                             let is_sel = move || selected.get().contains(&iid_chk);
                             view! {
                                 <div
                                     class=move || if is_sel() { "tl-tile is-selected" } else { "tl-tile" }
-                                    on:click=move |_| on_open_lightbox.run((iid.clone(), all_ids.clone()))
+                                    on:click=move |_| on_open_lightbox.run((iid.clone(), (*all_ids).clone()))
                                 >
                                     <img src=it.thumb_url loading="lazy" alt="" />
                                     <button

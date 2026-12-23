@@ -281,7 +281,7 @@ pub fn ExploreView(
                 {move || match tab.get() {
                     "categories" => {
                         if let Some(cat) = active_cat.get() {
-                            let ids: Vec<String> = cat.items.iter().map(|i| i.id.clone()).collect();
+                            let ids = std::rc::Rc::new(cat.items.iter().map(|i| i.id.clone()).collect::<Vec<String>>());
                             return view! {
                                 <div style="display:flex;flex-direction:column;gap:14px">
                                     <div class="sub-head">
@@ -293,9 +293,9 @@ pub fn ExploreView(
                                     <div class="person-grid">
                                         {cat.items.into_iter().map(|it| {
                                             let id = it.id.clone();
-                                            let ord = ids.clone();
+                                            let ord = std::rc::Rc::clone(&ids);
                                             view! {
-                                                <div class="tl-tile" on:click=move |_| on_open_lightbox.run((id.clone(), ord.clone()))>
+                                                <div class="tl-tile" on:click=move |_| on_open_lightbox.run((id.clone(), (*ord).clone()))>
                                                     <img src=it.thumb_url loading="lazy" alt="" />
                                                     {(it.media_type == "video").then(|| view! { <span class="badge-pill">"▶"</span> })}
                                                 </div>
@@ -547,7 +547,7 @@ pub fn ExploreView(
                                 })}
 
                                 {move || ask_result.get().map(|res| {
-                                    let ids: Vec<String> = res.citations.iter().map(|c| c.id.clone()).collect();
+                                    let ids = std::rc::Rc::new(res.citations.iter().map(|c| c.id.clone()).collect::<Vec<String>>());
                                     view! {
                                         <div class="ask-bubble">
                                             <span class="ask-avatar">"AI"</span>
@@ -565,9 +565,9 @@ pub fn ExploreView(
                                                     <div class="cite-grid" data-testid="ask-photos-grid" style="margin-top:10px">
                                                         {res.citations.into_iter().map(|hit| {
                                                             let hid = hit.id.clone();
-                                                            let ord = ids.clone();
+                                                            let ord = std::rc::Rc::clone(&ids);
                                                             view! {
-                                                                <button type="button" class="cite-card" on:click=move |_| on_open_lightbox.run((hid.clone(), ord.clone()))>
+                                                                <button type="button" class="cite-card" on:click=move |_| on_open_lightbox.run((hid.clone(), (*ord).clone()))>
                                                                     <img class="cite-thumb" loading="lazy" src=hit.thumb_url alt="" />
                                                                     <div class="cite-cap">{hit.snippet.unwrap_or(hit.match_kind)}</div>
                                                                 </button>
@@ -813,14 +813,14 @@ pub fn SearchView(
                     if list.is_empty() {
                         return view! { <div class="empty-card">"Try searching a place, year, person, or text inside a receipt."</div> }.into_any();
                     }
-                    let ids: Vec<String> = list.iter().map(|h| h.id.clone()).collect();
+                    let ids = std::rc::Rc::new(list.iter().map(|h| h.id.clone()).collect::<Vec<String>>());
                     view! {
                         <div class="cite-grid" data-testid="search-results-grid">
                             {list.into_iter().map(|h| {
                                 let hid = h.id.clone();
-                                let ord = ids.clone();
+                                let ord = std::rc::Rc::clone(&ids);
                                 view! {
-                                    <button type="button" class="cite-card" on:click=move |_| on_open_lightbox.run((hid.clone(), ord.clone()))>
+                                    <button type="button" class="cite-card" on:click=move |_| on_open_lightbox.run((hid.clone(), (*ord).clone()))>
                                         <img class="cite-thumb" loading="lazy" src=h.thumb_url alt="" />
                                         <div class="cite-cap">{h.snippet.unwrap_or(h.match_kind)}</div>
                                     </button>

@@ -2010,3 +2010,45 @@ pub fn app_open_external_url(url: String) -> Result<Value, String> {
     #[cfg(not(target_os = "macos"))]
     Ok(json!({ "ok": false }))
 }
+
+#[tauri::command]
+pub fn app_log_diag(state: State<'_, AppState>, kind: String, message: String) -> Result<(), String> {
+    let line = format!("[{}] [{}] {}\n", Utc::now().to_rfc3339(), kind, message);
+    eprintln!("[FOTOSK UI {kind}] {message}");
+    let p = state.app_support_dir.join("ui-runtime.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        use std::io::Write;
+        let _ = f.write_all(line.as_bytes());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn app_get_ui_audit_mode(state: State<'_, AppState>) -> serde_json::Value {
+    let enabled = std::env::var("GPHOTOS_UI_AUDIT").ok().as_deref() == Some("1");
+    let diag_url = if enabled {
+        let dport = std::fs::read_to_string(std::env::temp_dir().join("fotosk-diag-port.txt"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u16>().ok())
+            .unwrap_or(state.media_port);
+        serde_json::Value::String(format!("http://127.0.0.1:{dport}/diag?token={}", state.media_token))
+    } else {
+        serde_json::Value::Null
+    };
+    json!({ "enabled": enabled, "diagUrl": diag_url })
+}
+
+#[tauri::command]
+pub fn app_finish_ui_audit(state: State<'_, AppState>, report: Value) -> Result<(), String> {
+    let p = state.app_support_dir.join("ui-audit.json");
+    let pretty = serde_json::to_string_pretty(&report).unwrap_or_else(|_| report.to_string());
+    let _ = std::fs::write(&p, &pretty);
+    println!("UI_AUDIT_REPORT={pretty}");
+    if std::env::var("GPHOTOS_UI_AUDIT").ok().as_deref() == Some("1") {
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            std::process::exit(0);
+        });
+    }
+    Ok(())
+}

@@ -64,11 +64,11 @@ pub fn PeopleGridView(
             {move || {
                 if let Some(sid) = selected_id.get() {
                     if let Some(cluster) = clusters.get_untracked().into_iter().find(|c| c.cluster_id == sid) {
-                        let all = clusters.get_untracked();
+                        let has_other_people = clusters.with_untracked(|v| v.len() > 1);
                         return view! {
                             <PersonDetailView
                                 cluster=cluster
-                                all_clusters=all
+                                has_other_people=has_other_people
                                 on_back=move |_| { selected_id.set(None); reload(); }
                                 on_updated=move |focus| {
                                     reload();
@@ -332,7 +332,7 @@ pub fn PeopleGridView(
 #[component]
 fn PersonDetailView(
     cluster: PersonClusterRecord,
-    all_clusters: Vec<PersonClusterRecord>,
+    has_other_people: bool,
     #[prop(into)] on_back: Callback<()>,
     #[prop(into)] on_updated: Callback<Option<String>>,
     #[prop(into)] on_open_lightbox: Callback<(String, Vec<String>)>,
@@ -426,7 +426,7 @@ fn PersonDetailView(
                     <button type="button" class=move || if tab.get() == "faces" { "pill is-active" } else { "pill" } on:click=move |_| tab.set("faces")>
                         {move || format!("Review Faces ({})", faces.get().len())}
                     </button>
-                    {(all_clusters.len() > 1).then(|| view! {
+                    {has_other_people.then(|| view! {
                         <button
                             type="button"
                             data-testid="open-merge-picker-btn"
@@ -508,18 +508,18 @@ fn PersonDetailView(
                 }.into_any()
             } else {
                 let list = items.get();
-                let ids: Vec<String> = list.iter().map(|i| i.id.clone()).collect();
+                let ids = std::rc::Rc::new(list.iter().map(|i| i.id.clone()).collect::<Vec<String>>());
                 let (rows, total_h) = pack_justified_rows(&list, 920.0, 200.0, 4.0, TimelineGridMode::Ar);
                 view! {
                     <div class="justified-canvas" style=format!("position:relative;height:{total_h}px;width:100%")>
                         {rows.into_iter().flat_map(|r| r.boxes).map(move |bx| {
                             let id = bx.item.id.clone();
-                            let ord = ids.clone();
+                            let ord = std::rc::Rc::clone(&ids);
                             view! {
                                 <div
                                     class="photo-tile"
                                     style=format!("left:{}px;top:{}px;width:{}px;height:{}px;border-radius:8px", bx.x, bx.y, bx.width, bx.height)
-                                    on:click=move |_| on_open_lightbox.run((id.clone(), ord.clone()))
+                                    on:click=move |_| on_open_lightbox.run((id.clone(), (*ord).clone()))
                                 >
                                     <img src=bx.item.thumb_url loading="lazy" alt="" />
                                 </div>
