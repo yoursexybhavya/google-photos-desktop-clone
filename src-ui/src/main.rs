@@ -2,6 +2,7 @@
 
 mod app;
 mod components;
+mod crystal_motion;
 mod icons;
 mod models;
 mod selection;

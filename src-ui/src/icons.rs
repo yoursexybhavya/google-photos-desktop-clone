@@ -103,6 +103,8 @@ pub fn Icon(
         "chevronsUpDown" => r#"<path d="M8.5 10L12 6.5 15.5 10"/><path d="M8.5 14L12 17.5 15.5 14"/>"#,
         "raw" => r#"<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M6.5 14.5v-5h2.2a1.4 1.4 0 0 1 0 2.8H6.5m2.3 0 1.4 2.2"/><path d="M12.5 14.5 14 9.5l1.5 5m-2.4-1.6h1.8"/>"#,
         "edit" => r#"<line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="2" fill="currentColor" stroke="none"/><circle cx="10" cy="18" r="2" fill="currentColor" stroke="none"/>"#,
+        "keyboard" => r#"<rect x="3" y="6.5" width="18" height="11" rx="2.2"/><path d="M6.5 10h.01M9.5 10h.01M12.5 10h.01M15.5 10h.01M18 10h.01M7 13.6h.01M10 13.6h.01M13 13.6h.01M16 13.6h1.5"/>"#,
+        "stop" => r#"<rect x="7" y="7" width="10" height="10" rx="1.8"/>"#,
         _ => "",
     };
     view! {

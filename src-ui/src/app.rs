@@ -4,8 +4,9 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::components::{
-    DiagnosticsModal, KeyboardShortcutsModal, SetupGuideModal, SlideshowModal, WindowTrafficLights,
+    DiagnosticsModal, KeyboardShortcutsModal, SetupGuideModal, SlideshowModal,
 };
+use crate::crystal_motion::{use_crystal_band, use_crystal_footer, Preset, Slot};
 use crate::icons::Icon;
 use crate::models::{
     AppStatusSnapshot, DedupeScanStatus, DrivesSnapshot, FaceScanStatus, FolderAlbumRecord,
@@ -45,6 +46,12 @@ pub fn App() -> impl IntoView {
     let search_input_ref = NodeRef::<leptos::html::Input>::new();
 
     let sidebar_collapsed = RwSignal::new(false);
+    let content_inset = RwSignal::new(false);
+    let rail_slot = RwSignal::new(Slot::LeftMid);
+    let topbar_ref = NodeRef::<leptos::html::Header>::new();
+    let dock_ref = NodeRef::<leptos::html::Footer>::new();
+    let _topbar_island = use_crystal_band(topbar_ref, Preset::Top, Slot::TopCenter, "fotosk.crystal.topbar", None);
+    let _dock_island = use_crystal_footer(dock_ref, Preset::Bottom, Slot::BottomCenter, "fotosk.crystal.dock", None);
     let is_fullscreen = RwSignal::new(false);
     let theme = RwSignal::new(get_initial_theme());
     set_root_theme(&theme.get_untracked());
@@ -363,8 +370,9 @@ pub fn App() -> impl IntoView {
 
     view! {
         <div
+            id="app"
             class=move || {
-                let mut cls = String::from("app");
+                let mut cls = String::from("fc-root fc-app app");
                 if sidebar_collapsed.get() {
                     cls.push_str(" side-collapsed");
                 }
@@ -373,213 +381,19 @@ pub fn App() -> impl IntoView {
                 }
                 cls
             }
+            data-rail-slot=move || rail_slot.get().id()
+            data-rail-collapsed=move || if sidebar_collapsed.get() { "true" } else { "false" }
+            data-content-inset=move || if content_inset.get() { "true" } else { "false" }
         >
-            <header class="app-header" data-tauri-drag-region="">
-                <div class="studio-header-left" data-tauri-drag-region="">
-                    <WindowTrafficLights />
-                    <button
-                        type="button"
-                        data-testid="toggle-sidebar-btn"
-                        class="ap-side-toggle"
-                        title=r"Toggle Sidebar (Cmd+\)"
-                        on:click=move |_| sidebar_collapsed.update(|v| *v = !*v)
-                    >
-                        <Icon name="sidebar" size=15 />
-                    </button>
-                    <div class="ap-title-block">
-                        <div class="ap-title">{header_title}</div>
-                        <div class="ap-meta-slot">
-                            {move || app_status.get().map(|st| view! {
-                                <span class="timeline-meta tnum">
-                                    {format!("{} items · {}/{} drives", format_comma_int(st.media_count), st.online_volumes_count, st.volumes_count)}
-                                </span>
-                            })}
-                        </div>
-                    </div>
-                </div>
+            <a class="fc-skip" href="#canvas">"Skip to photos"</a>
+            <div class="fc-canvas-grain" aria-hidden="true" />
+            <div class="fc-win-drag" data-tauri-drag-region="" aria-hidden="true" />
+            <div class="fc-sr-only" aria-live="polite">
+                {move || format!("Navigation rail · {}", rail_slot.get().label())}
+            </div>
 
-                {move || (nav.get() == NavSection::Photos).then(|| view! {
-                    <div class="ap-tools-slot">
-                        <div class="ap-tools-cluster">
-                            <div class="timeline-segmented ap-pill" role="tablist" aria-label="Timeline granularity">
-                                {[
-                                    (TimelineBrowseLevel::Years, "Years"),
-                                    (TimelineBrowseLevel::Months, "Months"),
-                                    (TimelineBrowseLevel::Days, "Days"),
-                                    (TimelineBrowseLevel::All, "All Photos"),
-                                ].into_iter().map(|(lvl, lbl)| view! {
-                                    <button
-                                        type="button"
-                                        role="tab"
-                                        aria-selected=move || if browse_level.get() == lvl { "true" } else { "false" }
-                                        class=move || if browse_level.get() == lvl { "is-active" } else { "" }
-                                        on:click=move |_| browse_level.set(lvl)
-                                    >{lbl}</button>
-                                }).collect_view()}
-                            </div>
-
-                            <div class="ap-pill ap-zoom-pill">
-                                <button
-                                    type="button"
-                                    class="ap-zoom-btn"
-                                    aria-label="Zoom out"
-                                    on:click=move |_| row_height.update(|h| *h = (*h - 24.0).max(96.0))
-                                >"−"</button>
-                                <label class="zoom-label">
-                                    <input
-                                        type="range"
-                                        min="96"
-                                        max="280"
-                                        step="12"
-                                        prop:value=move || row_height.get()
-                                        on:input=move |ev| {
-                                            if let Ok(v) = event_target_value(&ev).parse::<f64>() {
-                                                row_height.set(v);
-                                            }
-                                        }
-                                        aria-label="Grid thumbnail size"
-                                    />
-                                </label>
-                                <button
-                                    type="button"
-                                    class="ap-zoom-btn"
-                                    aria-label="Zoom in"
-                                    on:click=move |_| row_height.update(|h| *h = (*h + 24.0).min(280.0))
-                                >"+"</button>
-                            </div>
-
-                            <div class="ap-pill ap-actions-pill">
-                                <button
-                                    type="button"
-                                    class=move || if grid_mode.get() == TimelineGridMode::Square { "ap-icon-btn timeline-grid-toggle is-square" } else { "ap-icon-btn timeline-grid-toggle" }
-                                    title="Toggle Aspect Ratio vs Square Grid"
-                                    on:click=move |_| grid_mode.update(|g| *g = if *g == TimelineGridMode::Ar { TimelineGridMode::Square } else { TimelineGridMode::Ar })
-                                >
-                                    <Icon name=if grid_mode.get() == TimelineGridMode::Ar { "aspectRect" } else { "apps" } size=14 />
-                                </button>
-                                <select
-                                    data-testid="timeline-sort-select"
-                                    class="ap-tools-select"
-                                    aria-label="Sort order"
-                                    title="Sort photos"
-                                    prop:value=move || b_sort.sort_mode.get()
-                                    on:change=move |ev| b_sort.sort_mode.set(event_target_value(&ev))
-                                >
-                                    <option value="newest">"Newest"</option>
-                                    <option value="oldest">"Oldest"</option>
-                                    <option value="filename">"A–Z Name"</option>
-                                </select>
-                                <select
-                                    data-testid="timeline-subfilter-select"
-                                    class="ap-tools-select"
-                                    aria-label="Filter items"
-                                    title="Filter media type"
-                                    prop:value=move || b_sub.sub_filter.get()
-                                    on:change=move |ev| b_sub.sub_filter.set(event_target_value(&ev))
-                                >
-                                    <option value="all">"All Items"</option>
-                                    <option value="photos">"Photos Only"</option>
-                                    <option value="videos">"Videos Only"</option>
-                                    <option value="favorites">"Favorites"</option>
-                                    <option value="edited">"Edited"</option>
-                                </select>
-                            </div>
-                        </div>
-                    </div>
-                })}
-
-                <div class="studio-header-right">
-                    {move || b_select.grid_supports_select.get().then(|| view! {
-                        <button
-                            type="button"
-                            data-testid="toggle-select-mode-btn"
-                            class=move || if b_toggle_sel.active_select_mode.get() { "ap-select-btn is-active" } else { "ap-select-btn" }
-                            title="Toggle Select Mode — click anywhere on photos or drag mouse across grid (Esc to exit)"
-                            on:click=move |_| {
-                                let cur = b_toggle_sel.active_select_mode.get_untracked();
-                                if cur {
-                                    if let Some(cb) = b_toggle_sel.on_clear.get_value() {
-                                        cb();
-                                    } else {
-                                        b_toggle_sel.active_select_mode.set(false);
-                                    }
-                                } else {
-                                    b_toggle_sel.active_select_mode.set(true);
-                                }
-                            }
-                        >
-                            <Icon name="check" size=13 />
-                            <span>{move || {
-                                let cnt = b_toggle_sel.has_selection_count.get();
-                                if b_toggle_sel.active_select_mode.get() {
-                                    if cnt > 0 { format!("Done ({cnt})") } else { "Done".to_string() }
-                                } else {
-                                    "Select".to_string()
-                                }
-                            }}</span>
-                        </button>
-                    })}
-                    <button
-                        type="button"
-                        data-testid="shortcuts-btn"
-                        class="ap-select-btn"
-                        title="Keyboard & Selection Shortcuts (?)"
-                        on:click=move |_| show_shortcuts.set(true)
-                    >"?"</button>
-                    <div class="search-wrap">
-                        <form
-                            class="search-pill"
-                            on:submit=move |ev| {
-                                ev.prevent_default();
-                                let q = search_input.get_untracked().trim().to_string();
-                                if !q.is_empty() {
-                                    search_query.set(q);
-                                    nav.set(NavSection::Search);
-                                }
-                            }
-                        >
-                            <Icon name="search" size=14 />
-                            <input
-                                node_ref=search_input_ref
-                                type="search"
-                                data-testid="global-search-input"
-                                placeholder="Search photos…"
-                                prop:value=move || search_input.get()
-                                on:input=move |ev| search_input.set(event_target_value(&ev))
-                            />
-                            <span class="kbd">"⌘F"</span>
-                        </form>
-                    </div>
-                </div>
-            </header>
-
-            <div class="app-body">
-                <AppleSidebar
-                    section=nav.read_only()
-                    photos_filter=filter.read_only()
-                    utilities_dup_mode=show_dupes.read_only()
-                    collapsed=sidebar_collapsed.read_only()
-                    theme=theme.read_only()
-                    on_select=Callback::new(move |(sec, opts): (NavSection, SidebarSelectOpts)| {
-                        if let Some(f) = opts.filter {
-                            navigate_to(sec, f);
-                        } else {
-                            maybe_auto_lock_hidden(sec, TimelineFilter::Library);
-                            nav.set(sec);
-                            active_album_id.set(None);
-                            active_folder.set(None);
-                            show_dupes.set(opts.duplicates);
-                        }
-                    })
-                    on_toggle_theme=Callback::new(move |_| {
-                        let next = if theme.get_untracked() == "dark" { "light" } else { "dark" };
-                        set_root_theme(next);
-                        theme.set(next.to_string());
-                    })
-                    on_diagnostics=Callback::new(move |_| show_diagnostics.set(true))
-                />
-
-                <main class="app-main">
+            <main class="fc-canvas" id="canvas" tabindex="-1">
+                <div class="fc-canvas__viewport">
                     {move || match nav.get() {
                         NavSection::Photos => view! {
                             <TimelineView
@@ -714,69 +528,403 @@ pub fn App() -> impl IntoView {
                             />
                         }.into_any(),
                     }}
-                </main>
-            </div>
+                </div>
+            </main>
 
-            {move || {
-                let mut tasks: Vec<(String, String, &'static str, i64)> = Vec::new();
-                let smart_running = bg_smart_scan.get().filter(|x| x.running);
-                if let Some(ss) = smart_running {
-                    let detail = if ss.total > 0 {
-                        format!("{} ({} / {})", ss.stage_label, format_comma_int(ss.processed), format_comma_int(ss.total))
-                    } else {
-                        ss.stage_label
-                    };
-                    tasks.push((
-                        format!("Smart Scan · {}/{}", ss.stage_index.max(1), ss.stage_total.max(4)),
-                        detail,
-                        "smart_scan_stop",
-                        ss.overall_pct,
-                    ));
-                } else {
-                    if let Some(t) = bg_tier_a.get().filter(|x| x.running) {
-                        let pct = if t.total > 0 { ((t.processed * 100) / t.total).clamp(0, 100) } else { 0 };
-                        tasks.push(("Scenes & Text".to_string(), format!("{} / {}", format_comma_int(t.processed), format_comma_int(t.total)), "ai_stop_tier_a", pct));
-                    }
-                    if let Some(p) = bg_people.get().filter(|x| x.running) {
-                        let pct = if p.total_online_eligible > 0 { ((p.scanned_online * 100) / p.total_online_eligible).clamp(0, 100) } else { 0 };
-                        tasks.push(("Faces & Pets".to_string(), format!("{} / {}", format_comma_int(p.scanned_online), format_comma_int(p.total_online_eligible)), "people_stop_scan", pct));
-                    }
-                    if let Some(d) = bg_dupes.get().filter(|x| x.running) {
-                        let pct = if d.total > 0 { ((d.processed * 100) / d.total).clamp(0, 100) } else { 0 };
-                        tasks.push(("Duplicates".to_string(), format!("{} / {}", format_comma_int(d.processed), format_comma_int(d.total)), "dupes_stop_scan", pct));
-                    }
-                    if let Some(r) = bg_rt.get().filter(|x| x.scanning) {
-                        tasks.push(("Drive Sync".to_string(), r.active_label.unwrap_or_else(|| "Syncing connected drives…".to_string()), "drives_stop_scan", -1));
-                    }
-                }
-                if let Some(c) = bg_cache.get().filter(|x| x.warming) {
-                    let pct = if c.warm_total > 0 { ((c.warm_processed * 100) / c.warm_total).clamp(0, 100) } else { 0 };
-                    tasks.push(("Offline Previews".to_string(), format!("{} / {}", format_comma_int(c.warm_processed), format_comma_int(c.warm_total)), "drives_stop_offline_cache", pct));
-                }
-                (!tasks.is_empty()).then(|| view! {
-                    <div class="bg-task-dock" data-testid="bg-task-dock">
-                        {tasks.into_iter().map(|(label, detail, stop_cmd, pct)| view! {
-                            <div class="bg-task-item">
-                                <div class="bg-task-row">
-                                    <span class="bg-task-title">{label}</span>
-                                    <span class="bg-task-meta tnum">{detail}</span>
+            <div class="fc-snap-layer" aria-hidden="true" />
+            <div class="fc-drag-shield" aria-hidden="true" />
+
+            <header
+                node_ref=topbar_ref
+                class="fc-topbar fc-glass"
+                id="topbar"
+                data-chrome="library"
+            >
+                <button
+                    type="button"
+                    class="fc-topbar__drag"
+                    data-drag-handle=""
+                    title="Move top control capsule"
+                    aria-label="Move top toolbar"
+                >
+                    <span />
+                </button>
+                <button
+                    type="button"
+                    data-testid="toggle-sidebar-btn"
+                    class="fc-icon-btn fc-topbar__summon"
+                    title=r"Toggle compact sidebar rail (Cmd+\)"
+                    aria-label="Toggle sidebar"
+                    on:click=move |_| sidebar_collapsed.update(|v| *v = !*v)
+                >
+                    <Icon name="sidebar" size=13 />
+                </button>
+
+                {move || if nav.get() == NavSection::Photos {
+                    view! {
+                        <>
+                            <span class="ap-title fc-sr-only">{header_title}</span>
+                            <div class="fc-seg timeline-segmented" role="tablist" aria-label="Timeline granularity">
+                                {[
+                                    (TimelineBrowseLevel::Years, "Years"),
+                                    (TimelineBrowseLevel::Months, "Months"),
+                                    (TimelineBrowseLevel::Days, "Days"),
+                                    (TimelineBrowseLevel::All, "All Photos"),
+                                ].into_iter().map(|(lvl, lbl)| view! {
                                     <button
                                         type="button"
-                                        class="btn btn-xs btn-danger"
-                                        on:click=move |_| spawn_local(async move { let _ = tauri_call_unit(stop_cmd).await; })
-                                    >"Stop"</button>
-                                </div>
-                                <div class="psc-bar">
-                                    <div
-                                        class=if pct < 0 { "psc-fill is-active is-indeterminate" } else { "psc-fill is-active" }
-                                        style=if pct < 0 { String::new() } else { format!("width:{}%", pct.max(3)) }
-                                    />
-                                </div>
+                                        role="tab"
+                                        aria-selected=move || if browse_level.get() == lvl { "true" } else { "false" }
+                                        class=move || if browse_level.get() == lvl { "is-active" } else { "" }
+                                        on:click=move |_| browse_level.set(lvl)
+                                    >{lbl}</button>
+                                }).collect_view()}
                             </div>
-                        }).collect_view()}
-                    </div>
+
+                            <hr class="fc-divider-vertical" />
+
+                            <div class="fc-zoom">
+                                <button
+                                    type="button"
+                                    class="fc-btn fc-btn--icon fc-btn--sm fc-btn--ghost"
+                                    aria-label="Smaller thumbnails"
+                                    title="Smaller thumbnails (Cmd+-)"
+                                    on:click=move |_| row_height.update(|h| *h = (*h - 24.0).max(96.0))
+                                >
+                                    <Icon name="photos" size=12 />
+                                </button>
+                                <input
+                                    class="fc-slider"
+                                    type="range"
+                                    min="96"
+                                    max="280"
+                                    step="12"
+                                    prop:value=move || row_height.get()
+                                    style=move || format!("--slider-fill:{:.1}%", ((row_height.get() - 96.0) / 184.0 * 100.0).clamp(0.0, 100.0))
+                                    on:input=move |ev| {
+                                        if let Ok(v) = event_target_value(&ev).parse::<f64>() {
+                                            row_height.set(v);
+                                        }
+                                    }
+                                    aria-label="Grid thumbnail size"
+                                />
+                                <button
+                                    type="button"
+                                    class=move || if grid_mode.get() == TimelineGridMode::Square { "fc-btn fc-btn--icon fc-btn--sm is-on timeline-grid-toggle is-square" } else { "fc-btn fc-btn--icon fc-btn--sm fc-btn--ghost timeline-grid-toggle" }
+                                    aria-label="Toggle Aspect Ratio vs Square Grid"
+                                    title="Toggle Aspect Ratio vs Square Grid"
+                                    on:click=move |_| grid_mode.update(|g| *g = if *g == TimelineGridMode::Ar { TimelineGridMode::Square } else { TimelineGridMode::Ar })
+                                >
+                                    <Icon name=if grid_mode.get() == TimelineGridMode::Ar { "aspectRect" } else { "apps" } size=12 />
+                                </button>
+                            </div>
+
+                            <hr class="fc-divider-vertical" />
+
+                            <select
+                                data-testid="timeline-sort-select"
+                                class="fc-topbar-select"
+                                aria-label="Sort order"
+                                title="Sort photos"
+                                prop:value=move || b_sort.sort_mode.get()
+                                on:change=move |ev| b_sort.sort_mode.set(event_target_value(&ev))
+                            >
+                                <option value="newest">"Newest"</option>
+                                <option value="oldest">"Oldest"</option>
+                                <option value="filename">"A–Z"</option>
+                            </select>
+                            <select
+                                data-testid="timeline-subfilter-select"
+                                class="fc-topbar-select"
+                                aria-label="Filter items"
+                                title="Filter media type"
+                                prop:value=move || b_sub.sub_filter.get()
+                                on:change=move |ev| b_sub.sub_filter.set(event_target_value(&ev))
+                            >
+                                <option value="all">"All"</option>
+                                <option value="photos">"Photos"</option>
+                                <option value="videos">"Videos"</option>
+                                <option value="favorites">"Favorites"</option>
+                                <option value="edited">"Edited"</option>
+                            </select>
+                        </>
+                    }.into_any()
+                } else {
+                    view! {
+                        <div class="fc-topbar__ctx">
+                            <span class="ap-title fc-topbar__view">{header_title}</span>
+                            {move || app_status.get().map(|st| view! {
+                                <span class="fc-topbar__count tnum">
+                                    {format!("{} · {}/{} drives", format_comma_int(st.media_count), st.online_volumes_count, st.volumes_count)}
+                                </span>
+                            })}
+                        </div>
+                    }.into_any()
+                }}
+
+                {move || b_select.grid_supports_select.get().then(|| view! {
+                    <button
+                        type="button"
+                        data-testid="toggle-select-mode-btn"
+                        class=move || if b_toggle_sel.active_select_mode.get() { "fc-topbar__action is-active" } else { "fc-topbar__action" }
+                        title="Select photos (click or drag across grid · Esc to cancel)"
+                        on:click=move |_| {
+                            let cur = b_toggle_sel.active_select_mode.get_untracked();
+                            if cur {
+                                if let Some(cb) = b_toggle_sel.on_clear.get_value() {
+                                    cb();
+                                } else {
+                                    b_toggle_sel.active_select_mode.set(false);
+                                }
+                            } else {
+                                b_toggle_sel.active_select_mode.set(true);
+                            }
+                        }
+                    >
+                        {move || {
+                            let cnt = b_toggle_sel.has_selection_count.get();
+                            if b_toggle_sel.active_select_mode.get() {
+                                if cnt > 0 { format!("Done ({cnt})") } else { "Done".to_string() }
+                            } else {
+                                "Select".to_string()
+                            }
+                        }}
+                    </button>
+                })}
+
+                <button
+                    type="button"
+                    data-testid="shortcuts-btn"
+                    class="fc-icon-btn"
+                    style="width:24px;height:24px;font-size:11px;font-weight:600"
+                    title="Keyboard & Selection Shortcuts (?)"
+                    on:click=move |_| show_shortcuts.set(true)
+                >"?"</button>
+
+                <form
+                    class="fc-field fc-search"
+                    on:submit=move |ev| {
+                        ev.prevent_default();
+                        let q = search_input.get_untracked().trim().to_string();
+                        if !q.is_empty() {
+                            search_query.set(q);
+                            nav.set(NavSection::Search);
+                        }
+                    }
+                >
+                    <span class="fc-field__icon"><Icon name="search" size=12 /></span>
+                    <input
+                        node_ref=search_input_ref
+                        type="search"
+                        data-testid="global-search-input"
+                        placeholder="Search…"
+                        aria-label="Search library"
+                        prop:value=move || search_input.get()
+                        on:input=move |ev| search_input.set(event_target_value(&ev))
+                    />
+                    <span class="fc-search__hint"><kbd class="fc-kbd">"⌘F"</kbd></span>
+                </form>
+            </header>
+
+            <AppleSidebar
+                section=nav.read_only()
+                photos_filter=filter.read_only()
+                utilities_dup_mode=show_dupes.read_only()
+                collapsed=sidebar_collapsed.read_only()
+                theme=theme.read_only()
+                rail_slot=rail_slot
+                content_inset=content_inset
+                on_select=Callback::new(move |(sec, opts): (NavSection, SidebarSelectOpts)| {
+                    if let Some(f) = opts.filter {
+                        navigate_to(sec, f);
+                    } else {
+                        maybe_auto_lock_hidden(sec, TimelineFilter::Library);
+                        nav.set(sec);
+                        active_album_id.set(None);
+                        active_folder.set(None);
+                        show_dupes.set(opts.duplicates);
+                    }
                 })
-            }}
+                on_toggle_theme=Callback::new(move |_| {
+                    let next = if theme.get_untracked() == "dark" { "light" } else { "dark" };
+                    set_root_theme(next);
+                    theme.set(next.to_string());
+                })
+                on_diagnostics=Callback::new(move |_| show_diagnostics.set(true))
+                on_show_shortcuts=Callback::new(move |_| show_shortcuts.set(true))
+                on_show_setup=Callback::new(move |_| show_setup.set(true))
+            />
+
+            <footer node_ref=dock_ref class="fc-dock fc-glass" id="dock" data-testid="smart-scan-dock" aria-label="Smart Scan">
+                <span class="fc-dock__grip" data-drag-handle="" title="Move bottom dock" aria-hidden="true">
+                    <span />
+                </span>
+                {move || {
+                    let ss = bg_smart_scan.get();
+                    let ss_run = ss.as_ref().is_some_and(|x| x.running);
+                    let sub_run = bg_tier_a.get().is_some_and(|x| x.running)
+                        || bg_people.get().is_some_and(|x| x.running)
+                        || bg_dupes.get().is_some_and(|x| x.running)
+                        || bg_rt.get().is_some_and(|x| x.scanning);
+                    let running = ss_run || sub_run;
+                    let pct = ss.as_ref().map(|x| x.overall_pct).unwrap_or(0);
+                    view! {
+                        <button
+                            type="button"
+                            data-testid="smart-scan-btn"
+                            class="fc-scan"
+                            data-running=if running { "true" } else { "false" }
+                            title="One click: sync connected drives, index scenes & text, detect faces, and check duplicates"
+                            on:click=move |_| {
+                                spawn_local(async move {
+                                    if running {
+                                        if let Ok(st) = tauri_call::<SmartScanStatus>("smart_scan_stop").await {
+                                            bg_smart_scan.set(Some(st));
+                                        }
+                                        let _ = tauri_call_unit("drives_stop_scan").await;
+                                        let _ = tauri_call_unit("ai_stop_tier_a").await;
+                                        let _ = tauri_call_unit("people_stop_scan").await;
+                                        let _ = tauri_call_unit("dupes_stop_scan").await;
+                                    } else {
+                                        let _ = tauri_call_unit("smart_scan_run").await;
+                                    }
+                                });
+                            }
+                        >
+                            <Icon name=if running { "stop" } else { "scan" } size=13 />
+                            <span>{if running { "Stop Scan" } else { "Smart Scan" }}</span>
+                            {running.then(|| view! { <span class="fc-scan__pct tnum">{format!("{pct}%")}</span> })}
+                        </button>
+                    }
+                }}
+
+                <ol class="fc-pipeline" aria-label="Pipeline stages">
+                    {move || {
+                        let ss = bg_smart_scan.get();
+                        let stg_idx = ss.as_ref().filter(|s| s.running).map(|s| s.stage_index).unwrap_or(0);
+                        let ss_done = ss.as_ref().is_some_and(|s| s.done && !s.running && !s.cancelled);
+                        let rt_on = bg_rt.get().is_some_and(|x| x.scanning);
+                        let ai_t = bg_tier_a.get();
+                        let ai_on = ai_t.as_ref().is_some_and(|x| x.running);
+                        let ai_pct = ai_t.as_ref().filter(|x| x.total > 0).map(|x| ((x.processed * 100) / x.total).clamp(0, 100)).unwrap_or(0);
+                        let ppl = bg_people.get();
+                        let ppl_on = ppl.as_ref().is_some_and(|x| x.running);
+                        let ppl_pct = ppl.as_ref().filter(|x| x.total_online_eligible > 0).map(|x| ((x.scanned_online * 100) / x.total_online_eligible).clamp(0, 100)).unwrap_or(0);
+                        let dup = bg_dupes.get();
+                        let dup_on = dup.as_ref().is_some_and(|x| x.running);
+                        let dup_pct = dup.as_ref().filter(|x| x.total > 0).map(|x| ((x.processed * 100) / x.total).clamp(0, 100)).unwrap_or(0);
+                        let ss_pct = ss.as_ref().map(|x| x.overall_pct.clamp(0, 100)).unwrap_or(0);
+
+                        let d_act = stg_idx == 1 || rt_on;
+                        let s_act = stg_idx == 2 || ai_on;
+                        let p_act = stg_idx == 3 || ppl_on;
+                        let u_act = stg_idx == 4 || dup_on;
+
+                        let d_done = ss_done || stg_idx > 1 || (!rt_on && drives_snap.get().volumes.iter().any(|v| v.is_online));
+                        let s_done = ss_done || stg_idx > 2 || ai_t.as_ref().is_some_and(|x| !x.running && x.done);
+                        let p_done = ss_done || stg_idx > 3 || ppl.as_ref().is_some_and(|x| !x.running && x.remaining_online == 0 && x.total_online_eligible > 0);
+                        let u_done = ss_done || dup.as_ref().is_some_and(|x| !x.running && x.done);
+
+                        view! {
+                            <>
+                                <li>
+                                    <button type="button"
+                                        class=if d_act { "fc-stage is-active" } else if d_done { "fc-stage is-done" } else { "fc-stage" }
+                                        on:click=move |_| navigate_to(NavSection::Drives, TimelineFilter::Library)
+                                        title="Open Drives & Devices"
+                                    >
+                                        <span class="fc-stage__icon"><Icon name="drives" size=13 /></span>
+                                        <span class="fc-stage__label">"Drives"</span>
+                                        <span class="fc-stage__bar"><i style=format!("--pct:{}%", if d_act { ss_pct.max(25) } else if d_done { 100 } else { 0 }) /></span>
+                                    </button>
+                                </li>
+                                <li>
+                                    <button type="button"
+                                        class=if s_act { "fc-stage is-active" } else if s_done { "fc-stage is-done" } else { "fc-stage" }
+                                        on:click=move |_| navigate_to(NavSection::Explore, TimelineFilter::Library)
+                                        title="Open Explore & Scenes"
+                                    >
+                                        <span class="fc-stage__icon"><Icon name="photos" size=13 /></span>
+                                        <span class="fc-stage__label">"Scenes"</span>
+                                        <span class="fc-stage__bar"><i style=format!("--pct:{}%", if s_act { ai_pct.max(ss_pct).max(12) } else if s_done { 100 } else { 0 }) /></span>
+                                    </button>
+                                </li>
+                                <li>
+                                    <button type="button"
+                                        class=if p_act { "fc-stage is-active" } else if p_done { "fc-stage is-done" } else { "fc-stage" }
+                                        on:click=move |_| navigate_to(NavSection::People, TimelineFilter::Library)
+                                        title="Open People & Pets"
+                                    >
+                                        <span class="fc-stage__icon"><Icon name="people" size=13 /></span>
+                                        <span class="fc-stage__label">"Faces"</span>
+                                        <span class="fc-stage__bar"><i style=format!("--pct:{}%", if p_act { ppl_pct.max(ss_pct).max(12) } else if p_done { 100 } else { 0 }) /></span>
+                                    </button>
+                                </li>
+                                <li>
+                                    <button type="button"
+                                        class=if u_act { "fc-stage is-active" } else if u_done { "fc-stage is-done" } else { "fc-stage" }
+                                        on:click=move |_| {
+                                            maybe_auto_lock_hidden(NavSection::Utilities, TimelineFilter::Library);
+                                            nav.set(NavSection::Utilities);
+                                            show_dupes.set(true);
+                                        }
+                                        title="Open Duplicates"
+                                    >
+                                        <span class="fc-stage__icon"><Icon name="copy" size=13 /></span>
+                                        <span class="fc-stage__label">"Dupes"</span>
+                                        <span class="fc-stage__bar"><i style=format!("--pct:{}%", if u_act { dup_pct.max(ss_pct).max(12) } else if u_done { 100 } else { 0 }) /></span>
+                                    </button>
+                                </li>
+                            </>
+                        }
+                    }}
+                </ol>
+
+                {move || {
+                    let ss = bg_smart_scan.get();
+                    let cache_warm = bg_cache.get().filter(|c| c.warming);
+                    let online_cnt = app_status.get().map(|s| s.online_volumes_count).unwrap_or_else(|| {
+                        drives_snap.get().volumes.iter().filter(|v| v.is_online && v.is_external).count() as i64
+                    });
+
+                    if let Some(s) = ss.as_ref().filter(|x| x.running) {
+                        view! {
+                            <div class="fc-dock__status tnum" id="dockStatus">
+                                <span class="fc-dot fc-dot--pulse" />
+                                <b>{format!("{} · {}%", s.stage_label, s.overall_pct)}</b>
+                            </div>
+                        }.into_any()
+                    } else if let Some(cw) = cache_warm {
+                        view! {
+                            <div class="fc-dock__status tnum" id="dockStatus">
+                                <span class="fc-dot fc-dot--amber" />
+                                <b>{format!("Offline Cache {}/{}", format_comma_int(cw.warm_processed), format_comma_int(cw.warm_total))}</b>
+                                <button
+                                    type="button"
+                                    class="fc-btn fc-btn--xs fc-btn--danger"
+                                    on:click=move |_| spawn_local(async { let _ = tauri_call_unit("drives_stop_offline_cache").await; })
+                                >"Stop"</button>
+                            </div>
+                        }.into_any()
+                    } else if online_cnt > 0 {
+                        view! {
+                            <div class="fc-dock__status tnum" id="dockStatus">
+                                <span class="fc-dot" />
+                                <b>{format!("{online_cnt} Drive{} Synced", if online_cnt == 1 { "" } else { "s" })}</b>
+                                <span class="fc-dock__text">"· All Clear"</span>
+                            </div>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <div class="fc-dock__status is-warn tnum" id="dockStatus">
+                                <span class="fc-dot fc-dot--amber" />
+                                <b>"Cached Mode"</b>
+                                <span class="fc-dock__text">"· Connect Drive"</span>
+                            </div>
+                        }.into_any()
+                    }
+                }}
+            </footer>
 
             {move || lightbox_id.get().map(|mid| {
                 let sig = Signal::derive(move || lightbox_id.get().unwrap_or_default());
@@ -963,7 +1111,7 @@ fn audit_inspect_layout(doc: &web_sys::Document) -> serde_json::Value {
         ov.query_selector_all("button, select, input, .ap-pill, .ed-seg, .ed-zoom-pill, .mp-card")
     } else {
         doc.query_selector_all(
-            "header button, header select, header input, .ap-pill, .tab-row button, .people-toolbar button, .people-toolbar select, .selection-bar button, .places-view > button, .places-mode-pill button, .places-view .apple-search-pill, .bugs-tabs-bar button, .album-create-bar button, .album-create-bar input, .sidebar-popover button",
+            ".fc-topbar button, .fc-topbar select, .fc-topbar input, .fc-rail button, .fc-dock button, .fc-slot-menu button, .ap-pill, .tab-row button, .people-toolbar button, .people-toolbar select, .selection-bar button, .places-view > button, .places-mode-pill button, .places-view .apple-search-pill, .bugs-tabs-bar button, .album-create-bar button, .album-create-bar input",
         )
     };
 
@@ -994,6 +1142,10 @@ fn audit_inspect_layout(doc: &web_sys::Document) -> serde_json::Value {
             let mut hidden_by_ancestor = false;
             let mut cur = el.parent_element();
             while let Some(anc) = cur {
+                if anc.get_attribute("data-open").as_deref() == Some("false") {
+                    hidden_by_ancestor = true;
+                    break;
+                }
                 if let Some(acs) = win.as_ref().and_then(|w| w.get_computed_style(&anc).ok()).flatten() {
                     let oy = acs.get_property_value("overflow-y").unwrap_or_default();
                     let ox = acs.get_property_value("overflow-x").unwrap_or_default();
@@ -1077,7 +1229,7 @@ fn audit_inspect_layout(doc: &web_sys::Document) -> serde_json::Value {
     let bar_selectors: &[&str] = if overlay_root.is_some() {
         &[".ed-topbar", ".lightbox-header", ".loc-editor-modal", ".modal"]
     } else {
-        &[".app-header", ".selection-bar"]
+        &[".fc-topbar", ".fc-rail", ".fc-dock", ".selection-bar"]
     };
     for bar_sel in bar_selectors {
         if let Some(bar) = doc.query_selector(bar_sel).ok().flatten() {
@@ -1167,6 +1319,32 @@ async fn run_wkwebview_ui_audit() {
 
     // Baseline Library at 1440x900 and minimum supported 1080x760 + collapsed sidebar
     record_shot("01_library_1440", Some(1440), Some(900)).await;
+
+    // Verify floating Navigation & Drive Rail movable snap zones + free-roam + reset
+    let _ = audit_real_click(&doc, "[data-testid='rail-slot-menu-btn']");
+    audit_sleep_ms(180).await;
+    let _ = audit_real_click(&doc, "[data-testid='slot-btn-right-top']");
+    audit_sleep_ms(380).await;
+    let rail_moved_right = doc
+        .query_selector(".fc-app[data-rail-slot='right-top']")
+        .ok()
+        .flatten()
+        .is_some();
+    record_shot("01b_rail_right_top", None, None).await;
+    let _ = audit_real_click(&doc, "[data-testid='rail-slot-menu-btn']");
+    audit_sleep_ms(160).await;
+    let _ = audit_real_click(&doc, "[data-testid='slot-btn-free']");
+    audit_sleep_ms(180).await;
+    let _ = audit_real_click(&doc, "[data-testid='rail-slot-menu-btn']");
+    audit_sleep_ms(160).await;
+    let _ = audit_real_click(&doc, "[data-testid='slot-btn-reset']");
+    audit_sleep_ms(380).await;
+    let rail_reset_left = doc
+        .query_selector(".fc-app[data-rail-slot='left-mid']")
+        .ok()
+        .flatten()
+        .is_some();
+
     record_shot("02_library_1080", Some(1080), Some(760)).await;
     let _ = audit_real_click(&doc, "[data-testid='toggle-sidebar-btn']");
     audit_sleep_ms(300).await;
@@ -1215,7 +1393,11 @@ async fn run_wkwebview_ui_audit() {
         }
     }
 
-    let steps: [(&str, &str, i32); 23] = [
+    // Expand collapsible Utilities drawer before iterating media & utility views
+    let _ = audit_real_click(&doc, "[data-testid='nav-utilities-toggle']");
+    audit_sleep_ms(220).await;
+
+    let steps: [(&str, &str, i32); 20] = [
         ("24_duplicates", "[data-testid='nav-utility-duplicates']", 1200),
         ("11_people_grid", "[data-testid='nav-people']", 800),
         ("07_explore_categories", "[data-testid='nav-explore']", 600),
@@ -1233,11 +1415,8 @@ async fn run_wkwebview_ui_audit() {
         ("28_drives_library", "[data-testid='nav-drives']", 750),
         ("29_drives_phone", "[data-testid='drives-tab-phone']", 450),
         ("30_drives_arrange", "[data-testid='drives-tab-arrange']", 450),
-        ("30b_sidebar_popover", "[data-testid='sidebar-help-btn']", 250),
         ("31_utilities", "[data-testid='nav-utilities']", 450),
-        ("31b_sidebar_popover", "[data-testid='sidebar-help-btn']", 250),
         ("34_bugs_browse", "[data-testid='nav-bugs']", 600),
-        ("35b_sidebar_popover", "[data-testid='sidebar-help-btn']", 250),
         ("36_support", "[data-testid='nav-support']", 450),
     ];
 
@@ -1345,8 +1524,6 @@ async fn run_wkwebview_ui_audit() {
     }
 
     // Test Library Diagnostics modal open & close
-    let _ = audit_real_click(&doc, "[data-testid='sidebar-help-btn']");
-    audit_sleep_ms(200).await;
     let _ = audit_real_click(&doc, "[data-testid='diagnostics-btn']");
     audit_sleep_ms(450).await;
     let diag_open = doc.query_selector("[aria-label='Library Diagnostics']").ok().flatten().is_some();
@@ -1364,8 +1541,8 @@ async fn run_wkwebview_ui_audit() {
     let _ = audit_real_click(&doc, "[data-testid='theme-toggle-btn']");
     audit_sleep_ms(300).await;
 
-    // Exercise header drag region mousedown (verifies Tauri start_dragging ACL no longer throws unhandled_rejection)
-    if let Some(hdr) = doc.query_selector(".ap-title-block").ok().flatten() {
+    // Exercise window drag region mousedown (verifies Tauri start_dragging ACL no longer throws unhandled_rejection)
+    if let Some(hdr) = doc.query_selector(".fc-win-drag").ok().flatten() {
         let hr = hdr.get_bounding_client_rect();
         let h_init = web_sys::MouseEventInit::new();
         h_init.set_bubbles(true);
@@ -1528,6 +1705,7 @@ async fn run_wkwebview_ui_audit() {
         "dupShowMore": dup_show_more,
         "personDetail": person_detail,
         "diagnostics": { "diagOpen": diag_open, "diagClosed": diag_closed },
+        "movableRail": { "movedRightTop": rail_moved_right, "resetLeftMid": rail_reset_left },
         "selectionParity": {
             "selectModeCount1": select_mode_count_1,
             "openedLbDuringSelect": opened_lb_during_select,

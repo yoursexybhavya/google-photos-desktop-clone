@@ -455,12 +455,12 @@ fn PersonDetailView(
                 on_open_slideshow=start_slideshow
             />
             <MarqueeOverlay rect=marquee_rect />
-            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
-                <div style="display:flex;align-items:center;gap:12px">
+            <div class="fc-person-detail-hero fc-glass">
+                <div style="display:flex;align-items:center;gap:12px;min-width:0;flex:1">
                     <button type="button" class="back-link" on:click=move |_| on_back.run(())>
                         <Icon name="chevronLeft" size=15 />"People"
                     </button>
-                    <div class="face-avatar" style="width:48px;height:48px;margin:0">
+                    <div class="face-avatar" style="width:50px;height:50px;margin:0;flex:none">
                         {cluster.cover_face_url.map(|u| view! { <img src=u alt="" /> })}
                     </div>
                     <form
@@ -484,7 +484,7 @@ fn PersonDetailView(
                                 }
                             });
                         }
-                        style="display:flex;gap:6px"
+                        style="display:flex;gap:6px;align-items:center"
                     >
                         <input
                             type="text"

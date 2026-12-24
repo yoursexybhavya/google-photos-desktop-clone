@@ -805,8 +805,11 @@ pub fn SelectionActionBar(
 
 #[component]
 pub fn KeyboardShortcutsModal(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
-    let rows: [(&'static str, &'static str, &'static str); 14] = [
-        ("Drag across photos", "Mouse Drag", "Select rectangular marquee (`Shift` add, `⌘/Ctrl` toggle)"),
+    let rows: [(&'static str, &'static str, &'static str); 17] = [
+        ("Drag Floating Navigation / Bars", "Drag Grip or Border", "Move panels freely over photos or drop onto glowing magnetic edges"),
+        ("Snap Navigation Rail to Edge", "Alt+1 … Alt+6", "Left Top · Mid · Bottom (1–3) / Right Top · Mid · Bottom (4–6)"),
+        ("Nudge or Reset Floating Island", "Arrow Keys / Alt+R", "Micro-nudge focused island grip (12px, Shift+Arrow 48px) · Reset default"),
+        ("Drag across photos", "Mouse Drag", "Select rectangular marquee (Shift add, ⌘/Ctrl toggle)"),
         ("Select Range (first -> last)", "Shift + Click", "Select all items from anchor photo to clicked photo"),
         ("Toggle Single Item", "⌘+Click / Ctrl+Click", "Toggle individual item or click anywhere in Select mode"),
         ("Select All / Deselect All", "⌘A / ⇧⌘A or Esc", "Windows: Ctrl+A / Shift+Ctrl+A / Esc"),

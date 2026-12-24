@@ -479,44 +479,43 @@ pub fn ExploreView(
                         view! {
                             <div style="display:flex;flex-direction:column;gap:14px">
                                 <form
+                                    class="fc-ask fc-glass fc-ask-bar-live"
                                     on:submit=move |ev| { ev.prevent_default(); submit_ask(); }
-                                    style="display:flex;gap:8px;flex-wrap:wrap"
                                 >
+                                    <span class="fc-ask__icon"><Icon name="sparkles" size=15 /></span>
                                     <input
                                         type="text"
                                         data-testid="ask-photos-input"
-                                        class="input"
-                                        style="flex:1;min-width:260px"
-                                        placeholder="Ask about your photos (e.g. “receipts from Mumbai”, “sunset photos”)"
+                                        placeholder="Ask anything about your photos (e.g. “receipts from Mumbai”, “sunset photos”)"
                                         prop:value=move || ask_q.get()
                                         on:input=move |ev| ask_q.set(event_target_value(&ev))
                                     />
                                     <select
                                         data-testid="ask-photos-provider-select"
-                                        class="input"
-                                        style="width:auto;padding:8px 28px 8px 12px"
+                                        class="fc-ask__scope"
+                                        aria-label="AI Provider"
                                         prop:value=move || ask_provider.get()
                                         on:change=move |ev| {
                                             ask_provider.set(event_target_value(&ev));
                                             show_offline_installer.set(false);
                                         }
                                     >
-                                        <option value="auto">"Auto (On-Device Smart Match)"</option>
-                                        <option value="offline">"On-Device Smart Match (100% Offline)"</option>
-                                        <option value="ollama">{if ollama_ready { "Local AI (Ollama Ready)" } else { "Local Private AI (Not set up yet)" }}</option>
+                                        <option value="auto">"Auto (Smart Match)"</option>
+                                        <option value="offline">"On-Device Offline"</option>
+                                        <option value="ollama">{if ollama_ready { "Local AI (Ollama Ready)" } else { "Local AI (Not set up)" }}</option>
                                         <option value="gemini">"Gemini API"</option>
                                         <option value="openai">"OpenAI API"</option>
                                         <option value="anthropic">"Anthropic API"</option>
                                         <option value="codex">{if codex_ready { "Codex CLI (Ready)" } else { "Codex CLI (Not installed)" }}</option>
-                                        <option value="claude">{if claude_ready { "Claude Code CLI (Ready)" } else { "Claude Code CLI (Not installed)" }}</option>
-                                        <option value="antigravity">{if agy_ready { "Antigravity CLI (agy Ready)" } else { "Antigravity CLI (agy · Not installed)" }}</option>
+                                        <option value="claude">{if claude_ready { "Claude Code (Ready)" } else { "Claude Code (Not installed)" }}</option>
+                                        <option value="antigravity">{if agy_ready { "Antigravity CLI (Ready)" } else { "Antigravity CLI (Not installed)" }}</option>
                                     </select>
                                     {move || if ask_loading.get() {
                                         view! {
                                             <button
                                                 type="button"
                                                 data-testid="ask-photos-stop"
-                                                class="btn btn-danger"
+                                                class="btn btn-sm btn-danger"
                                                 on:click=move |_| {
                                                     ask_loading.set(false);
                                                     spawn_local(async { let _ = tauri_call_unit("ai_stop_ask_photos").await; });
@@ -525,12 +524,30 @@ pub fn ExploreView(
                                         }.into_any()
                                     } else {
                                         view! {
-                                            <button type="submit" data-testid="ask-photos-submit" class="btn btn-primary">
-                                                <Icon name="send" size=15 />"Ask Photos"
+                                            <button type="submit" data-testid="ask-photos-submit" class="fc-ask__go">
+                                                <Icon name="send" size=13 />"Ask"
                                             </button>
                                         }.into_any()
                                     }}
                                 </form>
+                                <div class="fc-ask__suggestions">
+                                    {[
+                                        "Receipts & documents",
+                                        "Golden hour sunsets",
+                                        "Family celebrations",
+                                        "Trips & landscapes",
+                                    ].into_iter().map(|prompt| {
+                                        view! {
+                                            <button
+                                                type="button"
+                                                on:click=move |_| {
+                                                    ask_q.set(prompt.to_string());
+                                                    submit_ask();
+                                                }
+                                            >{prompt}</button>
+                                        }
+                                    }).collect_view()}
+                                </div>
 
                                 {move || ask_loading.get().then(|| view! {
                                     <div class="task-progress-banner" data-testid="ask-photos-progress" role="status">
