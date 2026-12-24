@@ -2,8 +2,10 @@ use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
 use crate::icons::Icon;
-use crate::models::{DrivesSnapshot, HiddenLockStatus, NavSection, TimelineFilter, VolumeRecord};
-use crate::tauri::{tauri_call, tauri_listen};
+use crate::models::{
+    DrivesSnapshot, HiddenLockStatus, NavSection, SmartScanStatus, TimelineFilter, VolumeRecord,
+};
+use crate::tauri::{tauri_call, tauri_call_unit, tauri_listen};
 
 fn format_free_compact(vol: &VolumeRecord) -> String {
     if let Some(fb) = vol.free_bytes {
@@ -38,6 +40,8 @@ pub fn AppleSidebar(
     let help_open = RwSignal::new(false);
     let hidden_lock = use_context::<RwSignal<HiddenLockStatus>>()
         .unwrap_or_else(|| RwSignal::new(HiddenLockStatus::default()));
+    let smart_scan = use_context::<RwSignal<Option<SmartScanStatus>>>()
+        .unwrap_or_else(|| RwSignal::new(None));
 
     let load_drives = move || {
         spawn_local(async move {
@@ -150,6 +154,39 @@ pub fn AppleSidebar(
                     on:click=move |_| go_photos(TimelineFilter::Trash) title="Recently Deleted">
                     <span class="nav-ic"><Icon name="trash" size=15 /></span>
                     <span class="truncate">"Recently Deleted"</span>
+                </button>
+
+                <button
+                    type="button"
+                    data-testid="smart-scan-btn"
+                    class=move || {
+                        if smart_scan.get().is_some_and(|s| s.running) {
+                            "studio-smart-scan-btn is-scanning"
+                        } else {
+                            "studio-smart-scan-btn"
+                        }
+                    }
+                    title="One click: sync connected drives, index scenes & text, detect faces, and check duplicates"
+                    on:click=move |_| {
+                        let running = smart_scan.get_untracked().is_some_and(|s| s.running);
+                        spawn_local(async move {
+                            if running {
+                                if let Ok(st) = tauri_call::<SmartScanStatus>("smart_scan_stop").await {
+                                    smart_scan.set(Some(st));
+                                }
+                            } else {
+                                let _ = tauri_call_unit("smart_scan_run").await;
+                            }
+                        });
+                    }
+                >
+                    <span class="nav-ic"><Icon name="scan" size=14 /></span>
+                    <span class="truncate">
+                        {move || match smart_scan.get() {
+                            Some(s) if s.running => format!("Stop Scan ({}%)", s.overall_pct),
+                            _ => "Smart Scan Library".to_string(),
+                        }}
+                    </span>
                 </button>
             </div>
 

@@ -342,74 +342,79 @@ pub fn ai_get_tier_a_status(state: State<'_, AppState>) -> Result<TierAProgress,
     Ok(state.tier_a_status.lock().map_err(|e| e.to_string())?.clone())
 }
 
-#[tauri::command]
-pub async fn ai_index_tier_a(app: AppHandle, state: State<'_, AppState>) -> Result<TierAProgress, String> {
-    {
-        let cur = state.tier_a_status.lock().map_err(|e| e.to_string())?;
-        if cur.running {
-            return Ok(cur.clone());
+pub fn run_tier_a_sync(
+    app_bg: &AppHandle,
+    app_support: &std::path::Path,
+    res_dir: Option<&std::path::Path>,
+    helper: &crate::helper::HelperClient,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> TierAProgress {
+    let Ok(conn) = open_library_db(app_support) else {
+        let err_st = TierAProgress {
+            running: false,
+            processed: 0,
+            total: 0,
+            embedded: 0,
+            ocr_found: 0,
+            done: false,
+            cancelled: false,
+            error: Some("Failed to open library.sqlite for AI indexing".to_string()),
+        };
+        if let Some(st) = app_bg.try_state::<AppState>() {
+            if let Ok(mut g) = st.tier_a_status.lock() {
+                *g = err_st.clone();
+            }
         }
-    }
-    state.tier_a_cancel.store(false, Ordering::Relaxed);
-    let app_support = state.app_support_dir.clone();
-    let res_dir = state.resources_dir.clone();
-    let helper = state.helper.clone();
-    let cancel = state.tier_a_cancel.clone();
+        let _ = app_bg.emit("ai:tier-a-progress", &err_st);
+        return err_st;
+    };
 
-    let rows: Vec<(i64, String, String, String, String, bool, bool)> = tokio::task::spawn_blocking({
-        let app_s = app_support.clone();
-        let res_d = res_dir.clone();
-        move || {
-            let Ok(conn) = open_readonly_library_db(&app_s) else {
-                return Vec::new();
-            };
-            let vision_ready = resolve_model_path(&app_s, res_d.as_deref(), "mobileclip_s2_vision").exists();
-            let vec_info: Option<std::collections::HashSet<i64>> = if vision_ready {
-                open_vectors_db(&app_s, res_d.as_deref()).map(|vc| {
-                    vc.prepare("SELECT media_rowid FROM vec_media")
-                        .ok()
-                        .and_then(|mut s| {
-                            s.query_map([], |r| r.get::<_, i64>(0))
-                                .ok()
-                                .map(|it| it.filter_map(Result::ok).collect())
-                        })
-                        .unwrap_or_default()
-                })
-            } else {
-                None
-            };
-            conn.prepare(
-                "SELECT m.rowid, m.media_id, m.relative_path, v.last_mount_path, m.sniffed_mime,
-                        EXISTS(SELECT 1 FROM ai_annotations a WHERE a.media_id = m.media_id) AS has_ann
-                 FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
-                 WHERE m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND m.media_type IN ('photo', 'raw')
-                   AND v.is_online = 1 AND v.last_mount_path IS NOT NULL
-                 ORDER BY m.capture_ts_utc DESC NULLS LAST",
-            )
-            .ok()
-            .and_then(|mut s| {
-                s.query_map([], |r| {
-                    let rowid: i64 = r.get(0)?;
-                    let mid: String = r.get(1)?;
-                    let rel: String = r.get(2)?;
-                    let mp: String = r.get(3)?;
-                    let mime: String = r.get(4)?;
-                    let has_ann: bool = r.get::<_, i64>(5)? != 0;
-                    let has_vec = vec_info.as_ref().map(|set| set.contains(&rowid)).unwrap_or(true);
-                    Ok((rowid, mid, rel, mp, mime, has_ann, has_vec))
-                })
+    let vision_model = resolve_model_path(app_support, res_dir, "mobileclip_s2_vision");
+    let vconn = open_vectors_db(app_support, res_dir);
+    let vec_info: Option<std::collections::HashSet<i64>> = if vision_model.exists() {
+        vconn.as_ref().map(|vc| {
+            vc.prepare("SELECT media_rowid FROM vec_media")
                 .ok()
-                .map(|it| {
-                    it.filter_map(Result::ok)
-                        .filter(|(_, _, _, _, _, has_ann, has_vec)| !*has_ann || !*has_vec)
-                        .collect()
+                .and_then(|mut s| {
+                    s.query_map([], |r| r.get::<_, i64>(0))
+                        .ok()
+                        .map(|it| it.filter_map(Result::ok).collect())
                 })
+                .unwrap_or_default()
+        })
+    } else {
+        None
+    };
+
+    let rows: Vec<(i64, String, String, String, String, bool, bool)> = conn
+        .prepare(
+            "SELECT m.rowid, m.media_id, m.relative_path, v.last_mount_path, m.sniffed_mime,
+                    EXISTS(SELECT 1 FROM ai_annotations a WHERE a.media_id = m.media_id) AS has_ann
+             FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
+             WHERE m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND m.media_type IN ('photo', 'raw')
+               AND v.is_online = 1 AND v.last_mount_path IS NOT NULL
+             ORDER BY m.capture_ts_utc DESC NULLS LAST",
+        )
+        .ok()
+        .and_then(|mut s| {
+            s.query_map([], |r| {
+                let rowid: i64 = r.get(0)?;
+                let mid: String = r.get(1)?;
+                let rel: String = r.get(2)?;
+                let mp: String = r.get(3)?;
+                let mime: String = r.get(4)?;
+                let has_ann: bool = r.get::<_, i64>(5)? != 0;
+                let has_vec = vec_info.as_ref().map(|set| set.contains(&rowid)).unwrap_or(true);
+                Ok((rowid, mid, rel, mp, mime, has_ann, has_vec))
             })
-            .unwrap_or_default()
-        }
-    })
-    .await
-    .unwrap_or_default();
+            .ok()
+            .map(|it| {
+                it.filter_map(Result::ok)
+                    .filter(|(_, _, _, _, _, has_ann, has_vec)| !*has_ann || !*has_vec)
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
 
     let total = rows.len() as i64;
     let initial = TierAProgress {
@@ -422,154 +427,168 @@ pub async fn ai_index_tier_a(app: AppHandle, state: State<'_, AppState>) -> Resu
         cancelled: false,
         error: None,
     };
+    if let Some(st) = app_bg.try_state::<AppState>() {
+        if let Ok(mut g) = st.tier_a_status.lock() {
+            *g = initial.clone();
+        }
+    }
+    let _ = app_bg.emit("ai:tier-a-progress", &initial);
+    crate::commands_drives::notify_smart_scan_subprogress(app_bg, "scenes", 2, "Indexing Scenes & Text", 0, total);
+    if total == 0 {
+        return initial;
+    }
+
+    let mut proc_n = 0i64;
+    let mut emb_n = 0i64;
+    let mut ocr_n = 0i64;
+    let mut was_cancelled = false;
+    let now = Utc::now().timestamp_millis();
+
+    for (rowid, mid, rel, mp, mime, has_ann, has_vec) in rows {
+        if cancel.load(Ordering::Relaxed) {
+            was_cancelled = true;
+            break;
+        }
+        let src = if mp == "/" { PathBuf::from(format!("/{rel}")) } else { PathBuf::from(&mp).join(&rel) };
+        let grid = thumb_cache_path(app_support, &mid, "grid");
+        let infer_path = if grid.exists() { grid } else { src };
+        if infer_path.exists() {
+            let pstr = infer_path.to_string_lossy().to_string();
+            if !has_ann {
+                let ocr_txt = helper
+                    .block_on_call("ocr", json!({ "sourcePath": &pstr, "sniffedMime": &mime }))
+                    .ok()
+                    .and_then(|v| v.get("ocrText").and_then(|x| x.as_str()).map(String::from))
+                    .unwrap_or_default();
+                if !ocr_txt.trim().is_empty() {
+                    ocr_n += 1;
+                }
+                if cancel.load(Ordering::Relaxed) {
+                    was_cancelled = true;
+                    break;
+                }
+                let cls = helper
+                    .block_on_call("classify", json!({ "sourcePath": &pstr, "sniffedMime": &mime }))
+                    .ok();
+                let labels: Vec<String> = cls
+                    .as_ref()
+                    .and_then(|v| v.get("labels").and_then(|x| x.as_array()))
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|i| i.get("label").and_then(|s| s.as_str()).map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let labels_json = serde_json::to_string(&labels).unwrap_or_else(|_| "[]".to_string());
+                let doc_type = cls
+                    .as_ref()
+                    .and_then(|v| v.get("docType").and_then(|x| x.as_str()).map(String::from));
+                let _ = conn.execute(
+                    "INSERT INTO ai_annotations (media_id, provider_tier, ocr_text, labels_json, doc_type, updated_at)
+                     VALUES (?1, 'tier_a_vision', ?2, ?3, ?4, ?5)
+                     ON CONFLICT(media_id) DO UPDATE SET ocr_text = excluded.ocr_text, labels_json = excluded.labels_json, doc_type = excluded.doc_type, updated_at = excluded.updated_at",
+                    params![&mid, ocr_txt, labels_json, doc_type, now],
+                );
+                rebuild_fts_row(&conn, &mid);
+            }
+            if !has_vec && vision_model.exists() && !cancel.load(Ordering::Relaxed) {
+                if let Ok(val) = helper.block_on_call(
+                    "embed",
+                    json!({ "sourcePath": &pstr, "modelPath": vision_model.to_string_lossy(), "sniffedMime": &mime }),
+                ) {
+                    let emb_floats: Vec<f32> = val
+                        .get("embedding")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.iter().filter_map(|x| x.as_f64().map(|n| n as f32)).collect())
+                        .unwrap_or_default();
+                    if emb_floats.len() == 512 {
+                        if let Some(ref vc) = vconn {
+                            let mut bytes = Vec::with_capacity(512 * 4);
+                            for f in &emb_floats {
+                                bytes.extend_from_slice(&f.to_le_bytes());
+                            }
+                            let _ = vc.execute(
+                                "INSERT OR REPLACE INTO vec_media (media_rowid, embedding) VALUES (?1, ?2)",
+                                params![rowid, bytes],
+                            );
+                        }
+                        emb_n += 1;
+                    }
+                }
+            }
+        }
+        proc_n += 1;
+        if proc_n == 1 || proc_n % 3 == 0 || proc_n == total {
+            let p = TierAProgress {
+                running: !was_cancelled && proc_n < total,
+                processed: proc_n,
+                total,
+                embedded: emb_n,
+                ocr_found: ocr_n,
+                done: !was_cancelled && proc_n >= total,
+                cancelled: was_cancelled,
+                error: None,
+            };
+            if let Some(st) = app_bg.try_state::<AppState>() {
+                if let Ok(mut g) = st.tier_a_status.lock() {
+                    *g = p.clone();
+                }
+            }
+            let _ = app_bg.emit("ai:tier-a-progress", &p);
+            crate::commands_drives::notify_smart_scan_subprogress(app_bg, "scenes", 2, "Indexing Scenes & Text", proc_n, total);
+        }
+    }
+
+    let final_st = TierAProgress {
+        running: false,
+        processed: proc_n,
+        total,
+        embedded: emb_n,
+        ocr_found: ocr_n,
+        done: !was_cancelled,
+        cancelled: was_cancelled,
+        error: None,
+    };
+    if let Some(st) = app_bg.try_state::<AppState>() {
+        if let Ok(mut g) = st.tier_a_status.lock() {
+            *g = final_st.clone();
+        }
+    }
+    let _ = app_bg.emit("ai:tier-a-progress", &final_st);
+    final_st
+}
+
+#[tauri::command]
+pub async fn ai_index_tier_a(app: AppHandle, state: State<'_, AppState>) -> Result<TierAProgress, String> {
+    {
+        let cur = state.tier_a_status.lock().map_err(|e| e.to_string())?;
+        if cur.running {
+            return Ok(cur.clone());
+        }
+    }
+    state.tier_a_cancel.store(false, Ordering::Relaxed);
+    let initial = TierAProgress {
+        running: true,
+        processed: 0,
+        total: 0,
+        embedded: 0,
+        ocr_found: 0,
+        done: false,
+        cancelled: false,
+        error: None,
+    };
     if let Ok(mut guard) = state.tier_a_status.lock() {
         *guard = initial.clone();
     }
     let _ = app.emit("ai:tier-a-progress", &initial);
-    if total == 0 {
-        return Ok(initial);
-    }
 
+    let app_support = state.app_support_dir.clone();
+    let res_dir = state.resources_dir.clone();
+    let helper = state.helper.clone();
+    let cancel = state.tier_a_cancel.clone();
     let app_bg = app.clone();
     std::thread::spawn(move || {
-        let Ok(conn) = open_library_db(&app_support) else {
-            let err_st = TierAProgress {
-                running: false,
-                processed: 0,
-                total,
-                embedded: 0,
-                ocr_found: 0,
-                done: false,
-                cancelled: false,
-                error: Some("Failed to open library.sqlite for AI indexing".to_string()),
-            };
-            if let Some(st) = app_bg.try_state::<AppState>() {
-                if let Ok(mut g) = st.tier_a_status.lock() {
-                    *g = err_st.clone();
-                }
-            }
-            let _ = app_bg.emit("ai:tier-a-progress", &err_st);
-            return;
-        };
-        let vconn = open_vectors_db(&app_support, res_dir.as_deref());
-        let vision_model = resolve_model_path(&app_support, res_dir.as_deref(), "mobileclip_s2_vision");
-        let mut proc_n = 0i64;
-        let mut emb_n = 0i64;
-        let mut ocr_n = 0i64;
-        let mut was_cancelled = false;
-        let now = Utc::now().timestamp_millis();
-
-        for (rowid, mid, rel, mp, mime, has_ann, has_vec) in rows {
-            if cancel.load(Ordering::Relaxed) {
-                was_cancelled = true;
-                break;
-            }
-            let src = if mp == "/" { PathBuf::from(format!("/{rel}")) } else { PathBuf::from(&mp).join(&rel) };
-            let grid = thumb_cache_path(&app_support, &mid, "grid");
-            let infer_path = if grid.exists() { grid } else { src };
-            if infer_path.exists() {
-                let pstr = infer_path.to_string_lossy().to_string();
-                if !has_ann {
-                    let ocr_txt = helper
-                        .block_on_call("ocr", json!({ "sourcePath": &pstr, "sniffedMime": &mime }))
-                        .ok()
-                        .and_then(|v| v.get("ocrText").and_then(|x| x.as_str()).map(String::from))
-                        .unwrap_or_default();
-                    if !ocr_txt.trim().is_empty() {
-                        ocr_n += 1;
-                    }
-                    if cancel.load(Ordering::Relaxed) {
-                        was_cancelled = true;
-                        break;
-                    }
-                    let cls = helper
-                        .block_on_call("classify", json!({ "sourcePath": &pstr, "sniffedMime": &mime }))
-                        .ok();
-                    let labels: Vec<String> = cls
-                        .as_ref()
-                        .and_then(|v| v.get("labels").and_then(|x| x.as_array()))
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|i| i.get("label").and_then(|s| s.as_str()).map(String::from))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let labels_json = serde_json::to_string(&labels).unwrap_or_else(|_| "[]".to_string());
-                    let doc_type = cls
-                        .as_ref()
-                        .and_then(|v| v.get("docType").and_then(|x| x.as_str()).map(String::from));
-                    let _ = conn.execute(
-                        "INSERT INTO ai_annotations (media_id, provider_tier, ocr_text, labels_json, doc_type, updated_at)
-                         VALUES (?1, 'tier_a_vision', ?2, ?3, ?4, ?5)
-                         ON CONFLICT(media_id) DO UPDATE SET ocr_text = excluded.ocr_text, labels_json = excluded.labels_json, doc_type = excluded.doc_type, updated_at = excluded.updated_at",
-                        params![&mid, ocr_txt, labels_json, doc_type, now],
-                    );
-                    rebuild_fts_row(&conn, &mid);
-                }
-                if !has_vec && vision_model.exists() && !cancel.load(Ordering::Relaxed) {
-                    // Use exact HelperMain method `"embed"` and persist float[512] bytes into vec_media.
-                    if let Ok(val) = helper.block_on_call(
-                        "embed",
-                        json!({ "sourcePath": &pstr, "modelPath": vision_model.to_string_lossy(), "sniffedMime": &mime }),
-                    ) {
-                        let emb_floats: Vec<f32> = val
-                            .get("embedding")
-                            .and_then(|v| v.as_array())
-                            .map(|a| a.iter().filter_map(|x| x.as_f64().map(|n| n as f32)).collect())
-                            .unwrap_or_default();
-                        if emb_floats.len() == 512 {
-                            if let Some(ref vc) = vconn {
-                                let mut bytes = Vec::with_capacity(512 * 4);
-                                for f in &emb_floats {
-                                    bytes.extend_from_slice(&f.to_le_bytes());
-                                }
-                                let _ = vc.execute(
-                                    "INSERT OR REPLACE INTO vec_media (media_rowid, embedding) VALUES (?1, ?2)",
-                                    params![rowid, bytes],
-                                );
-                            }
-                            emb_n += 1;
-                        }
-                    }
-                }
-            }
-            proc_n += 1;
-            if proc_n == 1 || proc_n % 3 == 0 || proc_n == total {
-                let p = TierAProgress {
-                    running: !was_cancelled && proc_n < total,
-                    processed: proc_n,
-                    total,
-                    embedded: emb_n,
-                    ocr_found: ocr_n,
-                    done: !was_cancelled && proc_n >= total,
-                    cancelled: was_cancelled,
-                    error: None,
-                };
-                if let Some(st) = app_bg.try_state::<AppState>() {
-                    if let Ok(mut g) = st.tier_a_status.lock() {
-                        *g = p.clone();
-                    }
-                }
-                let _ = app_bg.emit("ai:tier-a-progress", &p);
-            }
-        }
-
-        let final_st = TierAProgress {
-            running: false,
-            processed: proc_n,
-            total,
-            embedded: emb_n,
-            ocr_found: ocr_n,
-            done: !was_cancelled,
-            cancelled: was_cancelled,
-            error: None,
-        };
-        if let Some(st) = app_bg.try_state::<AppState>() {
-            if let Ok(mut g) = st.tier_a_status.lock() {
-                *g = final_st.clone();
-            }
-        }
-        let _ = app_bg.emit("ai:tier-a-progress", &final_st);
+        let _ = run_tier_a_sync(&app_bg, &app_support, res_dir.as_deref(), &helper, &cancel);
     });
 
     Ok(initial)

@@ -642,3 +642,13 @@ fn hidden_passcode_stores_salted_hash_and_not_plaintext() {
     assert!(!raw_json.contains("MySecret99"));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn smart_scan_pct_progresses_cleanly_across_stages() {
+    use fotosk_lib::commands_drives::compute_smart_scan_pct;
+    assert_eq!(compute_smart_scan_pct(1, 4, 0, 10), 1);
+    assert_eq!(compute_smart_scan_pct(1, 4, 10, 10), 25);
+    assert_eq!(compute_smart_scan_pct(2, 4, 50, 100), 38);
+    assert_eq!(compute_smart_scan_pct(3, 4, 0, 0), 75);
+    assert_eq!(compute_smart_scan_pct(4, 4, 100, 100), 99);
+}

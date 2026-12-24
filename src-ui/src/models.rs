@@ -632,6 +632,40 @@ pub struct DuplicateMember {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct SmartScanStatus {
+    pub running: bool,
+    pub stage: String,
+    pub stage_index: usize,
+    pub stage_total: usize,
+    pub stage_label: String,
+    pub processed: i64,
+    pub total: i64,
+    pub overall_pct: i64,
+    pub done: bool,
+    pub cancelled: bool,
+    pub last_error: Option<String>,
+}
+
+impl Default for SmartScanStatus {
+    fn default() -> Self {
+        Self {
+            running: false,
+            stage: "idle".to_string(),
+            stage_index: 0,
+            stage_total: 4,
+            stage_label: "Ready to scan".to_string(),
+            processed: 0,
+            total: 0,
+            overall_pct: 0,
+            done: false,
+            cancelled: false,
+            last_error: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct HiddenLockStatus {
     pub locked: bool,
     pub has_passcode: bool,

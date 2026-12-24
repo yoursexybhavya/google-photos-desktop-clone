@@ -7,7 +7,7 @@ use wasm_bindgen_futures::spawn_local;
 use crate::components::SelectionActionBar;
 use crate::icons::Icon;
 use crate::models::{
-    FaceScanStatus, MergeCandidateRecord, PersonClusterRecord, PersonFaceSample,
+    FaceScanStatus, MergeCandidateRecord, PersonClusterRecord, PersonFaceSample, SmartScanStatus,
     TimelineGridMode, TimelineItemDescriptor,
 };
 use crate::selection::{
@@ -28,6 +28,8 @@ pub fn PeopleGridView(
     let show_pets = RwSignal::new(false);
     let include_hidden = RwSignal::new(false);
     let scan_status = RwSignal::new(None::<FaceScanStatus>);
+    let smart_scan = use_context::<RwSignal<Option<SmartScanStatus>>>()
+        .unwrap_or_else(|| RwSignal::new(None));
     let reclustering = RwSignal::new(false);
     let resetting = RwSignal::new(false);
     let confirm_rebuild = RwSignal::new(false);
@@ -95,7 +97,7 @@ pub fn PeopleGridView(
                         <div class="page-head" style="margin-bottom:0">
                             <div>
                                 <h2>"People & Pets"</h2>
-                                <div class="muted">"On-device Apple Vision & 5-point ArcFace face groups"</div>
+                                <div class="muted">"Automatically grouped people & pets across your drives"</div>
                             </div>
                         </div>
 
@@ -122,7 +124,7 @@ pub fn PeopleGridView(
                                     let faces_total = scan_status.with(|s| s.as_ref().map(|x| x.faces_total).unwrap_or(0));
                                     (count > 0).then(|| view! {
                                         <span class="people-summary-pill tnum">
-                                            {format!("{count} people · {} faces", format_comma_int(faces_total))}
+                                            {format!("{} people · {} faces", format_comma_int(count as i64), format_comma_int(faces_total))}
                                         </span>
                                     })
                                 }}
@@ -131,7 +133,6 @@ pub fn PeopleGridView(
                             {move || {
                                 let st = scan_status.get();
                                 let scanning = st.as_ref().map(|x| x.running).unwrap_or(false);
-                                let total_online = st.as_ref().map(|x| x.total_online_eligible).unwrap_or(0);
                                 let remaining_online = st.as_ref().map(|x| x.remaining_online).unwrap_or(0);
                                 let faces_total = st.as_ref().map(|x| x.faces_total).unwrap_or(0);
                                 view! {
@@ -151,7 +152,7 @@ pub fn PeopleGridView(
                                                             reload();
                                                         });
                                                     }
-                                                ><Icon name="people" size=14 />"Re-cluster"</button>
+                                                ><Icon name="people" size=14 />"Refresh Groups"</button>
                                                 {move || if confirm_rebuild.get() {
                                                     view! {
                                                         <div style="display:inline-flex;align-items:center;gap:6px">
@@ -165,13 +166,13 @@ pub fn PeopleGridView(
                                                                     spawn_local(async move {
                                                                         if let Ok(ns) = tauri_call::<FaceScanStatus>("people_reset_scan").await {
                                                                             scan_status.set(Some(ns));
-                                                                            status_msg.set(Some("Face index reset. Click Scan Faces to rebuild.".to_string()));
+                                                                            status_msg.set(Some("Face index reset. Click Smart Scan Library to rebuild.".to_string()));
                                                                         }
                                                                         resetting.set(false);
                                                                         reload();
                                                                     });
                                                                 }
-                                                            >"Confirm Rescan All"</button>
+                                                            >"Confirm Reset"</button>
                                                             <button
                                                                 type="button"
                                                                 class="btn btn-sm"
@@ -186,20 +187,20 @@ pub fn PeopleGridView(
                                                             class="btn btn-sm"
                                                             disabled=move || resetting.get() || reclustering.get()
                                                             on:click=move |_| confirm_rebuild.set(true)
-                                                        ><Icon name="refresh" size=14 />"Rebuild Faces"</button>
+                                                        ><Icon name="refresh" size=14 />"Reset Faces"</button>
                                                     }.into_any()
                                                 }}
                                             </>
                                         })}
 
-                                        {if scanning {
+                                        {if scanning || smart_scan.get().is_some_and(|s| s.running) {
                                             view! {
                                                 <button
                                                     type="button"
                                                     class="btn btn-danger btn-sm"
                                                     on:click=move |_| spawn_local(async move {
-                                                        if let Ok(ns) = tauri_call::<FaceScanStatus>("people_stop_scan").await {
-                                                            scan_status.set(Some(ns));
+                                                        if let Ok(st) = tauri_call::<SmartScanStatus>("smart_scan_stop").await {
+                                                            smart_scan.set(Some(st));
                                                         }
                                                     })
                                                 >"Stop Scan"</button>
@@ -209,26 +210,24 @@ pub fn PeopleGridView(
                                                 <button
                                                     type="button"
                                                     class="btn btn-accent-ghost"
-                                                    disabled=move || resetting.get() || (total_online > 0 && remaining_online == 0)
+                                                    disabled=move || resetting.get()
                                                     on:click=move |_| {
                                                         let inc = show_pets.get_untracked();
                                                         spawn_local(async move {
-                                                            if let Ok(ns) = tauri_invoke::<_, FaceScanStatus>(
-                                                                "people_start_scan",
+                                                            if let Ok(st) = tauri_invoke::<_, SmartScanStatus>(
+                                                                "smart_scan_run",
                                                                 &serde_json::json!({ "includePets": inc }),
                                                             ).await {
-                                                                scan_status.set(Some(ns));
+                                                                smart_scan.set(Some(st));
                                                             }
                                                         });
                                                     }
                                                 >
                                                     <Icon name="scan" size=15 />
                                                     {if remaining_online > 0 {
-                                                        format!("Scan Faces ({} left)", format_comma_int(remaining_online))
-                                                    } else if total_online > 0 {
-                                                        "All Online Photos Scanned".to_string()
+                                                        format!("Smart Scan ({} left)", format_comma_int(remaining_online))
                                                     } else {
-                                                        "Scan Faces (On-Device)".to_string()
+                                                        "Smart Scan Library".to_string()
                                                     }}
                                                 </button>
                                             }.into_any()
@@ -254,11 +253,11 @@ pub fn PeopleGridView(
                                                 <div class="psc-title">
                                                     <strong>
                                                         {if s.running {
-                                                            "Scanning faces locally with Apple Vision + 5-point ArcFace…".to_string()
+                                                            "Finding people & pets privately on this device…".to_string()
                                                         } else if s.remaining_online == 0 {
-                                                            "Face index up to date for connected drives".to_string()
+                                                            "People & pets up to date for connected drives".to_string()
                                                         } else {
-                                                            format!("{} online photos waiting for face detection", format_comma_int(s.remaining_online))
+                                                            format!("{} online photos waiting for Smart Scan", format_comma_int(s.remaining_online))
                                                         }}
                                                     </strong>
                                                     <span class="tnum muted">{format!("{} / {} ({pct}%)", format_comma_int(s.scanned_online), format_comma_int(s.total_online_eligible))}</span>
@@ -281,7 +280,7 @@ pub fn PeopleGridView(
                         {move || {
                             let list = clusters.get();
                             if list.is_empty() {
-                                view! { <div class="empty-state">"No face groups detected yet. Click “Scan Faces” above."</div> }.into_any()
+                                view! { <div class="empty-state">"No people detected yet. Click “Smart Scan Library” above or in the sidebar."</div> }.into_any()
                             } else {
                                 let total_people = list.len();
                                 let cap = visible_limit.get().min(total_people);

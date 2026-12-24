@@ -7946,7 +7946,7 @@ a:focus-visible {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
   padding: 0 2px;
 }
 
@@ -7957,13 +7957,13 @@ a:focus-visible {
   letter-spacing: 0.08em !important;
   text-transform: uppercase;
   color: var(--ink-3) !important;
-  padding: 12px 10px 4px !important;
+  padding: 9px 10px 3px !important;
   margin: 0 !important;
   opacity: 0.78;
 }
 
 .nav-item {
-  height: 30px !important;
+  height: 28px !important;
   padding: 0 10px !important;
   border-radius: 7px !important;
   font-size: 13px !important;
@@ -7973,6 +7973,7 @@ a:focus-visible {
   border: 1px solid transparent !important;
   box-shadow: none !important;
   background: transparent !important;
+  flex-shrink: 0;
   transition: background 0.12s ease, color 0.12s ease;
 }
 .nav-item .nav-ic {
@@ -9165,6 +9166,49 @@ a:focus-visible {
   font-size: 12px;
   color: var(--ink-2);
   cursor: pointer;
+}
+.studio-smart-scan-btn {
+  margin-top: 6px;
+  width: 100%;
+  height: 30px;
+  flex-shrink: 0;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  background: var(--accent-tint);
+  color: var(--accent-ink, var(--ink));
+  font-size: 12px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: transform 140ms ease-out, background-color 160ms ease-out;
+}
+.studio-smart-scan-btn:hover {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.studio-smart-scan-btn:active {
+  transform: scale(0.98);
+}
+.studio-smart-scan-btn.is-scanning {
+  border-color: color-mix(in srgb, var(--danger, #e5484d) 40%, transparent);
+  background: var(--danger-tint);
+  color: var(--danger, #e5484d);
+}
+.ovc-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  padding: 5px 10px;
+  border-radius: 99px;
+  cursor: pointer;
+  flex-shrink: 0;
 }
 
 

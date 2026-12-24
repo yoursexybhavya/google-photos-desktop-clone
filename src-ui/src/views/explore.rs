@@ -6,7 +6,7 @@ use crate::components::{OfflineAiInstallerCard, SelectionActionBar};
 use crate::icons::Icon;
 use crate::models::{
     AiModelSettings, AskPhotosResult, ExploreCategoryItemsResult, ExploreSummary, SearchHit,
-    TierAProgress,
+    SmartScanStatus, TierAProgress,
 };
 use crate::selection::{
     install_marquee_drag, register_grid_shortcuts, ClientRectBox, GridShortcutsBridge,
@@ -91,6 +91,8 @@ pub fn ExploreView(
     let active_cat = RwSignal::new(None::<ExploreCategoryItemsResult>);
     let tier_a = RwSignal::new(None::<TierAProgress>);
     let indexing = RwSignal::new(false);
+    let smart_scan = use_context::<RwSignal<Option<SmartScanStatus>>>()
+        .unwrap_or_else(|| RwSignal::new(None));
     let album_toast = RwSignal::new(None::<String>);
 
     // Persistent Ask Photos signals inside ExploreView
@@ -243,19 +245,18 @@ pub fn ExploreView(
                         }
                     }).collect_view()}
 
-                    {move || if indexing.get() {
+                    {move || if smart_scan.get().is_some_and(|s| s.running) || indexing.get() {
                         view! {
                             <button
                                 type="button"
                                 class="btn btn-sm btn-danger"
                                 style="margin-left:auto"
                                 on:click=move |_| spawn_local(async move {
-                                    if let Ok(p) = tauri_call::<TierAProgress>("ai_stop_tier_a").await {
-                                        indexing.set(p.running);
-                                        tier_a.set(Some(p));
+                                    if let Ok(st) = tauri_call::<SmartScanStatus>("smart_scan_stop").await {
+                                        smart_scan.set(Some(st));
                                     }
                                 })
-                            >"Stop Indexing"</button>
+                            >"Stop Scan"</button>
                         }.into_any()
                     } else {
                         view! {
@@ -264,17 +265,14 @@ pub fn ExploreView(
                                 class="btn btn-accent-ghost"
                                 style="margin-left:auto"
                                 on:click=move |_| {
-                                    indexing.set(true);
                                     spawn_local(async move {
-                                        if let Ok(p) = tauri_call::<TierAProgress>("ai_index_tier_a").await {
-                                            indexing.set(p.running);
-                                            if p.done { reload_summary(); }
-                                            tier_a.set(Some(p));
+                                        if let Ok(st) = tauri_call::<SmartScanStatus>("smart_scan_run").await {
+                                            smart_scan.set(Some(st));
                                         }
                                     });
                                 }
                             >
-                                <Icon name="sparkles" size=15 />"Index Scenes & Text"
+                                <Icon name="scan" size=15 />"Smart Scan Library"
                             </button>
                         }.into_any()
                     }}

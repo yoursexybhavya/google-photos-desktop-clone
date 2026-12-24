@@ -11,9 +11,12 @@ use db::{
 };
 use helper::HelperClient;
 use media_server::start_media_server;
-use fotosk_lib::models::{DedupeScanStatus, FaceScanStatus, OfflineCacheStats, RealtimeScanStatus, TierAProgress, UpdateStatus};
+use fotosk_lib::models::{
+    DedupeScanStatus, FaceScanStatus, OfflineCacheStats, RealtimeScanStatus, SmartScanStatus,
+    TierAProgress, UpdateStatus,
+};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 #[cfg(target_os = "macos")]
 use tauri::menu::{MenuBuilder, SubmenuBuilder};
@@ -134,6 +137,9 @@ fn main() {
         ask_cancel: Arc::new(AtomicBool::new(false)),
         dedupe_status: Mutex::new(DedupeScanStatus::default()),
         dedupe_cancel: Arc::new(AtomicBool::new(false)),
+        smart_scan_status: Mutex::new(SmartScanStatus::default()),
+        smart_scan_cancel: Arc::new(AtomicBool::new(false)),
+        auto_sync_seq: Arc::new(AtomicU64::new(0)),
         cache_warm_running: Arc::new(AtomicBool::new(false)),
         cache_warm_cancel: Arc::new(AtomicBool::new(false)),
         offline_cache_stats: Mutex::new(OfflineCacheStats {
@@ -199,12 +205,17 @@ fn main() {
                 });
             }
 
-            // Background helper warmup & real-time drive mount listener (never blocks UI paint)
+            // Background helper warmup & real-time drive/device watcher (automatically syncs on startup & plug-in)
             let h_clone = helper.clone();
             let app_supp = app_support_dir.clone();
+            let audit_mode = std::env::var("GPHOTOS_UI_AUDIT").ok().as_deref() == Some("1");
+            let handle_ev = handle.clone();
             h_clone.set_event_callback(Arc::new(move |ev_name, _data| {
                 if ev_name == "volume" || ev_name == "device" {
-                    let _ = handle.emit("drives:updated", ());
+                    let _ = handle_ev.emit("drives:updated", ());
+                    if !audit_mode {
+                        commands_drives::schedule_realtime_drive_sync(handle_ev.clone(), 800);
+                    }
                 }
             }));
             std::thread::spawn(move || {
@@ -213,6 +224,9 @@ fn main() {
                 let _ = h_clone.block_on_call("watch_devices", serde_json::json!({}));
                 if let Ok(conn) = open_library_db(&app_supp) {
                     commands_drives::sync_volumes_from_helper(&conn, &h_clone);
+                }
+                if !audit_mode {
+                    commands_drives::schedule_realtime_drive_sync(handle, 1200);
                 }
             });
 
@@ -332,6 +346,9 @@ fn main() {
             commands_drives::drives_set_realtime_settings,
             commands_drives::drives_scan_connected_now,
             commands_drives::drives_stop_scan,
+            commands_drives::smart_scan_run,
+            commands_drives::smart_scan_get_status,
+            commands_drives::smart_scan_stop,
             commands_drives::drives_pick_folder,
             commands_drives::drives_add_watch_root,
             commands_drives::drives_scan_root,

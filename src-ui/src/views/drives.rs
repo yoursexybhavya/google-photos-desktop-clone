@@ -6,7 +6,7 @@ use crate::icons::Icon;
 use crate::models::{
     ConnectedDeviceRecord, DedupeScanStatus, DrivesSnapshot, DuplicateGroupRecord,
     OfflineCacheStats, OrganizeJobProgress, OrganizeJobRecord, OrganizePlanPreview,
-    RealtimeScanStatus, ScanSummary, VolumeRecord,
+    RealtimeScanStatus, ScanSummary, SmartScanStatus, VolumeRecord,
 };
 use crate::tauri::{
     format_bytes, format_comma_int, format_local_datetime, tauri_call, tauri_call_unit,
@@ -342,30 +342,59 @@ pub fn DrivesView(#[prop(into)] on_mutated: Callback<()>) -> impl IntoView {
                         let devs = devices.get();
                         view! {
                             <>
-                                {rt_status.get().map(|rt| view! {
-                                    <div class="offline-vault-card" data-testid="realtime-scan-card">
-                                        <div class="ovc-head">
-                                            <div>
-                                                <div class="ovc-title">"Real-Time Connected Device Scan"</div>
-                                                <div class="ovc-sub">
-                                                    {if rt.scanning {
-                                                        format!("Scanning {} in real time…", rt.active_label.unwrap_or_else(|| "device".to_string()))
-                                                    } else {
-                                                        "Automatically scans connected external drives and phones.".to_string()
-                                                    }}
+                                {rt_status.get().map(|rt| {
+                                    let auto_on = rt.auto_scan_connected;
+                                    view! {
+                                        <div class="offline-vault-card" data-testid="realtime-scan-card">
+                                            <div class="ovc-head">
+                                                <div>
+                                                    <div class="ovc-title">
+                                                        {if rt.scanning {
+                                                            "Syncing Connected Drive…".to_string()
+                                                        } else {
+                                                            "Automatic Drive & Phone Sync".to_string()
+                                                        }}
+                                                    </div>
+                                                    <div class="ovc-sub">
+                                                        {if rt.scanning {
+                                                            format!("Updating {} automatically in the background.", rt.active_label.clone().unwrap_or_else(|| "device".to_string()))
+                                                        } else if auto_on {
+                                                            "Drives & USB phones are watched and synced automatically whenever connected.".to_string()
+                                                        } else {
+                                                            "Automatic background sync is paused. Turn it on or use Smart Scan Library.".to_string()
+                                                        }}
+                                                    </div>
                                                 </div>
+                                                {if rt.scanning {
+                                                    view! { <button type="button" data-testid="stop-connected-scan-btn" class="btn btn-sm btn-danger" on:click=move |_| spawn_local(async move {
+                                                        if let Ok(n) = tauri_call::<RealtimeScanStatus>("drives_stop_scan").await { rt_status.set(Some(n)); }
+                                                    })>"Stop Sync"</button> }.into_any()
+                                                } else {
+                                                    view! {
+                                                        <label class="ovc-toggle" title="Automatically scan plugged-in drives and phones">
+                                                            <input
+                                                                type="checkbox"
+                                                                data-testid="auto-scan-connected-toggle"
+                                                                prop:checked=auto_on
+                                                                on:change=move |ev| {
+                                                                    let checked = event_target_checked(&ev);
+                                                                    spawn_local(async move {
+                                                                        if let Ok(n) = tauri_invoke::<_, RealtimeScanStatus>(
+                                                                            "drives_set_realtime_settings",
+                                                                            &serde_json::json!({ "opts": { "autoScanConnected": checked } }),
+                                                                        ).await {
+                                                                            rt_status.set(Some(n));
+                                                                        }
+                                                                    });
+                                                                }
+                                                            />
+                                                            <span>{if auto_on { "Auto-Sync On" } else { "Auto-Sync Off" }}</span>
+                                                        </label>
+                                                    }.into_any()
+                                                }}
                                             </div>
-                                            {if rt.scanning {
-                                                view! { <button type="button" data-testid="stop-connected-scan-btn" class="btn btn-sm btn-danger" on:click=move |_| spawn_local(async move {
-                                                    if let Ok(n) = tauri_call::<RealtimeScanStatus>("drives_stop_scan").await { rt_status.set(Some(n)); }
-                                                })>"Stop Scan"</button> }.into_any()
-                                            } else {
-                                                view! { <button type="button" data-testid="scan-connected-now-btn" class="btn btn-sm btn-primary" on:click=move |_| spawn_local(async move {
-                                                    if let Ok(n) = tauri_call::<RealtimeScanStatus>("drives_scan_connected_now").await { rt_status.set(Some(n)); }
-                                                })><Icon name="refresh" size=13 />"Scan Connected Now"</button> }.into_any()
-                                            }}
                                         </div>
-                                    </div>
+                                    }
                                 })}
 
                                 {cache_stats.get().filter(|c| c.total_eligible > 0).map(|c| view! {
@@ -559,6 +588,8 @@ pub fn DuplicatesView(
     let load_error = RwSignal::new(None::<String>);
     let visible_limit = RwSignal::new(60usize);
     let scan_status = RwSignal::new(None::<DedupeScanStatus>);
+    let smart_scan = use_context::<RwSignal<Option<SmartScanStatus>>>()
+        .unwrap_or_else(|| RwSignal::new(None));
     let summary = RwSignal::new(None::<String>);
     let busy_stack = RwSignal::new(None::<String>);
 
@@ -601,26 +632,27 @@ pub fn DuplicatesView(
                         {move || {
                             let n = groups.with(|v| v.len());
                             if n > 0 {
-                                format!("{} duplicate & burst stacks · Multi-core SHA-256 & pHash", format_comma_int(n as i64))
+                                format!("{} duplicate & burst groups found · Review safely below", format_comma_int(n as i64))
                             } else {
-                                "Multi-core SHA-256 exact & visual similarity check".to_string()
+                                "Exact copies & similar bursts across your library".to_string()
                             }
                         }}
                     </div>
                 </div>
                 {move || {
-                    let scanning = scan_status.get().map(|x| x.running).unwrap_or(false);
-                    if scanning {
+                    let ss_running = smart_scan.get().is_some_and(|s| s.running);
+                    let dup_running = scan_status.get().is_some_and(|x| x.running);
+                    if ss_running || dup_running {
                         view! {
                             <button type="button" class="btn btn-danger btn-sm" on:click=move |_| spawn_local(async move {
-                                if let Ok(st) = tauri_call::<DedupeScanStatus>("dupes_stop_scan").await { scan_status.set(Some(st)); }
+                                if let Ok(st) = tauri_call::<SmartScanStatus>("smart_scan_stop").await { smart_scan.set(Some(st)); }
                             })>"Stop Scan"</button>
                         }.into_any()
                     } else {
                         view! {
                             <button type="button" class="btn btn-accent-ghost" on:click=move |_| spawn_local(async move {
-                                if let Ok(st) = tauri_call::<DedupeScanStatus>("dupes_run_scan").await { scan_status.set(Some(st)); }
-                            })><Icon name="scan" size=15 />"Scan Duplicates & Bursts"</button>
+                                if let Ok(st) = tauri_call::<SmartScanStatus>("smart_scan_run").await { smart_scan.set(Some(st)); }
+                            })><Icon name="scan" size=15 />"Smart Scan Library"</button>
                         }.into_any()
                     }
                 }}
@@ -632,7 +664,7 @@ pub fn DuplicatesView(
                     view! {
                         <div class="task-progress-banner" data-testid="dedupe-progress-banner" role="status">
                             <div class="task-progress-head">
-                                <span style="font-weight:600">{format!("Scanning ({}) · {} / {}", s.stage, s.processed, s.total)}</span>
+                                <span style="font-weight:600">{format!("Checking duplicates ({}) · {} / {}", s.stage, s.processed, s.total)}</span>
                                 <span class="tnum muted">{format!("{pct}%")}</span>
                             </div>
                             <div class="psc-bar"><div class="psc-fill is-active" style=format!("width:{}%", pct.max(3)) /></div>
@@ -648,7 +680,7 @@ pub fn DuplicatesView(
                         if loading.get() {
                             return view! { <div class="loading-box">"Loading duplicate stacks…"</div> }.into_any();
                         }
-                        return view! { <div class="empty-state">"No duplicate stacks flagged. Click “Scan Duplicates & Bursts” to check."</div> }.into_any();
+                        return view! { <div class="empty-state">"No duplicates flagged yet. Click “Smart Scan Library” to check across your drives."</div> }.into_any();
                     }
                     let total_groups = list.len();
                     let cap = visible_limit.get().min(total_groups);

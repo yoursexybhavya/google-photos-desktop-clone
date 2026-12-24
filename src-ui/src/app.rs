@@ -10,7 +10,7 @@ use crate::icons::Icon;
 use crate::models::{
     AppStatusSnapshot, DedupeScanStatus, DrivesSnapshot, FaceScanStatus, FolderAlbumRecord,
     HiddenLockStatus, MapJumpTarget, NavSection, OfflineCacheStats, RealtimeScanStatus,
-    TierAProgress, TimelineBrowseLevel, TimelineFilter, TimelineGridMode,
+    SmartScanStatus, TierAProgress, TimelineBrowseLevel, TimelineFilter, TimelineGridMode,
 };
 use crate::selection::GridShortcutsBridge;
 use crate::tauri::{
@@ -91,6 +91,8 @@ pub fn App() -> impl IntoView {
     let bg_dupes = RwSignal::new(None::<DedupeScanStatus>);
     let bg_cache = RwSignal::new(None::<OfflineCacheStats>);
     let bg_rt = RwSignal::new(None::<RealtimeScanStatus>);
+    let bg_smart_scan = RwSignal::new(None::<SmartScanStatus>);
+    provide_context(bg_smart_scan);
 
     let refresh_shell = move || {
         spawn_local(async move {
@@ -111,6 +113,9 @@ pub fn App() -> impl IntoView {
             }
             if let Ok(hl) = tauri_call::<HiddenLockStatus>("security_hidden_status").await {
                 hidden_lock.set(hl);
+            }
+            if let Ok(ss) = tauri_call::<SmartScanStatus>("smart_scan_get_status").await {
+                bg_smart_scan.set(Some(ss));
             }
             if let Ok(done) = tauri_call::<bool>("app_get_onboarding").await {
                 if !done {
@@ -150,6 +155,13 @@ pub fn App() -> impl IntoView {
             refresh_tick.update(|n| *n += 1);
         }
         bg_rt.set(Some(p));
+    }));
+    let l9 = StoredValue::new_local(tauri_listen::<SmartScanStatus>("smart-scan:progress", move |p| {
+        if !p.running && p.done {
+            refresh_shell();
+            refresh_tick.update(|n| *n += 1);
+        }
+        bg_smart_scan.set(Some(p));
     }));
 
     // Global keyboard shortcuts (Apple Photos & Windows equivalents)
@@ -280,6 +292,7 @@ pub fn App() -> impl IntoView {
         l6.update_value(|v| *v = None);
         l7.update_value(|v| *v = None);
         l8.update_value(|v| *v = None);
+        l9.update_value(|v| *v = None);
         key_cb.update_value(|opt| {
             if let Some(c) = opt.take() {
                 if let Some(win) = web_sys::window() {
@@ -705,25 +718,40 @@ pub fn App() -> impl IntoView {
             </div>
 
             {move || {
-                let mut tasks: Vec<(&'static str, String, &'static str, i64)> = Vec::new();
-                if let Some(t) = bg_tier_a.get().filter(|x| x.running) {
-                    let pct = if t.total > 0 { ((t.processed * 100) / t.total).clamp(0, 100) } else { 0 };
-                    tasks.push(("Scenes & OCR", format!("{} / {}", format_comma_int(t.processed), format_comma_int(t.total)), "ai_stop_tier_a", pct));
-                }
-                if let Some(p) = bg_people.get().filter(|x| x.running) {
-                    let pct = if p.total_online_eligible > 0 { ((p.scanned_online * 100) / p.total_online_eligible).clamp(0, 100) } else { 0 };
-                    tasks.push(("Face Scan", format!("{} / {}", format_comma_int(p.scanned_online), format_comma_int(p.total_online_eligible)), "people_stop_scan", pct));
-                }
-                if let Some(d) = bg_dupes.get().filter(|x| x.running) {
-                    let pct = if d.total > 0 { ((d.processed * 100) / d.total).clamp(0, 100) } else { 0 };
-                    tasks.push(("Duplicates", format!("{} / {}", format_comma_int(d.processed), format_comma_int(d.total)), "dupes_stop_scan", pct));
+                let mut tasks: Vec<(String, String, &'static str, i64)> = Vec::new();
+                let smart_running = bg_smart_scan.get().filter(|x| x.running);
+                if let Some(ss) = smart_running {
+                    let detail = if ss.total > 0 {
+                        format!("{} ({} / {})", ss.stage_label, format_comma_int(ss.processed), format_comma_int(ss.total))
+                    } else {
+                        ss.stage_label
+                    };
+                    tasks.push((
+                        format!("Smart Scan · {}/{}", ss.stage_index.max(1), ss.stage_total.max(4)),
+                        detail,
+                        "smart_scan_stop",
+                        ss.overall_pct,
+                    ));
+                } else {
+                    if let Some(t) = bg_tier_a.get().filter(|x| x.running) {
+                        let pct = if t.total > 0 { ((t.processed * 100) / t.total).clamp(0, 100) } else { 0 };
+                        tasks.push(("Scenes & Text".to_string(), format!("{} / {}", format_comma_int(t.processed), format_comma_int(t.total)), "ai_stop_tier_a", pct));
+                    }
+                    if let Some(p) = bg_people.get().filter(|x| x.running) {
+                        let pct = if p.total_online_eligible > 0 { ((p.scanned_online * 100) / p.total_online_eligible).clamp(0, 100) } else { 0 };
+                        tasks.push(("Faces & Pets".to_string(), format!("{} / {}", format_comma_int(p.scanned_online), format_comma_int(p.total_online_eligible)), "people_stop_scan", pct));
+                    }
+                    if let Some(d) = bg_dupes.get().filter(|x| x.running) {
+                        let pct = if d.total > 0 { ((d.processed * 100) / d.total).clamp(0, 100) } else { 0 };
+                        tasks.push(("Duplicates".to_string(), format!("{} / {}", format_comma_int(d.processed), format_comma_int(d.total)), "dupes_stop_scan", pct));
+                    }
+                    if let Some(r) = bg_rt.get().filter(|x| x.scanning) {
+                        tasks.push(("Drive Sync".to_string(), r.active_label.unwrap_or_else(|| "Syncing connected drives…".to_string()), "drives_stop_scan", -1));
+                    }
                 }
                 if let Some(c) = bg_cache.get().filter(|x| x.warming) {
                     let pct = if c.warm_total > 0 { ((c.warm_processed * 100) / c.warm_total).clamp(0, 100) } else { 0 };
-                    tasks.push(("Offline Cache", format!("{} / {}", format_comma_int(c.warm_processed), format_comma_int(c.warm_total)), "drives_stop_offline_cache", pct));
-                }
-                if let Some(r) = bg_rt.get().filter(|x| x.scanning) {
-                    tasks.push(("Drive Scan", r.active_label.unwrap_or_else(|| "Scanning…".to_string()), "drives_stop_scan", -1));
+                    tasks.push(("Offline Previews".to_string(), format!("{} / {}", format_comma_int(c.warm_processed), format_comma_int(c.warm_total)), "drives_stop_offline_cache", pct));
                 }
                 (!tasks.is_empty()).then(|| view! {
                     <div class="bg-task-dock" data-testid="bg-task-dock">

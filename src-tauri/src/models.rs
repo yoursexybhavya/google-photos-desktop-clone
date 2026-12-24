@@ -482,6 +482,22 @@ pub struct RealtimeScanStatus {
     pub last_error: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartScanStatus {
+    pub running: bool,
+    pub stage: String,
+    pub stage_index: usize,
+    pub stage_total: usize,
+    pub stage_label: String,
+    pub processed: i64,
+    pub total: i64,
+    pub overall_pct: i64,
+    pub done: bool,
+    pub cancelled: bool,
+    pub last_error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit {

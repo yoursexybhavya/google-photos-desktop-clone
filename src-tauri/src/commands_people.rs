@@ -693,6 +693,121 @@ pub async fn people_reset_scan(state: State<'_, AppState>) -> Result<FaceScanSta
     .map_err(|e| e.to_string())?
 }
 
+pub fn run_face_scan_sync(
+    app_clone: &AppHandle,
+    app_support: &std::path::Path,
+    res_dir: Option<&std::path::Path>,
+    helper: &crate::helper::HelperClient,
+    pets: bool,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Option<FaceScanStatus> {
+    let Ok(conn) = open_library_db(app_support) else { return None };
+    let model_path = resolve_model_path(app_support, res_dir, "w600k_r50");
+    let faces_dir = app_support.join("cache/faces");
+    std::fs::create_dir_all(&faces_dir).ok();
+
+    let pending: Vec<(String, String, String, String)> = conn
+        .prepare(
+            "SELECT m.media_id, m.relative_path, v.last_mount_path, m.sniffed_mime
+             FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
+             WHERE m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND m.media_type IN ('photo', 'raw')
+               AND v.is_online = 1 AND m.face_scanned_at IS NULL AND v.last_mount_path IS NOT NULL
+             ORDER BY m.capture_ts_utc DESC NULLS LAST",
+        )
+        .ok()
+        .and_then(|mut s| {
+            s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .ok()
+                .map(|it| it.filter_map(Result::ok).collect())
+        })
+        .unwrap_or_default();
+
+    let total_pending = pending.len() as i64;
+    crate::commands_drives::notify_smart_scan_subprogress(app_clone, "faces", 3, "Detecting People & Pets", 0, total_pending);
+
+    let mut proc_cnt = 0i64;
+    let mut faces_cnt = 0i64;
+    let mut last_err: Option<String> = None;
+    for (mid, rel, mp, mime) in pending {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let src = if mp == "/" { PathBuf::from(format!("/{rel}")) } else { PathBuf::from(&mp).join(&rel) };
+        let now = Utc::now().timestamp_millis();
+        let mut should_mark_scanned = false;
+        if src.exists() {
+            match helper.block_on_call(
+                "detect_faces",
+                json!({
+                    "sourcePath": src.to_string_lossy(),
+                    "modelPath": model_path.to_string_lossy(),
+                    "facesCacheDir": faces_dir.to_string_lossy(),
+                    "includePets": pets,
+                    "sniffedMime": mime
+                }),
+            ) {
+                Ok(resp) => {
+                    if let Some(err) = resp.get("error").and_then(|v| v.as_str()) {
+                        last_err = Some(err.to_string());
+                    } else {
+                        should_mark_scanned = true;
+                        if let Some(arr) = resp.get("faces").and_then(|v| v.as_array()) {
+                            for f in arr {
+                                let Some(fid) = f.get("faceId").and_then(|v| v.as_str()) else { continue };
+                                let q = f.get("qualityScore").and_then(|v| v.as_f64()).unwrap_or(0.5);
+                                let bbox = f.get("bboxNorm").cloned().unwrap_or_else(|| json!({"x":0,"y":0,"w":0,"h":0}));
+                                let bbox_json = serde_json::to_string(&bbox).unwrap_or_else(|_| "{}".to_string());
+                                let emb: Vec<f32> = f
+                                    .get("embedding")
+                                    .and_then(|v| v.as_array())
+                                    .map(|a| a.iter().filter_map(|x| x.as_f64().map(|n| n as f32)).collect())
+                                    .unwrap_or_default();
+                                if !emb.is_empty() {
+                                    let _ = conn.execute(
+                                        "INSERT OR REPLACE INTO faces (face_id, media_id, cluster_id, bbox_norm_json, quality_score, embedding_blob, is_manual_override, created_at)
+                                         VALUES (?1, ?2, NULL, ?3, ?4, ?5, 0, ?6)",
+                                        params![fid, &mid, bbox_json, q, f32_vec_to_blob(&emb), now],
+                                    );
+                                    faces_cnt += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    last_err = Some(err);
+                }
+            }
+        }
+        if should_mark_scanned {
+            let _ = conn.execute("UPDATE media_items SET face_scanned_at = ?1 WHERE media_id = ?2", params![now, &mid]);
+        }
+        proc_cnt += 1;
+        if proc_cnt == 1 || proc_cnt % 5 == 0 {
+            if proc_cnt % 40 == 0 {
+                recluster_all_conn(&conn);
+            }
+            let st = build_face_scan_status(&conn, true, proc_cnt, faces_cnt, last_err.clone());
+            if let Some(app_s) = app_clone.try_state::<AppState>() {
+                if let Ok(mut g) = app_s.face_scan_status.lock() {
+                    *g = st.clone();
+                }
+            }
+            let _ = app_clone.emit("people:scan-progress", &st);
+            crate::commands_drives::notify_smart_scan_subprogress(app_clone, "faces", 3, "Detecting People & Pets", proc_cnt, total_pending);
+        }
+    }
+    recluster_all_conn(&conn);
+    let final_st = build_face_scan_status(&conn, false, proc_cnt, faces_cnt, last_err);
+    if let Some(app_s) = app_clone.try_state::<AppState>() {
+        if let Ok(mut g) = app_s.face_scan_status.lock() {
+            *g = final_st.clone();
+        }
+    }
+    let _ = app_clone.emit("people:scan-progress", &final_st);
+    Some(final_st)
+}
+
 #[tauri::command]
 pub async fn people_start_scan(
     app: AppHandle,
@@ -717,106 +832,7 @@ pub async fn people_start_scan(
     let app_clone = app.clone();
 
     std::thread::spawn(move || {
-        let Ok(conn) = open_library_db(&app_support) else { return };
-        let model_path = resolve_model_path(&app_support, res_dir.as_deref(), "w600k_r50");
-        let faces_dir = app_support.join("cache/faces");
-        std::fs::create_dir_all(&faces_dir).ok();
-
-        let pending: Vec<(String, String, String, String)> = conn
-            .prepare(
-                "SELECT m.media_id, m.relative_path, v.last_mount_path, m.sniffed_mime
-                 FROM media_items m JOIN volumes v ON v.volume_id = m.volume_id
-                 WHERE m.is_trashed = 0 AND m.is_archived = 0 AND m.is_hidden_companion = 0 AND m.presence_state != 'missing' AND m.media_type IN ('photo', 'raw')
-                   AND v.is_online = 1 AND m.face_scanned_at IS NULL AND v.last_mount_path IS NOT NULL
-                 ORDER BY m.capture_ts_utc DESC NULLS LAST",
-            )
-            .ok()
-            .and_then(|mut s| {
-                s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
-                    .ok()
-                    .map(|it| it.filter_map(Result::ok).collect())
-            })
-            .unwrap_or_default();
-
-        let mut proc_cnt = 0i64;
-        let mut faces_cnt = 0i64;
-        let mut last_err: Option<String> = None;
-        for (mid, rel, mp, mime) in pending {
-            if cancel.load(Ordering::Relaxed) {
-                break;
-            }
-            let src = if mp == "/" { PathBuf::from(format!("/{rel}")) } else { PathBuf::from(&mp).join(&rel) };
-            let now = Utc::now().timestamp_millis();
-            let mut should_mark_scanned = false;
-            if src.exists() {
-                match helper.block_on_call(
-                    "detect_faces",
-                    json!({
-                        "sourcePath": src.to_string_lossy(),
-                        "modelPath": model_path.to_string_lossy(),
-                        "facesCacheDir": faces_dir.to_string_lossy(),
-                        "includePets": pets,
-                        "sniffedMime": mime
-                    }),
-                ) {
-                    Ok(resp) => {
-                        if let Some(err) = resp.get("error").and_then(|v| v.as_str()) {
-                            last_err = Some(err.to_string());
-                        } else {
-                            should_mark_scanned = true;
-                            if let Some(arr) = resp.get("faces").and_then(|v| v.as_array()) {
-                                for f in arr {
-                                    let Some(fid) = f.get("faceId").and_then(|v| v.as_str()) else { continue };
-                                    let q = f.get("qualityScore").and_then(|v| v.as_f64()).unwrap_or(0.5);
-                                    let bbox = f.get("bboxNorm").cloned().unwrap_or_else(|| json!({"x":0,"y":0,"w":0,"h":0}));
-                                    let bbox_json = serde_json::to_string(&bbox).unwrap_or_else(|_| "{}".to_string());
-                                    let emb: Vec<f32> = f
-                                        .get("embedding")
-                                        .and_then(|v| v.as_array())
-                                        .map(|a| a.iter().filter_map(|x| x.as_f64().map(|n| n as f32)).collect())
-                                        .unwrap_or_default();
-                                    if !emb.is_empty() {
-                                        let _ = conn.execute(
-                                            "INSERT OR REPLACE INTO faces (face_id, media_id, cluster_id, bbox_norm_json, quality_score, embedding_blob, is_manual_override, created_at)
-                                             VALUES (?1, ?2, NULL, ?3, ?4, ?5, 0, ?6)",
-                                            params![fid, &mid, bbox_json, q, f32_vec_to_blob(&emb), now],
-                                        );
-                                        faces_cnt += 1;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        last_err = Some(err);
-                    }
-                }
-            }
-            if should_mark_scanned {
-                let _ = conn.execute("UPDATE media_items SET face_scanned_at = ?1 WHERE media_id = ?2", params![now, &mid]);
-            }
-            proc_cnt += 1;
-            if proc_cnt == 1 || proc_cnt % 5 == 0 {
-                if proc_cnt % 40 == 0 {
-                    recluster_all_conn(&conn);
-                }
-                let st = build_face_scan_status(&conn, true, proc_cnt, faces_cnt, last_err.clone());
-                if let Some(app_s) = app_clone.try_state::<AppState>() {
-                    if let Ok(mut g) = app_s.face_scan_status.lock() {
-                        *g = st.clone();
-                    }
-                }
-                let _ = app_clone.emit("people:scan-progress", &st);
-            }
-        }
-        recluster_all_conn(&conn);
-        let final_st = build_face_scan_status(&conn, false, proc_cnt, faces_cnt, last_err);
-        if let Some(app_s) = app_clone.try_state::<AppState>() {
-            if let Ok(mut g) = app_s.face_scan_status.lock() {
-                *g = final_st.clone();
-            }
-        }
-        let _ = app_clone.emit("people:scan-progress", &final_st);
+        let _ = run_face_scan_sync(&app_clone, &app_support, res_dir.as_deref(), &helper, pets, &cancel);
     });
 
     people_get_scan_status(state).await

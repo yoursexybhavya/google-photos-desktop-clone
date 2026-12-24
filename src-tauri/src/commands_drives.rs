@@ -3,14 +3,14 @@ use crate::db::{open_library_db, open_readonly_library_db, AppState};
 use crate::media_server::media_url;
 use crate::models::{
     DedupeScanStatus, DrivesSnapshot, DuplicateGroupRecord, DuplicateMember, RealtimeScanStatus,
-    ScanSummary, VolumeRecord, WatchRootRecord,
+    ScanSummary, SmartScanStatus, VolumeRecord, WatchRootRecord,
 };
 use chrono::{TimeZone, Utc};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 fn free_bytes_for_path(p: &str) -> Option<i64> {
@@ -476,6 +476,179 @@ pub fn drives_stop_scan(app: AppHandle, state: State<'_, AppState>) -> Result<Re
     Ok(rt)
 }
 
+pub fn compute_smart_scan_pct(stage_index: usize, stage_total: usize, processed: i64, total: i64) -> i64 {
+    let total_stages = stage_total.max(4);
+    let base = (stage_index.saturating_sub(1) as f64 / total_stages as f64) * 100.0;
+    let span = 100.0 / total_stages as f64;
+    let frac = if total > 0 {
+        (processed as f64 / total as f64).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    (base + frac * span).round().clamp(1.0, 99.0) as i64
+}
+
+pub fn notify_smart_scan_subprogress(
+    app_bg: &AppHandle,
+    stage: &str,
+    stage_index: usize,
+    stage_label: &str,
+    processed: i64,
+    total: i64,
+) {
+    let Some(app_s) = app_bg.try_state::<AppState>() else {
+        return;
+    };
+    let emitted = {
+        let Ok(mut g) = app_s.smart_scan_status.lock() else {
+            return;
+        };
+        if !g.running {
+            return;
+        }
+        let stage_total = g.stage_total.max(4);
+        g.stage = stage.to_string();
+        g.stage_index = stage_index;
+        g.stage_label = stage_label.to_string();
+        g.processed = processed;
+        g.total = total;
+        g.overall_pct = compute_smart_scan_pct(stage_index, stage_total, processed, total);
+        g.clone()
+    };
+    let _ = app_bg.emit("smart-scan:progress", &emitted);
+}
+
+pub fn run_connected_drive_scan_sync(
+    app_bg: &AppHandle,
+    app_support: &Path,
+    helper: &crate::helper::HelperClient,
+    cancel: &AtomicBool,
+    only_auto_scan: bool,
+) -> bool {
+    if let Some(app_s) = app_bg.try_state::<AppState>() {
+        if let Ok(mut g) = app_s.realtime_status.lock() {
+            if g.scanning {
+                return false;
+            }
+            g.scanning = true;
+            g.active_label = Some("Connected drives".to_string());
+            g.last_error = None;
+            let _ = app_bg.emit("drives:scan-status", &*g);
+        }
+    }
+
+    let mut was_cancelled = false;
+    if let Ok(conn) = open_library_db(app_support) {
+        sync_volumes_from_helper(&conn, helper);
+        let _ = helper.block_on_call("list_connected_devices", json!({}));
+        let _ = app_bg.emit("drives:updated", ());
+
+        let roots: Vec<(String, String)> = conn
+            .prepare(
+                "SELECT w.root_id, w.label
+                 FROM watch_roots w JOIN volumes v ON v.volume_id = w.volume_id
+                 WHERE v.is_online = 1 AND (?1 = 0 OR w.auto_scan != 0)
+                 ORDER BY w.label ASC",
+            )
+            .ok()
+            .and_then(|mut s| {
+                s.query_map([if only_auto_scan { 1i64 } else { 0i64 }], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .ok()
+                    .map(|it| it.filter_map(Result::ok).collect::<Vec<_>>())
+            })
+            .unwrap_or_default();
+        let total_roots = roots.len();
+        notify_smart_scan_subprogress(app_bg, "drives", 1, "Syncing Connected Drives", 0, total_roots as i64);
+
+        for (idx, (rid, label)) in roots.into_iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                was_cancelled = true;
+                break;
+            }
+            if let Some(app_s) = app_bg.try_state::<AppState>() {
+                if let Ok(mut rt) = app_s.realtime_status.lock() {
+                    rt.scanning = true;
+                    rt.active_label = Some(label.clone());
+                    rt.queued_count = total_roots.saturating_sub(idx + 1);
+                    let _ = app_bg.emit("drives:scan-status", &*rt);
+                }
+            }
+            if let Ok(sum) = scan_root_internal(&conn, helper, &rid) {
+                if let Some(app_s) = app_bg.try_state::<AppState>() {
+                    if let Ok(mut rt) = app_s.realtime_status.lock() {
+                        rt.last_scan_summary = Some(sum);
+                        rt.last_scanned_at = Some(Utc::now().timestamp_millis());
+                    }
+                }
+            }
+            notify_smart_scan_subprogress(
+                app_bg,
+                "drives",
+                1,
+                &format!("Synced {label}"),
+                (idx + 1) as i64,
+                total_roots as i64,
+            );
+        }
+    }
+
+    if let Some(app_s) = app_bg.try_state::<AppState>() {
+        if let Ok(mut rt) = app_s.realtime_status.lock() {
+            rt.scanning = false;
+            rt.active_label = None;
+            rt.queued_count = 0;
+            let _ = app_bg.emit("drives:scan-status", &*rt);
+        }
+    }
+    let _ = app_bg.emit("drives:updated", ());
+    was_cancelled
+}
+
+pub fn schedule_realtime_drive_sync(app_bg: AppHandle, delay_ms: u64) {
+    let Some(app_s) = app_bg.try_state::<AppState>() else {
+        return;
+    };
+    let my_seq = app_s.auto_sync_seq.fetch_add(1, Ordering::Relaxed) + 1;
+    std::thread::spawn(move || {
+        if delay_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        }
+        let Some(st) = app_bg.try_state::<AppState>() else {
+            return;
+        };
+        if st.auto_sync_seq.load(Ordering::Relaxed) != my_seq {
+            return;
+        }
+        let app_support = st.app_support_dir.clone();
+        let helper = st.helper.clone();
+        let cancel = st.drives_scan_cancel.clone();
+
+        if let Ok(conn) = open_library_db(&app_support) {
+            sync_volumes_from_helper(&conn, &helper);
+            let _ = helper.block_on_call("list_connected_devices", json!({}));
+            let _ = app_bg.emit("drives:updated", ());
+        }
+
+        let should_scan = {
+            let rt_ok = st
+                .realtime_status
+                .lock()
+                .map(|g| g.auto_scan_connected && !g.scanning)
+                .unwrap_or(false);
+            let smart_busy = st
+                .smart_scan_status
+                .lock()
+                .map(|g| g.running)
+                .unwrap_or(false);
+            rt_ok && !smart_busy
+        };
+        if should_scan {
+            cancel.store(false, Ordering::Relaxed);
+            let _ = run_connected_drive_scan_sync(&app_bg, &app_support, &helper, &cancel, true);
+        }
+    });
+}
+
 #[tauri::command]
 pub fn drives_scan_connected_now(app: AppHandle, state: State<'_, AppState>) -> Result<RealtimeScanStatus, String> {
     {
@@ -487,12 +660,10 @@ pub fn drives_scan_connected_now(app: AppHandle, state: State<'_, AppState>) -> 
     state.drives_scan_cancel.store(false, Ordering::Relaxed);
     let initial = {
         let mut g = state.realtime_status.lock().map_err(|e| e.to_string())?;
-        g.scanning = true;
-        g.active_label = Some("Connected drives".to_string());
+        g.scanning = false;
         g.last_error = None;
         g.clone()
     };
-    let _ = app.emit("drives:scan-status", &initial);
 
     let app_support = state.app_support_dir.clone();
     let helper = state.helper.clone();
@@ -500,48 +671,13 @@ pub fn drives_scan_connected_now(app: AppHandle, state: State<'_, AppState>) -> 
     let app_bg = app.clone();
 
     std::thread::spawn(move || {
-        if let Ok(conn) = open_library_db(&app_support) {
-            sync_volumes_from_helper(&conn, &helper);
-            let roots: Vec<(String, String)> = conn
-                .prepare("SELECT w.root_id, w.label FROM watch_roots w JOIN volumes v ON v.volume_id = w.volume_id WHERE v.is_online = 1")
-                .ok()
-                .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).ok().map(|it| it.filter_map(Result::ok).collect()))
-                .unwrap_or_default();
-            let total_roots = roots.len();
-            for (idx, (rid, label)) in roots.into_iter().enumerate() {
-                if cancel.load(Ordering::Relaxed) {
-                    break;
-                }
-                if let Some(app_s) = app_bg.try_state::<AppState>() {
-                    if let Ok(mut rt) = app_s.realtime_status.lock() {
-                        rt.scanning = true;
-                        rt.active_label = Some(label);
-                        rt.queued_count = total_roots.saturating_sub(idx + 1);
-                        let _ = app_bg.emit("drives:scan-status", &*rt);
-                    }
-                }
-                if let Ok(sum) = scan_root_internal(&conn, &helper, &rid) {
-                    if let Some(app_s) = app_bg.try_state::<AppState>() {
-                        if let Ok(mut rt) = app_s.realtime_status.lock() {
-                            rt.last_scan_summary = Some(sum);
-                            rt.last_scanned_at = Some(Utc::now().timestamp_millis());
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(app_s) = app_bg.try_state::<AppState>() {
-            if let Ok(mut rt) = app_s.realtime_status.lock() {
-                rt.scanning = false;
-                rt.active_label = None;
-                rt.queued_count = 0;
-                let _ = app_bg.emit("drives:scan-status", &*rt);
-            }
-        }
-        let _ = app_bg.emit("drives:updated", ());
+        let _ = run_connected_drive_scan_sync(&app_bg, &app_support, &helper, &cancel, false);
     });
 
-    Ok(initial)
+    let mut out = initial;
+    out.scanning = true;
+    out.active_label = Some("Connected drives".to_string());
+    Ok(out)
 }
 
 #[tauri::command]
@@ -1227,72 +1363,37 @@ pub fn prune_excluded_and_orphan_stacks_conn(conn: &Connection) -> Result<usize,
     Ok(removed_items)
 }
 
-#[tauri::command]
-pub async fn dupes_run_scan(app: AppHandle, state: State<'_, AppState>) -> Result<DedupeScanStatus, String> {
-    {
-        let cur = state.dedupe_status.lock().map_err(|e| e.to_string())?;
-        if cur.running {
-            return Ok(cur.clone());
-        }
-    }
-    state.dedupe_cancel.store(false, Ordering::Relaxed);
-    let app_support = state.app_support_dir.clone();
-    let cancel = state.dedupe_cancel.clone();
-    let app_bg = app.clone();
-
-    let total: i64 = tokio::task::spawn_blocking({
-        let dir = app_support.clone();
-        move || {
-            open_readonly_library_db(&dir)
-                .ok()
-                .and_then(|c| {
-                    c.query_row(
-                        "SELECT COUNT(*) FROM media_items
-                         WHERE is_trashed = 0 AND is_archived = 0
-                           AND is_hidden_companion = 0 AND presence_state != 'missing'",
-                        [],
-                        |r| r.get(0),
-                    )
-                    .ok()
-                })
-                .unwrap_or(0)
-        }
-    })
-    .await
-    .unwrap_or(0);
-
-    let initial = DedupeScanStatus {
-        running: true,
-        stage: "hashing".to_string(),
-        processed: 0,
-        total,
-        exact_groups: 0,
-        near_groups: 0,
-        png_rejected_pairs: 0,
-        done: false,
-        cancelled: false,
-        error: None,
-    };
-    if let Ok(mut g) = state.dedupe_status.lock() {
-        *g = initial.clone();
-    }
-    let _ = app.emit("dupes:scan-progress", &initial);
-
-    std::thread::spawn(move || {
-        let Ok(conn) = open_library_db(&app_support) else {
-            return;
+pub fn run_dupes_scan_sync(
+    app_bg: &AppHandle,
+    app_support: &Path,
+    cancel: &AtomicBool,
+) -> DedupeScanStatus {
+    let Ok(conn) = open_library_db(app_support) else {
+        let err_st = DedupeScanStatus {
+            running: false,
+            stage: "error".to_string(),
+            error: Some("Failed to open library.sqlite".to_string()),
+            ..DedupeScanStatus::default()
         };
-        let _ = prune_excluded_and_orphan_stacks_conn(&conn);
+        if let Some(app_s) = app_bg.try_state::<AppState>() {
+            if let Ok(mut g) = app_s.dedupe_status.lock() {
+                *g = err_st.clone();
+            }
+        }
+        let _ = app_bg.emit("dupes:scan-progress", &err_st);
+        return err_st;
+    };
+    let _ = prune_excluded_and_orphan_stacks_conn(&conn);
 
-        let items: Vec<(String, i64, String, String, bool, String)> = conn
-            .prepare(
-                "SELECT media_id, size_bytes, partial_hash_xxh3, relative_path,
-                        (presence_state = 'online'), filename
-                 FROM media_items
-                 WHERE is_trashed = 0 AND is_archived = 0
-                   AND is_hidden_companion = 0 AND presence_state != 'missing'",
-            )
-            .ok()
+    let items: Vec<(String, i64, String, String, bool, String)> = conn
+        .prepare(
+            "SELECT media_id, size_bytes, partial_hash_xxh3, relative_path,
+                    (presence_state = 'online'), filename
+             FROM media_items
+             WHERE is_trashed = 0 AND is_archived = 0
+               AND is_hidden_companion = 0 AND presence_state != 'missing'",
+        )
+        .ok()
             .and_then(|mut s| {
                 s.query_map([], |r| {
                     Ok((
@@ -1519,24 +1620,220 @@ pub async fn dupes_run_scan(app: AppHandle, state: State<'_, AppState>) -> Resul
             }
         }
 
-        let final_st = DedupeScanStatus {
-            running: false,
-            stage: if was_cancelled { "stopped".to_string() } else { "done".to_string() },
-            processed: if was_cancelled { scanned } else { item_total },
-            total: item_total,
-            exact_groups: exact,
-            near_groups: near,
-            png_rejected_pairs: png_rejected,
-            done: !was_cancelled,
-            cancelled: was_cancelled,
-            error: None,
-        };
-        if let Some(app_s) = app_bg.try_state::<AppState>() {
-            if let Ok(mut g) = app_s.dedupe_status.lock() {
-                *g = final_st.clone();
-            }
+    let final_st = DedupeScanStatus {
+        running: false,
+        stage: if was_cancelled { "stopped".to_string() } else { "done".to_string() },
+        processed: if was_cancelled { scanned } else { item_total },
+        total: item_total,
+        exact_groups: exact,
+        near_groups: near,
+        png_rejected_pairs: png_rejected,
+        done: !was_cancelled,
+        cancelled: was_cancelled,
+        error: None,
+    };
+    if let Some(app_s) = app_bg.try_state::<AppState>() {
+        if let Ok(mut g) = app_s.dedupe_status.lock() {
+            *g = final_st.clone();
         }
-        let _ = app_bg.emit("dupes:scan-progress", &final_st);
+    }
+    let _ = app_bg.emit("dupes:scan-progress", &final_st);
+    notify_smart_scan_subprogress(app_bg, "dupes", 4, "Finding Duplicates & Bursts", item_total, item_total);
+    final_st
+}
+
+#[tauri::command]
+pub async fn dupes_run_scan(app: AppHandle, state: State<'_, AppState>) -> Result<DedupeScanStatus, String> {
+    {
+        let cur = state.dedupe_status.lock().map_err(|e| e.to_string())?;
+        if cur.running {
+            return Ok(cur.clone());
+        }
+    }
+    state.dedupe_cancel.store(false, Ordering::Relaxed);
+    let app_support = state.app_support_dir.clone();
+    let cancel = state.dedupe_cancel.clone();
+    let app_bg = app.clone();
+
+    let total: i64 = tokio::task::spawn_blocking({
+        let dir = app_support.clone();
+        move || {
+            open_readonly_library_db(&dir)
+                .ok()
+                .and_then(|c| {
+                    c.query_row(
+                        "SELECT COUNT(*) FROM media_items
+                         WHERE is_trashed = 0 AND is_archived = 0
+                           AND is_hidden_companion = 0 AND presence_state != 'missing'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .ok()
+                })
+                .unwrap_or(0)
+        }
+    })
+    .await
+    .unwrap_or(0);
+
+    let initial = DedupeScanStatus {
+        running: true,
+        stage: "hashing".to_string(),
+        processed: 0,
+        total,
+        exact_groups: 0,
+        near_groups: 0,
+        png_rejected_pairs: 0,
+        done: false,
+        cancelled: false,
+        error: None,
+    };
+    if let Ok(mut g) = state.dedupe_status.lock() {
+        *g = initial.clone();
+    }
+    let _ = app.emit("dupes:scan-progress", &initial);
+
+    std::thread::spawn(move || {
+        let _ = run_dupes_scan_sync(&app_bg, &app_support, &cancel);
+    });
+
+    Ok(initial)
+}
+
+#[tauri::command]
+pub fn smart_scan_get_status(state: State<'_, AppState>) -> Result<SmartScanStatus, String> {
+    Ok(state.smart_scan_status.lock().map_err(|e| e.to_string())?.clone())
+}
+
+#[tauri::command]
+pub fn smart_scan_stop(app: AppHandle, state: State<'_, AppState>) -> Result<SmartScanStatus, String> {
+    state.smart_scan_cancel.store(true, Ordering::Relaxed);
+    state.drives_scan_cancel.store(true, Ordering::Relaxed);
+    state.tier_a_cancel.store(true, Ordering::Relaxed);
+    state.face_scan_cancel.store(true, Ordering::Relaxed);
+    state.dedupe_cancel.store(true, Ordering::Relaxed);
+
+    let stopped = {
+        let mut g = state.smart_scan_status.lock().map_err(|e| e.to_string())?;
+        g.running = false;
+        g.cancelled = true;
+        g.stage = "stopped".to_string();
+        g.stage_label = "Smart Scan stopped".to_string();
+        g.clone()
+    };
+    let _ = app.emit("smart-scan:progress", &stopped);
+    Ok(stopped)
+}
+
+#[tauri::command]
+pub async fn smart_scan_run(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    include_pets: Option<bool>,
+) -> Result<SmartScanStatus, String> {
+    {
+        let cur = state.smart_scan_status.lock().map_err(|e| e.to_string())?;
+        if cur.running {
+            return Ok(cur.clone());
+        }
+    }
+
+    state.smart_scan_cancel.store(false, Ordering::Relaxed);
+    state.drives_scan_cancel.store(false, Ordering::Relaxed);
+    state.tier_a_cancel.store(false, Ordering::Relaxed);
+    state.face_scan_cancel.store(false, Ordering::Relaxed);
+    state.dedupe_cancel.store(false, Ordering::Relaxed);
+
+    let initial = SmartScanStatus {
+        running: true,
+        stage: "drives".to_string(),
+        stage_index: 1,
+        stage_total: 4,
+        stage_label: "Syncing Connected Drives".to_string(),
+        processed: 0,
+        total: 0,
+        overall_pct: 2,
+        done: false,
+        cancelled: false,
+        last_error: None,
+    };
+    if let Ok(mut g) = state.smart_scan_status.lock() {
+        *g = initial.clone();
+    }
+    let _ = app.emit("smart-scan:progress", &initial);
+
+    let app_support = state.app_support_dir.clone();
+    let res_dir = state.resources_dir.clone();
+    let helper = state.helper.clone();
+    let smart_cancel = state.smart_scan_cancel.clone();
+    let drives_cancel = state.drives_scan_cancel.clone();
+    let tier_cancel = state.tier_a_cancel.clone();
+    let face_cancel = state.face_scan_cancel.clone();
+    let dupes_cancel = state.dedupe_cancel.clone();
+    let pets = include_pets.unwrap_or(false);
+    let app_bg = app.clone();
+
+    std::thread::spawn(move || {
+        // Stage 1/4: Sync & scan online connected watch roots
+        let _ = run_connected_drive_scan_sync(&app_bg, &app_support, &helper, &drives_cancel, false);
+        let mut was_cancelled = smart_cancel.load(Ordering::Relaxed);
+
+        // Stage 2/4: On-device Scenes, OCR & MobileCLIP embeddings
+        if !was_cancelled {
+            let t_res = crate::commands_ai::run_tier_a_sync(
+                &app_bg,
+                &app_support,
+                res_dir.as_deref(),
+                &helper,
+                &tier_cancel,
+            );
+            was_cancelled = was_cancelled || t_res.cancelled || smart_cancel.load(Ordering::Relaxed);
+        }
+
+        // Stage 3/4: On-device Faces & Pets detection + clustering
+        if !was_cancelled {
+            let _ = crate::commands_people::run_face_scan_sync(
+                &app_bg,
+                &app_support,
+                res_dir.as_deref(),
+                &helper,
+                pets,
+                &face_cancel,
+            );
+            was_cancelled = was_cancelled || face_cancel.load(Ordering::Relaxed) || smart_cancel.load(Ordering::Relaxed);
+        }
+
+        // Stage 4/4: Multi-core SHA-256 & pHash duplicate grouping
+        if !was_cancelled {
+            let d_res = run_dupes_scan_sync(&app_bg, &app_support, &dupes_cancel);
+            was_cancelled = was_cancelled || d_res.cancelled || smart_cancel.load(Ordering::Relaxed);
+        }
+
+        let final_st = {
+            if let Some(app_s) = app_bg.try_state::<AppState>() {
+                if let Ok(mut g) = app_s.smart_scan_status.lock() {
+                    g.running = false;
+                    g.done = !was_cancelled;
+                    g.cancelled = was_cancelled;
+                    if was_cancelled {
+                        g.stage = "stopped".to_string();
+                        g.stage_label = "Smart Scan stopped".to_string();
+                    } else {
+                        g.stage = "done".to_string();
+                        g.stage_index = 4;
+                        g.stage_label = "All synced & scanned".to_string();
+                        g.overall_pct = 100;
+                    }
+                    g.clone()
+                } else {
+                    SmartScanStatus::default()
+                }
+            } else {
+                SmartScanStatus::default()
+            }
+        };
+        let _ = app_bg.emit("smart-scan:progress", &final_st);
+        let _ = app_bg.emit("drives:updated", ());
     });
 
     Ok(initial)

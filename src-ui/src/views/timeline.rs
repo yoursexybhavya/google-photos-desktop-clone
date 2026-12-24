@@ -584,7 +584,7 @@ pub fn TimelineView(
                         TimelineFilter::Portrait => ("No portrait or depth-effect photos found in the current drives.", true),
                         TimelineFilter::Screenshots => ("No screenshots found in the current drives.", true),
                         TimelineFilter::Raw => ("No RAW camera files found in the current drives.", true),
-                        TimelineFilter::Documents => ("Run Index Scenes & Text in Explore to surface scanned documents.", false),
+                        TimelineFilter::Documents => ("Click Smart Scan Library in the sidebar to index documents, scenes, faces, and duplicates.", false),
                         _ => ("Connect an external drive or add a folder to scan.", true),
                     };
                     return view! {
