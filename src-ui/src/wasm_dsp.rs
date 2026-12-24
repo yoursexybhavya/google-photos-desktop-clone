@@ -132,6 +132,7 @@ pub fn pack_justified_rows(
             exact_h.floor().max(72.0)
         };
         let mut cursor_x = 0.0f64;
+        let vw_i = viewport_width.round();
         let last_i = row.len() - 1;
         let mut boxes = Vec::with_capacity(row.len());
         let rh_i = row_h.round() as i32;
@@ -140,12 +141,12 @@ pub fn pack_justified_rows(
             let mut w = if is_sq {
                 row_h
             } else if justify_last && i == last_i {
-                (viewport_width - cursor_x).floor().max(1.0)
+                (vw_i - cursor_x).max(1.0)
             } else {
                 (ar * row_h).round().max(1.0)
             };
-            if cursor_x + w > viewport_width {
-                w = (viewport_width - cursor_x).max(1.0);
+            if cursor_x + w > vw_i {
+                w = (vw_i - cursor_x).max(1.0);
             }
             boxes.push(PackedBox {
                 item: item.clone(),

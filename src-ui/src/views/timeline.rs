@@ -65,7 +65,9 @@ pub fn TimelineView(
     let lock_error = RwSignal::new(None::<String>);
     let lock_notice = RwSignal::new(None::<String>);
     let lock_busy = RwSignal::new(false);
-    let hovered_scrubber = RwSignal::new(None::<String>);
+    let scrub_hover = RwSignal::new(None::<(f64, String)>);
+    let scrub_dragging = RwSignal::new(false);
+    let scrubber_ref = NodeRef::<leptos::html::Div>::new();
 
     let scroll_el_ref = NodeRef::<leptos::html::Div>::new();
     let scroll_top = RwSignal::new(0.0f64);
@@ -762,7 +764,11 @@ pub fn TimelineView(
                         >
                             <div
                                 class="timeline-canvas"
-                                style=move || format!("height:{:.0}px", layout_info.get().1)
+                                data-bleed-top=move || if browse_level.get() == TimelineBrowseLevel::Days { "true" } else { "false" }
+                                style=move || {
+                                    let top_pull = if browse_level.get() == TimelineBrowseLevel::Days { 35.0 } else { 0.0 };
+                                    format!("height:{:.0}px", layout_info.get().1 + 96.0 + top_pull)
+                                }
                             >
                                 {move || {
                                     let (layouts, _, packed_map) = layout_info.get();
@@ -855,7 +861,7 @@ pub fn TimelineView(
                                                                                         >
                                                                                             <img
                                                                                                 src=it.thumb_url
-                                                                                                loading="lazy"
+                                                                                                loading="eager"
                                                                                                 decoding="async"
                                                                                                 draggable="false"
                                                                                                 alt=""
@@ -912,54 +918,213 @@ pub fn TimelineView(
                         </div>
 
                         {move || {
-                            let (layouts, _, _) = layout_info.get();
+                            let (layouts, total_h, _) = layout_info.get();
                             (layouts.len() > 2).then(|| {
-                                let mut marks: Vec<(String, f64)> = Vec::new();
+                                let vh = vp_height.get();
+                                let cur_scroll = scroll_top.get();
+                                let top_pull = if browse_level.get() == TimelineBrowseLevel::Days { 35.0 } else { 0.0 };
+                                let max_scroll = (total_h + 96.0 + top_pull - vh).max(1.0);
+                                let pad_y = 22.0f64;
+                                let track_h = (vh - 208.0).clamp(240.0, 520.0);
+                                let pill_h = track_h + pad_y * 2.0;
+
+                                // Current active year matching the viewport
+                                let probe_y = cur_scroll + (vh * 0.28);
+                                let active_idx = layouts
+                                    .partition_point(|l| l.top <= probe_y)
+                                    .saturating_sub(1)
+                                    .min(layouts.len().saturating_sub(1));
+                                let active_bucket = &layouts[active_idx].bucket;
+                                let active_short: String = active_bucket.bucket_key.chars().take(4).collect();
+                                let active_year: String = if active_short.chars().all(|c| c.is_ascii_digit()) && active_short.len() == 4 {
+                                    active_short
+                                } else if active_bucket.label.eq_ignore_ascii_case("undated") {
+                                    "—".to_string()
+                                } else {
+                                    active_bucket.label.clone()
+                                };
+
+                                // Algorithmic proportional year markers along exact scroll track coordinates
+                                let mut raw_marks: Vec<(String, f64, f64)> = Vec::new();
                                 for l in &layouts {
                                     let short_y: String = l.bucket.bucket_key.chars().take(4).collect();
                                     let lbl = if short_y.chars().all(|c| c.is_ascii_digit()) && short_y.len() == 4 {
                                         short_y
+                                    } else if l.bucket.label.eq_ignore_ascii_case("undated") {
+                                        "—".to_string()
                                     } else {
                                         l.bucket.label.clone()
                                     };
-                                    if marks.last().map(|(prev, _)| prev != &lbl).unwrap_or(true) {
-                                        marks.push((lbl, l.top));
+                                    if raw_marks.last().map(|(prev, _, _)| prev != &lbl).unwrap_or(true) {
+                                        let frac = (l.top / max_scroll).clamp(0.0, 1.0);
+                                        let y_px = pad_y + frac * track_h;
+                                        raw_marks.push((lbl, l.top.min(max_scroll), y_px));
                                     }
                                 }
-                                if marks.len() > 14 {
-                                    let step = (marks.len() + 13) / 14;
-                                    marks = marks.into_iter().enumerate()
-                                        .filter(|(i, _)| i % step == 0)
-                                        .map(|(_, m)| m)
-                                        .collect();
+
+                                // Weight each mark by vertical span so dominant years (e.g. 2021) beat 1-row years (e.g. 2024) in tight clusters
+                                let bottom_y = pad_y + track_h;
+                                let total_marks = raw_marks.len();
+                                let spans: Vec<f64> = (0..total_marks)
+                                    .map(|i| {
+                                        let end_y = if i + 1 < total_marks { raw_marks[i + 1].2 } else { bottom_y };
+                                        (end_y - raw_marks[i].2).max(0.0)
+                                    })
+                                    .collect();
+
+                                // Pick non-overlapping year labels (>= 19px apart); always pin index 0 at top & anchor final span at bottom
+                                const MIN_LABEL_GAP: f64 = 19.0;
+                                let mut chosen = vec![false; total_marks];
+                                if total_marks > 0 {
+                                    chosen[0] = true;
                                 }
+                                let mut order: Vec<usize> = (1..total_marks).collect();
+                                order.sort_by(|&a, &b| {
+                                    spans[b].partial_cmp(&spans[a]).unwrap_or(std::cmp::Ordering::Equal)
+                                });
+                                for i in order {
+                                    let y_i = raw_marks[i].2;
+                                    // Keep labels clear of the very bottom cap if trailing mark will anchor bottom
+                                    let conflicts = (0..total_marks).any(|j| {
+                                        chosen[j] && (raw_marks[j].2 - y_i).abs() < MIN_LABEL_GAP
+                                    });
+                                    if !conflicts {
+                                        chosen[i] = true;
+                                    }
+                                }
+
+                                // Place trailing bottom cap when final section spans past lower 12% of track
+                                let mut marks: Vec<(String, f64, f64, bool)> = Vec::with_capacity(total_marks + 1);
+                                let shown_ys: Vec<f64> = raw_marks
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(i, _)| chosen[*i])
+                                    .map(|(i, m)| {
+                                        if i + 1 == total_marks && m.0 == "—" && (bottom_y - m.2) > 26.0 {
+                                            bottom_y
+                                        } else {
+                                            m.2
+                                        }
+                                    })
+                                    .collect();
+                                let mut last_dot_y = -100.0f64;
+                                for (i, (lbl, y_top, y_px)) in raw_marks.into_iter().enumerate() {
+                                    if chosen[i] {
+                                        let is_trailing_undated = i + 1 == total_marks && lbl == "—" && (bottom_y - y_px) > 26.0;
+                                        let display_y = if is_trailing_undated { bottom_y } else { y_px };
+                                        marks.push((lbl, y_top, display_y, true));
+                                    } else {
+                                        let clear_of_labels = shown_ys.iter().all(|sy| (*sy - y_px).abs() >= 10.0);
+                                        let clear_of_dots = (y_px - last_dot_y).abs() >= 5.0;
+                                        if clear_of_labels && clear_of_dots {
+                                            last_dot_y = y_px;
+                                            marks.push((lbl, y_top, y_px, false));
+                                        }
+                                    }
+                                }
+
+                                let thumb_frac = (cur_scroll / max_scroll).clamp(0.0, 1.0);
+                                let thumb_pct = thumb_frac * 100.0;
+
+                                let scrub_to_pointer = {
+                                    let layouts_p = layouts.clone();
+                                    move |ev: &web_sys::PointerEvent, do_scroll: bool| {
+                                        let Some(el) = scrubber_ref.get_untracked() else { return; };
+                                        let html: &web_sys::HtmlElement = &el;
+                                        let r = html.get_bounding_client_rect();
+                                        let rel_y = (ev.client_y() as f64 - r.top()).clamp(pad_y, pad_y + track_h);
+                                        let frac = ((rel_y - pad_y) / track_h).clamp(0.0, 1.0);
+                                        let target_y = frac * max_scroll;
+                                        let idx = layouts_p
+                                            .partition_point(|l| l.top <= target_y)
+                                            .saturating_sub(1)
+                                            .min(layouts_p.len().saturating_sub(1));
+                                        let tip = layouts_p
+                                            .get(idx)
+                                            .map(|l| l.bucket.label.clone())
+                                            .unwrap_or_default();
+                                        scrub_hover.set(Some((rel_y, tip)));
+                                        if do_scroll {
+                                            scroll_top.set(target_y);
+                                            if let Some(sel_el) = scroll_el_ref.get_untracked() {
+                                                let h: &web_sys::HtmlElement = &sel_el;
+                                                h.set_scroll_top(target_y as i32);
+                                            }
+                                        }
+                                    }
+                                };
+                                let s_down = scrub_to_pointer.clone();
+                                let s_move = scrub_to_pointer.clone();
+
                                 view! {
-                                    <div class="date-scrubber" aria-label="Date scrubber">
-                                        {hovered_scrubber.get().map(|lbl| view! { <div class="scrub-tooltip">{lbl}</div> })}
-                                        <div class="scrub-track">
-                                            {marks.into_iter().map(|(lbl, y_top)| {
-                                                let l1 = lbl.clone();
-                                                let l2 = lbl.clone();
-                                                let disp = if lbl.eq_ignore_ascii_case("undated") {
-                                                    "—".to_string()
-                                                } else {
-                                                    lbl.clone()
+                                    <div
+                                        node_ref=scrubber_ref
+                                        class=move || if scrub_dragging.get() { "date-scrubber is-dragging" } else { "date-scrubber" }
+                                        style=format!("height:{pill_h:.0}px")
+                                        aria-label="Date scrubber"
+                                        on:pointerdown=move |ev: web_sys::PointerEvent| {
+                                            if ev.button() != 0 { return; }
+                                            ev.prevent_default();
+                                            if let Some(el) = scrubber_ref.get_untracked() {
+                                                let html: &web_sys::HtmlElement = &el;
+                                                let _ = html.set_pointer_capture(ev.pointer_id());
+                                            }
+                                            scrub_dragging.set(true);
+                                            s_down(&ev, true);
+                                        }
+                                        on:pointermove=move |ev: web_sys::PointerEvent| {
+                                            s_move(&ev, scrub_dragging.get_untracked());
+                                        }
+                                        on:pointerup=move |ev: web_sys::PointerEvent| {
+                                            if scrub_dragging.get_untracked() {
+                                                scrub_dragging.set(false);
+                                                if let Some(el) = scrubber_ref.get_untracked() {
+                                                    let html: &web_sys::HtmlElement = &el;
+                                                    let _ = html.release_pointer_capture(ev.pointer_id());
+                                                }
+                                            }
+                                        }
+                                        on:pointercancel=move |_| scrub_dragging.set(false)
+                                        on:pointerleave=move |_| {
+                                            if !scrub_dragging.get_untracked() {
+                                                scrub_hover.set(None);
+                                            }
+                                        }
+                                    >
+                                        {move || scrub_hover.get().map(|(ry, lbl)| view! {
+                                            <div class="scrub-tooltip" style=format!("top:{ry:.1}px")>{lbl}</div>
+                                        })}
+                                        <div class="fc-scrub-rail" aria-hidden="true">
+                                            <div class="fc-scrub-thumb" style=format!("top:{thumb_pct:.2}%") />
+                                        </div>
+                                        <div class="scrub-track is-proportional">
+                                            {marks.into_iter().map(|(lbl, y_top, y_px, show_lbl)| {
+                                                let is_act = lbl == active_year;
+                                                let tip = lbl.clone();
+                                                let text = if show_lbl { lbl } else { "·".to_string() };
+                                                let cls = match (show_lbl, is_act) {
+                                                    (true, true) => "scrub-tick is-active",
+                                                    (true, false) => "scrub-tick",
+                                                    (false, true) => "scrub-tick is-dot is-active",
+                                                    (false, false) => "scrub-tick is-dot",
                                                 };
                                                 view! {
                                                     <button
                                                         type="button"
-                                                        class="scrub-tick"
-                                                        title=l2
-                                                        on:mouseenter=move |_| hovered_scrubber.set(Some(l1.clone()))
-                                                        on:mouseleave=move |_| hovered_scrubber.set(None)
-                                                        on:click=move |_| {
+                                                        class=cls
+                                                        title=tip
+                                                        style=format!("top:{y_px:.1}px")
+                                                        on:click=move |ev| {
+                                                            ev.stop_propagation();
                                                             scroll_top.set(y_top);
                                                             if let Some(el) = scroll_el_ref.get() {
                                                                 let h: &web_sys::HtmlElement = &el;
                                                                 h.set_scroll_top(y_top as i32);
                                                             }
                                                         }
-                                                    >{disp}</button>
+                                                    >
+                                                        {text}
+                                                    </button>
                                                 }
                                             }).collect_view()}
                                         </div>

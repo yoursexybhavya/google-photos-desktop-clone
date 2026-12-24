@@ -5167,16 +5167,25 @@
   height: 30px;
 }
 
-/* Library timeline: true symmetric edge-to-edge full-bleed (zero 44px right gap or asymmetric left gap) */
+/* Library timeline: true symmetric edge-to-edge full-bleed (top behind topbar, bottom behind dock) */
+.fc-app .fc-canvas {
+  padding: 0 !important;
+  overflow: hidden !important;
+}
 .fc-app .timeline-scroll {
-  padding: 0 3px calc(var(--fc-dock-h) + var(--fc-dock-offset) + 28px) 3px !important;
+  padding: 0 3px 0 3px !important;
+  scrollbar-width: none !important;
 }
 .fc-app .timeline-scroll::-webkit-scrollbar {
-  width: 5px;
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
 }
-.fc-app .timeline-scroll::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.14);
-  border-radius: 99px;
+.fc-app .timeline-canvas[data-bleed-top='true'] {
+  margin-top: -35px;
+}
+.fc-app .photo-tile {
+  animation: none !important;
 }
 .fc-app[data-content-inset='true'][data-rail-slot^='left'] .page-scroll,
 .fc-app[data-content-inset='true'][data-rail-slot^='left'] .timeline-scroll {
@@ -5195,47 +5204,131 @@
   padding-right: 84px !important;
 }
 
-/* Date Scrubber: strictly floating overlay pill (never steals right-hand layout width!) */
+/* Date Scrubber: algorithmic proportional year scale + attached synchronized scroll thumb */
 .fc-app .date-scrubber {
   position: absolute !important;
-  z-index: 26;
-  right: 8px;
+  z-index: 36;
+  right: 10px !important;
   top: 50%;
   transform: translateY(-50%);
-  width: auto !important;
-  min-width: 44px;
-  height: auto !important;
-  max-height: calc(100dvh - 180px);
-  padding: 9px 7px;
-  border-left: none;
+  width: 56px !important;
+  padding: 0 12px 0 6px !important;
+  background: rgba(var(--fc-glass-tint), 0.72) !important;
+  background-image: var(--fc-glass-fill) !important;
+  border: 1px solid var(--fc-hairline) !important;
+  box-shadow: var(--fc-shadow-card), inset 0 1px 0 var(--fc-rim) !important;
   border-radius: var(--fc-r-pill);
-  opacity: 0.78;
+  opacity: 0.9;
+  cursor: pointer;
+  touch-action: none;
 }
-.fc-app .date-scrubber:hover {
+:root[data-theme='light'] .fc-app .date-scrubber {
+  background: rgba(247, 247, 249, 0.86) !important;
+}
+.fc-app .date-scrubber:hover,
+.fc-app .date-scrubber.is-dragging {
   opacity: 1;
 }
-.fc-app .scrub-track {
-  gap: 2px;
-  justify-content: center;
+.fc-app .date-scrubber.is-dragging {
+  cursor: grabbing;
 }
-.fc-app .scrub-tick {
+.fc-app .fc-scrub-rail {
+  position: absolute;
+  top: 22px;
+  bottom: 22px;
+  right: 6px;
+  width: 4px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.14);
+  cursor: ns-resize;
+}
+.fc-app .fc-scrub-thumb {
+  position: absolute;
+  right: 0;
+  width: 4px;
+  height: 22px;
+  transform: translateY(-50%);
+  border-radius: 99px;
+  background: var(--fc-platinum);
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.35);
+  cursor: ns-resize;
+}
+:root[data-theme='light'] .fc-app .fc-scrub-rail {
+  background: rgba(24, 26, 31, 0.16);
+}
+:root[data-theme='light'] .fc-app .fc-scrub-thumb {
+  box-shadow: 0 1px 4px rgba(24, 26, 31, 0.28);
+}
+.fc-app .scrub-track.is-proportional {
+  position: relative;
+  height: 100%;
+  width: 100%;
+}
+.fc-app .scrub-track.is-proportional .scrub-tick {
+  position: absolute;
+  left: 0;
+  right: 4px;
+  transform: translateY(-50%);
   text-align: center;
-  padding: 2px 5px;
+  padding: 1px 3px;
   border-radius: 6px;
   font-family: var(--fc-font-mono);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 1.25;
-  color: var(--fc-ink-2);
+  font-size: 9.5px !important;
+  font-weight: 580;
+  line-height: 1.15;
+  color: var(--fc-ink-2) !important;
+  opacity: 1 !important;
   border: 0;
   background: transparent;
+  cursor: pointer;
 }
-.fc-app .scrub-tick:hover {
-  background: rgba(255, 255, 255, 0.14);
+.fc-app .scrub-track.is-proportional .scrub-tick.is-dot {
+  left: auto;
+  right: 7px;
+  width: 5px;
+  height: 1.5px;
+  padding: 0;
+  overflow: hidden;
+  color: transparent !important;
+  border-radius: 99px;
+  background: var(--fc-ink-4);
+  pointer-events: none;
+}
+.fc-app .scrub-track.is-proportional .scrub-tick.is-active {
+  color: var(--fc-ink) !important;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.16);
+}
+.fc-app .scrub-track.is-proportional .scrub-tick:hover {
+  color: var(--fc-ink) !important;
+  background: rgba(255, 255, 255, 0.12);
+}
+:root[data-theme='light'] .fc-app .scrub-track.is-proportional .scrub-tick.is-active,
+:root[data-theme='light'] .fc-app .scrub-track.is-proportional .scrub-tick:hover {
+  color: var(--fc-ink) !important;
+  background: rgba(24, 26, 31, 0.12);
+}
+.fc-app .date-scrubber .scrub-tooltip {
+  position: absolute;
+  right: calc(100% + 10px);
+  transform: translateY(-50%);
+  padding: 5px 11px;
+  border-radius: var(--fc-r-pill);
+  border: 1px solid var(--fc-hairline);
+  background: rgba(16, 18, 22, 0.92);
   color: var(--fc-ink);
+  font-family: var(--fc-font-display);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: var(--fc-shadow-card);
+  backdrop-filter: var(--fc-glass-blur);
+  -webkit-backdrop-filter: var(--fc-glass-blur);
 }
-:root[data-theme='light'] .fc-app .scrub-tick:hover {
-  background: rgba(24, 26, 31, 0.09);
+:root[data-theme='light'] .fc-app .date-scrubber .scrub-tooltip {
+  background: rgba(255, 255, 255, 0.95);
+  color: #16181c;
 }
 
 /* Never show WebKit's bright blue [?] icon on uncached offline or broken thumbnails */
