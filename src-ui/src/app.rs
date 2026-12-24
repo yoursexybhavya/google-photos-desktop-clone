@@ -544,7 +544,8 @@ pub fn App() -> impl IntoView {
                     type="button"
                     class="fc-topbar__drag"
                     data-drag-handle=""
-                    title="Move top control capsule"
+                    data-tip="Drag bar to move · Double-click to reset"
+                    title="Move top control capsule (double-click to reset)"
                     aria-label="Move top toolbar"
                 >
                     <span />
@@ -553,6 +554,7 @@ pub fn App() -> impl IntoView {
                     type="button"
                     data-testid="toggle-sidebar-btn"
                     class="fc-icon-btn fc-topbar__summon"
+                    data-tip="Compact / Expand Sidebar (⌘\\)"
                     title=r"Toggle compact sidebar rail (Cmd+\)"
                     aria-label="Toggle sidebar"
                     on:click=move |_| sidebar_collapsed.update(|v| *v = !*v)
@@ -1111,7 +1113,7 @@ fn audit_inspect_layout(doc: &web_sys::Document) -> serde_json::Value {
         ov.query_selector_all("button, select, input, .ap-pill, .ed-seg, .ed-zoom-pill, .mp-card")
     } else {
         doc.query_selector_all(
-            ".fc-topbar button, .fc-topbar select, .fc-topbar input, .fc-rail button, .fc-dock button, .fc-slot-menu button, .ap-pill, .tab-row button, .people-toolbar button, .people-toolbar select, .selection-bar button, .places-view > button, .places-mode-pill button, .places-view .apple-search-pill, .bugs-tabs-bar button, .album-create-bar button, .album-create-bar input",
+            ".fc-topbar button, .fc-topbar select, .fc-topbar input, .fc-rail button, .fc-dock button, .fc-slot-menu button, .fc-utilities-flyout button, .ap-pill, .tab-row button, .people-toolbar button, .people-toolbar select, .selection-bar button, .places-view > button, .places-mode-pill button, .places-view .apple-search-pill, .bugs-tabs-bar button, .album-create-bar button, .album-create-bar input",
         )
     };
 
@@ -1349,6 +1351,11 @@ async fn run_wkwebview_ui_audit() {
     let _ = audit_real_click(&doc, "[data-testid='toggle-sidebar-btn']");
     audit_sleep_ms(300).await;
     record_shot("03_library_1080_collapsed", None, None).await;
+    let _ = audit_real_click(&doc, "[data-testid='nav-utilities-toggle']");
+    audit_sleep_ms(220).await;
+    record_shot("03b_collapsed_utilities_flyout", None, None).await;
+    let _ = audit_real_click(&doc, "[data-testid='nav-utilities-toggle']");
+    audit_sleep_ms(160).await;
     let _ = audit_real_click(&doc, "[data-testid='toggle-sidebar-btn']");
     audit_sleep_ms(300).await;
     audit_capture("00_restore_1440", Some(1440), Some(900)).await;

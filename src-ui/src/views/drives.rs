@@ -693,6 +693,7 @@ pub fn DuplicatesView(
                     );
                     view! {
                         <>
+                            <div class="fc-dupes-grid">
                             {shown.into_iter().map(|g| {
                                 let st_type = g.stack_type.replace('_', " ").to_uppercase();
                                 let sid = g.stack_id.clone();
@@ -811,6 +812,7 @@ pub fn DuplicatesView(
                                     </div>
                                 }
                             }).collect_view()}
+                            </div>
                             {(cap < total_groups).then(|| view! {
                                 <div style="display:flex;justify-content:center;padding:8px 0 20px">
                                     <button

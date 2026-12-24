@@ -75,22 +75,30 @@ pub fn AppleSidebar(
     let drv_listen = StoredValue::new_local(tauri_listen::<()>("drives:updated", move |_| load_drives()));
     on_cleanup(move || drv_listen.update_value(|v| *v = None));
 
-    // Auto-open Utilities drawer whenever a sub-item inside Utilities/Media is active
+    // Expand Utilities drawer automatically when entering Utilities/media views ONLY while uncollapsed
     Effect::new(move |_| {
         let sec = section.get();
         let pf = photos_filter.get();
         let is_sub = sec == NavSection::Utilities
             || utilities_dup_mode.get()
             || (sec == NavSection::Photos && pf != TimelineFilter::Library);
-        if is_sub {
+        if is_sub && !collapsed.get() {
             util_open.set(true);
+        } else if collapsed.get() {
+            util_open.set(false);
         }
     });
 
     let go_photos = move |f: TimelineFilter| {
+        if collapsed.get_untracked() {
+            util_open.set(false);
+        }
         on_select.run((NavSection::Photos, SidebarSelectOpts { filter: Some(f), duplicates: false }));
     };
     let go_sec = move |s: NavSection, dup: bool| {
+        if collapsed.get_untracked() {
+            util_open.set(false);
+        }
         on_select.run((s, SidebarSelectOpts { filter: None, duplicates: dup }));
     };
 
@@ -135,6 +143,7 @@ pub fn AppleSidebar(
                         type="button"
                         data-testid="rail-slot-menu-btn"
                         class=move || if slot_menu_open.get() { "fc-icon-btn fc-rail__pin is-on" } else { "fc-icon-btn fc-rail__pin" }
+                        data-tip="Pin or Move Sidebar (Alt+1..6)"
                         title="Pin or dock floating sidebar (Alt+1..6)"
                         aria-label="Snap position menu"
                         aria-expanded=move || if slot_menu_open.get() { "true" } else { "false" }
@@ -393,6 +402,7 @@ pub fn AppleSidebar(
                             class="fc-icon-btn"
                             data-testid="theme-toggle-btn"
                             aria-label="Toggle appearance"
+                            data-tip=move || if theme.get() == "dark" { "Light Theme" } else { "Dark Theme" }
                             title=move || if theme.get() == "dark" { "Switch to Frosted Alabaster light mode" } else { "Switch to Smoked Crystal dark mode" }
                             on:click=move |_| on_toggle_theme.run(())
                         >
@@ -403,6 +413,7 @@ pub fn AppleSidebar(
                             class="fc-icon-btn"
                             data-testid="rail-shortcuts-btn"
                             aria-label="Keyboard shortcuts"
+                            data-tip="Shortcuts (?)"
                             title="Keyboard & Rail Shortcuts (?)"
                             on:click=move |_| on_show_shortcuts.run(())
                         >
@@ -413,6 +424,7 @@ pub fn AppleSidebar(
                             class=move || if content_inset.get() { "fc-icon-btn is-active" } else { "fc-icon-btn" }
                             data-testid="content-inset-toggle-btn"
                             aria-label="Toggle photo clear margin"
+                            data-tip=move || if content_inset.get() { "Margin: Clear of Rail" } else { "Margin: Edge-to-Edge" }
                             title="Reserve margin beside docked sidebar so photos never sit under it"
                             aria-pressed=move || if content_inset.get() { "true" } else { "false" }
                             on:click=move |_| content_inset.update(|v| *v = !*v)
@@ -425,6 +437,7 @@ pub fn AppleSidebar(
                             class="fc-icon-btn"
                             data-testid="nav-support"
                             aria-label="Support FOTOSK"
+                            data-tip="Buy Me a Coffee"
                             title="Support FOTOSK"
                             on:click=move |_| go_sec(NavSection::Support, false)
                         >
@@ -435,6 +448,7 @@ pub fn AppleSidebar(
                             class="fc-icon-btn"
                             data-testid="nav-bugs"
                             aria-label="Bug Reports"
+                            data-tip="Bug Reports"
                             title="Bug Reports"
                             on:click=move |_| go_sec(NavSection::Bugs, false)
                         >
@@ -445,6 +459,7 @@ pub fn AppleSidebar(
                             class="fc-icon-btn"
                             data-testid="diagnostics-btn"
                             aria-label="Diagnostics"
+                            data-tip="Diagnostics"
                             title="System & Index Diagnostics"
                             on:click=move |_| on_diagnostics.run(())
                         >
@@ -461,6 +476,97 @@ pub fn AppleSidebar(
                     >"SMOKED CRYSTAL"</button>
                 </footer>
             </aside>
+
+            <div
+                class="fc-utilities-flyout fc-glass fc-glass--strong"
+                data-testid="utilities-flyout"
+                data-open=move || if collapsed.get() && util_open.get() { "true" } else { "false" }
+                role="menu"
+                aria-label="Utilities menu"
+            >
+                <p class="fc-caption">"Media & tools"</p>
+                <button
+                    type="button"
+                    role="menuitem"
+                    class=move || if section.get() == NavSection::Utilities && !utilities_dup_mode.get() { "fc-nav is-current" } else { "fc-nav" }
+                    on:click=move |_| go_sec(NavSection::Utilities, false)
+                >
+                    <span class="fc-nav__icon"><Icon name="utilities" size=14 /></span>
+                    <span class="fc-nav__label">"Overview"</span>
+                </button>
+                <button
+                    type="button"
+                    role="menuitem"
+                    class=move || if section.get() == NavSection::Photos && photos_filter.get() == TimelineFilter::Videos { "fc-nav is-current" } else { "fc-nav" }
+                    on:click=move |_| go_photos(TimelineFilter::Videos)
+                >
+                    <span class="fc-nav__icon"><Icon name="video" size=14 /></span>
+                    <span class="fc-nav__label">"Videos"</span>
+                </button>
+                <button
+                    type="button"
+                    role="menuitem"
+                    class=move || if section.get() == NavSection::Photos && photos_filter.get() == TimelineFilter::Portrait { "fc-nav is-current" } else { "fc-nav" }
+                    on:click=move |_| go_photos(TimelineFilter::Portrait)
+                >
+                    <span class="fc-nav__icon"><Icon name="portrait" size=14 /></span>
+                    <span class="fc-nav__label">"Portrait"</span>
+                </button>
+                <button
+                    type="button"
+                    role="menuitem"
+                    class=move || if section.get() == NavSection::Photos && photos_filter.get() == TimelineFilter::Screenshots { "fc-nav is-current" } else { "fc-nav" }
+                    on:click=move |_| go_photos(TimelineFilter::Screenshots)
+                >
+                    <span class="fc-nav__icon"><Icon name="viewfinder" size=14 /></span>
+                    <span class="fc-nav__label">"Screenshots"</span>
+                </button>
+                <button
+                    type="button"
+                    role="menuitem"
+                    class=move || if section.get() == NavSection::Photos && photos_filter.get() == TimelineFilter::Raw { "fc-nav is-current" } else { "fc-nav" }
+                    on:click=move |_| go_photos(TimelineFilter::Raw)
+                >
+                    <span class="fc-nav__icon"><Icon name="rawMark" size=14 /></span>
+                    <span class="fc-nav__label">"RAW"</span>
+                </button>
+                <button
+                    type="button"
+                    role="menuitem"
+                    class=move || if section.get() == NavSection::Utilities && utilities_dup_mode.get() { "fc-nav is-current" } else { "fc-nav" }
+                    on:click=move |_| go_sec(NavSection::Utilities, true)
+                >
+                    <span class="fc-nav__icon"><Icon name="copy" size=14 /></span>
+                    <span class="fc-nav__label">"Duplicates"</span>
+                </button>
+                <button
+                    type="button"
+                    role="menuitem"
+                    class=move || if section.get() == NavSection::Photos && photos_filter.get() == TimelineFilter::Documents { "fc-nav is-current" } else { "fc-nav" }
+                    on:click=move |_| go_photos(TimelineFilter::Documents)
+                >
+                    <span class="fc-nav__icon"><Icon name="doc" size=14 /></span>
+                    <span class="fc-nav__label">"Documents"</span>
+                </button>
+                <button
+                    type="button"
+                    role="menuitem"
+                    class=move || if section.get() == NavSection::Photos && photos_filter.get() == TimelineFilter::Archive { "fc-nav is-current" } else { "fc-nav" }
+                    on:click=move |_| go_photos(TimelineFilter::Archive)
+                >
+                    <span class="fc-nav__icon"><Icon name="eyeSlash" size=14 /></span>
+                    <span class="fc-nav__label">"Hidden"</span>
+                </button>
+                <button
+                    type="button"
+                    role="menuitem"
+                    class=move || if section.get() == NavSection::Photos && photos_filter.get() == TimelineFilter::Trash { "fc-nav is-current" } else { "fc-nav" }
+                    on:click=move |_| go_photos(TimelineFilter::Trash)
+                >
+                    <span class="fc-nav__icon"><Icon name="trash" size=14 /></span>
+                    <span class="fc-nav__label">"Recently Deleted"</span>
+                </button>
+            </div>
 
             <div
                 class="fc-slot-menu fc-glass fc-glass--strong"

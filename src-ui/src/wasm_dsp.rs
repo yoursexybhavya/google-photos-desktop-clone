@@ -88,6 +88,22 @@ pub fn pack_justified_rows(
         return (Vec::new(), 0);
     }
     let is_sq = grid_mode == TimelineGridMode::Square;
+
+    // For bounded day groups with 3+ items, balance target row height slightly when needed
+    // so the final row fills smoothly rather than leaving 1-2 lonely orphan thumbnails.
+    let mut effective_target = target_row_height;
+    if !is_sq && items.len() >= 3 && items.len() <= 24 {
+        let total_ar: f64 = items.iter().map(|it| clamp_ar(it.ar, false)).sum();
+        let total_w = total_ar * target_row_height + ((items.len().saturating_sub(1)) as f64) * gap;
+        if total_w > viewport_width {
+            let n_rows = (total_w / viewport_width).round().max(2.0);
+            let balanced_h = ((viewport_width * n_rows - (items.len().saturating_sub(1) as f64) * gap)
+                / total_ar.max(0.5))
+                .clamp(target_row_height * 0.78, target_row_height * 1.24);
+            effective_target = balanced_h;
+        }
+    }
+
     let mut rows = Vec::new();
     let mut row: Vec<(&TimelineItemDescriptor, f64)> = Vec::new();
     let mut sum_ar = 0.0f64;
@@ -104,8 +120,14 @@ pub fn pack_justified_rows(
         let total_gap = ((row.len() - 1) as f64) * gap;
         let usable = (viewport_width - total_gap).max(1.0);
         let exact_h = usable / (*sum).max(0.1);
-        let row_h = if is_last && exact_h > target_row_height * 1.35 {
-            target_row_height
+        let max_last_h = if row.len() >= 2 {
+            effective_target * 1.72
+        } else {
+            effective_target * 1.35
+        };
+        let justify_last = !is_last || exact_h <= max_last_h;
+        let row_h = if !justify_last {
+            effective_target.clamp(72.0, 320.0)
         } else {
             exact_h.floor().max(72.0)
         };
@@ -117,7 +139,7 @@ pub fn pack_justified_rows(
         for (i, &(item, ar)) in row.iter().enumerate() {
             let mut w = if is_sq {
                 row_h
-            } else if !is_last && i == last_i {
+            } else if justify_last && i == last_i {
                 (viewport_width - cursor_x).floor().max(1.0)
             } else {
                 (ar * row_h).round().max(1.0)
@@ -148,7 +170,7 @@ pub fn pack_justified_rows(
         let ar = clamp_ar(item.ar, is_sq);
         row.push((item, ar));
         sum_ar += ar;
-        let projected = sum_ar * target_row_height + ((row.len() - 1) as f64) * gap;
+        let projected = sum_ar * effective_target + ((row.len() - 1) as f64) * gap;
         if projected >= viewport_width {
             flush(&mut row, &mut sum_ar, &mut cursor_y, &mut rows, false);
         }

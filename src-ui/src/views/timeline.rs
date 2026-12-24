@@ -77,15 +77,16 @@ pub fn TimelineView(
             return;
         };
         let html: &web_sys::HtmlElement = &el;
-        let rect = html.get_bounding_client_rect();
-        if rect.width() > 80.0 {
-            let w = (rect.width() - 44.0).max(240.0);
+        let cw = html.client_width() as f64;
+        let ch = html.client_height() as f64;
+        if cw > 80.0 {
+            let w = (cw - 6.0).max(240.0);
             if (vp_width.get_untracked() - w).abs() > 2.0 {
                 vp_width.set(w);
             }
         }
-        if rect.height() > 80.0 && (vp_height.get_untracked() - rect.height()).abs() > 2.0 {
-            vp_height.set(rect.height());
+        if ch > 80.0 && (vp_height.get_untracked() - ch).abs() > 2.0 {
+            vp_height.set(ch);
         }
     };
 
@@ -231,8 +232,8 @@ pub fn TimelineView(
         if vis_indices.is_empty() {
             vis_indices.push(0);
         }
-        let first_idx = vis_indices.first().copied().unwrap_or(0).saturating_sub(1);
-        let last_idx = (vis_indices.last().copied().unwrap_or(0) + 1).min(layouts.len().saturating_sub(1));
+        let first_idx = vis_indices.first().copied().unwrap_or(0).saturating_sub(2);
+        let last_idx = (vis_indices.last().copied().unwrap_or(0) + 2).min(layouts.len().saturating_sub(1));
 
         let loaded_now = bucket_items.get_untracked();
         let inflight_now = in_flight.get_untracked();
@@ -745,15 +746,16 @@ pub fn TimelineView(
                             on:scroll=move |ev| {
                                 if let Some(target) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok()) {
                                     scroll_top.set(target.scroll_top() as f64);
-                                    let rect = target.get_bounding_client_rect();
-                                    if rect.width() > 80.0 {
-                                        let w = (rect.width() - 44.0).max(240.0);
+                                    let cw = target.client_width() as f64;
+                                    let ch = target.client_height() as f64;
+                                    if cw > 80.0 {
+                                        let w = (cw - 6.0).max(240.0);
                                         if (vp_width.get_untracked() - w).abs() > 2.0 {
                                             vp_width.set(w);
                                         }
                                     }
-                                    if rect.height() > 80.0 {
-                                        vp_height.set(rect.height());
+                                    if ch > 80.0 {
+                                        vp_height.set(ch);
                                     }
                                 }
                             }
@@ -851,7 +853,21 @@ pub fn TimelineView(
                                                                                                 });
                                                                                             }
                                                                                         >
-                                                                                            <img src=it.thumb_url loading="lazy" decoding="async" draggable="false" alt="" />
+                                                                                            <img
+                                                                                                src=it.thumb_url
+                                                                                                loading="lazy"
+                                                                                                decoding="async"
+                                                                                                draggable="false"
+                                                                                                alt=""
+                                                                                                on:error=move |ev| {
+                                                                                                    if let Some(img) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok()) {
+                                                                                                        let _ = img.style().set_property("opacity", "0");
+                                                                                                        if let Some(tile) = img.parent_element() {
+                                                                                                            let _ = tile.class_list().add_1("is-broken");
+                                                                                                        }
+                                                                                                    }
+                                                                                                }
+                                                                                            />
                                                                                             <button
                                                                                                 type="button"
                                                                                                 class=move || if selected_ids.get().contains(&iid_chk) { "tile-select is-on" } else { "tile-select" }
@@ -910,8 +926,8 @@ pub fn TimelineView(
                                         marks.push((lbl, l.top));
                                     }
                                 }
-                                if marks.len() > 24 {
-                                    let step = (marks.len() / 24).max(1);
+                                if marks.len() > 14 {
+                                    let step = (marks.len() + 13) / 14;
                                     marks = marks.into_iter().enumerate()
                                         .filter(|(i, _)| i % step == 0)
                                         .map(|(_, m)| m)

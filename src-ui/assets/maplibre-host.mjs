@@ -264,6 +264,10 @@ const host = {
       const img = document.createElement('img');
       img.src = pin.coverThumbUrl || '';
       img.alt = '';
+      img.onerror = () => {
+        img.style.display = 'none';
+        card.classList.add('is-no-thumb');
+      };
       card.appendChild(img);
       if (badge) card.insertAdjacentHTML('beforeend', badge);
       el.appendChild(card);
