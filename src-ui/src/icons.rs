@@ -105,6 +105,11 @@ pub fn Icon(
         "edit" => r#"<line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="2" fill="currentColor" stroke="none"/><circle cx="10" cy="18" r="2" fill="currentColor" stroke="none"/>"#,
         "keyboard" => r#"<rect x="3" y="6.5" width="18" height="11" rx="2.2"/><path d="M6.5 10h.01M9.5 10h.01M12.5 10h.01M15.5 10h.01M18 10h.01M7 13.6h.01M10 13.6h.01M13 13.6h.01M16 13.6h1.5"/>"#,
         "stop" => r#"<rect x="7" y="7" width="10" height="10" rx="1.8"/>"#,
+        "paste" => r#"<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M9 13h6M9 17h4"/>"#,
+        "snapshot" => r#"<path d="M12 8v4l3 2"/><circle cx="12" cy="12" r="9"/>"#,
+        "maskRadial" => r#"<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/>"#,
+        "maskLinear" => r#"<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M4 15L20 9"/><path d="M4 11L15 7" opacity="0.5"/>"#,
+        "lensBlur" => r#"<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.2"/><path d="M12 3v5.8M19.8 7.5l-5 2.9M19.8 16.5l-5-2.9M12 21v-5.8M4.2 16.5l5-2.9M4.2 7.5l5 2.9"/>"#,
         _ => "",
     };
     view! {

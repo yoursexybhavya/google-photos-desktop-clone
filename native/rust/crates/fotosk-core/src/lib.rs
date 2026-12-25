@@ -24,7 +24,8 @@ pub use copy::{copy_and_verify_sha256, CopyVerifyResult};
 pub use dedupe::{find_phash_pairs, PhashItem, PhashPair};
 pub use editor_dsp::{
     apply_pixel_post_ops, auto_adjust_rgba, auto_straighten_rgba, compute_rgb_histogram_64,
-    curve_lut, render_edited_jpeg_native, AutoAdjustResult, CurvePoint, EditorPostOps, SpotPoint,
+    curve_lut, render_edited_jpeg_native, render_edited_jpeg_with_develop, AutoAdjustResult,
+    CurvePoint, EditorPostOps, SpotPoint,
 };
 pub use geo::{compute_s2_levels, compute_s2_levels_batch, lat_lon_to_s2_cell_id, s2_cell_id_to_center, S2Levels};
 pub use hash::{compute_partial_xxh3, compute_partial_xxh3_batch, xxh3_128_hex_str, PartialHashEntry};

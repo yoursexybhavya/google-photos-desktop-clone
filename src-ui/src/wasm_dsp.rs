@@ -275,102 +275,35 @@ pub fn is_point_visible_on_globe(
 }
 
 pub fn curve_lut(points: &[(f32, f32)]) -> [u8; 256] {
-    let mut lut = [0u8; 256];
-    let mut pts = points.to_vec();
-    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
-    if pts.is_empty() {
-        for (i, slot) in lut.iter_mut().enumerate() {
-            *slot = i as u8;
-        }
-        return lut;
-    }
-    for (i, slot) in lut.iter_mut().enumerate() {
-        let t = (i as f32) / 255.0;
-        let y = if t <= pts[0].0 {
-            pts[0].1
-        } else if t >= pts[pts.len() - 1].0 {
-            pts[pts.len() - 1].1
-        } else {
-            let mut j = 0usize;
-            while j < pts.len().saturating_sub(2) && pts[j + 1].0 < t {
-                j += 1;
-            }
-            let p0 = pts[j.saturating_sub(1)];
-            let p1 = pts[j];
-            let p2 = pts[(j + 1).min(pts.len() - 1)];
-            let p3 = pts[(j + 2).min(pts.len() - 1)];
-            let span = (p2.0 - p1.0).max(1e-6);
-            let u = (t - p1.0) / span;
-            0.5 * (2.0 * p1.1
-                + (-p0.1 + p2.1) * u
-                + (2.0 * p0.1 - 5.0 * p1.1 + 4.0 * p2.1 - p3.1) * u * u
-                + (-p0.1 + 3.0 * p1.1 - 3.0 * p2.1 + p3.1) * u * u * u)
-        };
-        *slot = (y * 255.0).round().clamp(0.0, 255.0) as u8;
-    }
-    lut
+    let pts: Vec<fotosk_dsp::CurvePoint> = points
+        .iter()
+        .map(|&(x, y)| fotosk_dsp::CurvePoint { x, y })
+        .collect();
+    fotosk_dsp::curve_lut(&pts)
 }
 
 pub fn compute_rgb_histogram_64(rgba: &[u8]) -> ([u32; 64], [u32; 64], [u32; 64]) {
+    let flat = fotosk_dsp::compute_rgb_histogram_64(rgba);
     let mut r = [0u32; 64];
     let mut g = [0u32; 64];
     let mut b = [0u32; 64];
-    for p in rgba.chunks_exact(4) {
-        r[((p[0] as usize) * 64 >> 8).min(63)] += 1;
-        g[((p[1] as usize) * 64 >> 8).min(63)] += 1;
-        b[((p[2] as usize) * 64 >> 8).min(63)] += 1;
-    }
+    r.copy_from_slice(&flat[0..64]);
+    g.copy_from_slice(&flat[64..128]);
+    b.copy_from_slice(&flat[128..192]);
     (r, g, b)
 }
 
 pub fn auto_straighten_rgba(rgba: &[u8], w: usize, h: usize) -> f32 {
-    if w < 4 || h < 4 || rgba.len() < w * h * 4 {
-        return 0.0;
-    }
-    let mut lum = vec![0.0f32; w * h];
-    for (i, p) in rgba.chunks_exact(4).take(w * h).enumerate() {
-        lum[i] = 0.299 * (p[0] as f32) + 0.587 * (p[1] as f32) + 0.114 * (p[2] as f32);
-    }
-    let mut sum_sin = 0.0f32;
-    let mut sum_cos = 0.0f32;
-    for y in 1..(h - 1) {
-        for x in 1..(w - 1) {
-            let idx = y * w + x;
-            let gx = lum[idx + 1] - lum[idx - 1];
-            let gy = lum[idx + w] - lum[idx - w];
-            let mag = gx.hypot(gy);
-            if mag < 18.0 {
-                continue;
-            }
-            let line_angle = gy.atan2(gx) - std::f32::consts::FRAC_PI_2;
-            let weight = mag * (-(line_angle / 0.44).powi(2)).exp();
-            sum_sin += weight * line_angle.sin();
-            sum_cos += weight * line_angle.cos();
-        }
-    }
-    if sum_sin == 0.0 && sum_cos == 0.0 {
-        return 0.0;
-    }
-    let fix = (-sum_sin.atan2(sum_cos).to_degrees()).clamp(-15.0, 15.0);
-    (fix * 10.0).round() / 10.0
+    fotosk_dsp::auto_straighten_rgba(rgba, w as u32, h as u32)
 }
 
 pub fn auto_adjust_rgba(rgba: &[u8]) -> (i32, i32, i32, i32) {
-    let n = (rgba.len() / 4).max(1) as f64;
-    let mut sum = 0.0f64;
-    let mut sum_sq = 0.0f64;
-    for p in rgba.chunks_exact(4) {
-        let l = (0.299 * (p[0] as f64) + 0.587 * (p[1] as f64) + 0.114 * (p[2] as f64)) / 255.0;
-        sum += l;
-        sum_sq += l * l;
-    }
-    let mean = sum / n;
-    let std = (sum_sq / n - mean * mean).max(0.0).sqrt();
-    let exp = ((0.46 - mean) * 150.0).round().clamp(-35.0, 35.0) as i32;
-    let con = ((0.27 - std) * 160.0).round().clamp(-25.0, 40.0) as i32;
-    let hi = if mean > 0.6 { -12 } else { 0 };
-    let sh = if mean < 0.35 { 14 } else { 0 };
-    (exp, con, hi, sh)
+    let t = fotosk_dsp::auto_tone_rgba(rgba);
+    (t.exposure, t.contrast, t.highlights, t.shadows)
+}
+
+pub fn apply_develop_rgba(px: &mut [u8], width: u32, height: u32, params: &fotosk_dsp::DevelopParams) {
+    fotosk_dsp::apply_develop_rgba(px, width, height, params);
 }
 
 pub fn apply_editor_pixels(
@@ -389,68 +322,21 @@ pub fn apply_editor_pixels(
             p[2] = lb[p[2] as usize];
         }
     }
-    let (cx0, cy0, cw0, ch0) = (crop_rect.0, crop_rect.1, crop_rect.2.max(0.01), crop_rect.3.max(0.01));
-    let min_dim = (w.min(h)) as f32;
-
-    for &(sx, sy, sr) in red_eyes {
-        let cx = (((sx - cx0) / cw0) * (w as f32)).round() as isize;
-        let cy = (((sy - cy0) / ch0) * (h as f32)).round() as isize;
-        let rad = (sr * min_dim).round().max(4.0) as isize;
-        for dy in -rad..=rad {
-            for dx in -rad..=rad {
-                let dist = ((dx * dx + dy * dy) as f32).sqrt();
-                if dist > rad as f32 {
-                    continue;
-                }
-                let tx = cx + dx;
-                let ty = cy + dy;
-                if tx < 0 || tx >= w as isize || ty < 0 || ty >= h as isize {
-                    continue;
-                }
-                let idx = ((ty as usize) * w + (tx as usize)) * 4;
-                let r = px[idx] as f32;
-                let g = px[idx + 1] as f32;
-                let b = px[idx + 2] as f32;
-                if r > g * 1.15 && r > b * 1.15 {
-                    let falloff = 1.0 - dist / (rad as f32);
-                    let dark = (g + b) * 0.45;
-                    px[idx] = (r * (1.0 - falloff) + dark * falloff).round().clamp(0.0, 255.0) as u8;
-                }
-            }
-        }
-    }
-
-    if !retouches.is_empty() {
-        let snap = px.to_vec();
-        for &(sx, sy, sr) in retouches {
-            let cx = (((sx - cx0) / cw0) * (w as f32)).round() as isize;
-            let cy = (((sy - cy0) / ch0) * (h as f32)).round() as isize;
-            let rad = (sr * min_dim).round().max(4.0) as isize;
-            let off = ((rad as f32) * 1.35).round().max(6.0) as isize;
-            for dy in -rad..=rad {
-                for dx in -rad..=rad {
-                    let dist = ((dx * dx + dy * dy) as f32).sqrt();
-                    if dist > rad as f32 {
-                        continue;
-                    }
-                    let tx = cx + dx;
-                    let ty = cy + dy;
-                    if tx < 0 || tx >= w as isize || ty < 0 || ty >= h as isize {
-                        continue;
-                    }
-                    let sxp = (tx + off).clamp(0, (w as isize) - 1) as usize;
-                    let ti = ((ty as usize) * w + (tx as usize)) * 4;
-                    let si = ((ty as usize) * w + sxp) * 4;
-                    let wgt = 1.0 - dist / (rad as f32);
-                    let alpha = wgt * wgt * 0.88;
-                    for c in 0..3 {
-                        px[ti + c] = ((snap[ti + c] as f32) * (1.0 - alpha) + (snap[si + c] as f32) * alpha)
-                            .round()
-                            .clamp(0.0, 255.0) as u8;
-                    }
-                }
-            }
-        }
+    if !red_eyes.is_empty() || !retouches.is_empty() {
+        let mut dp = fotosk_dsp::DevelopParams::default();
+        dp.crop_x = crop_rect.0;
+        dp.crop_y = crop_rect.1;
+        dp.crop_w = crop_rect.2;
+        dp.crop_h = crop_rect.3;
+        dp.red_eye_spots = red_eyes
+            .iter()
+            .map(|&(x, y, r)| fotosk_dsp::SpotPoint { x, y, r })
+            .collect();
+        dp.retouch_spots = retouches
+            .iter()
+            .map(|&(x, y, r)| fotosk_dsp::SpotPoint { x, y, r })
+            .collect();
+        fotosk_dsp::apply_develop_rgba(px, w as u32, h as u32, &dp);
     }
 }
 

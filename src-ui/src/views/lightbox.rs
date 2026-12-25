@@ -972,6 +972,7 @@ pub fn LightboxModal(
     let show_info = RwSignal::new(initial_show_info);
     let show_editor = RwSignal::new(false);
     let is_editing = RwSignal::new(false);
+    let keep_editing = RwSignal::new(false);
     let show_help = RwSignal::new(false);
     let pinned_live = RwSignal::new(false);
     let hover_live = RwSignal::new(false);
@@ -984,7 +985,11 @@ pub fn LightboxModal(
         let mid = media_id.get();
         let _ = detail_rev.get();
         active_member_id.set(mid.clone());
-        is_editing.set(false);
+        if !keep_editing.get_untracked() {
+            is_editing.set(false);
+        } else {
+            keep_editing.set(false);
+        }
         pinned_live.set(false);
         hover_live.set(false);
         detail.set(None);
@@ -1381,6 +1386,10 @@ pub fn LightboxModal(
                 <PhotoEditor
                     media_id=d.media_id.clone()
                     initial_detail=d
+                    on_step_media=Callback::new(move |delta| {
+                        keep_editing.set(true);
+                        on_navigate.run(delta);
+                    })
                     on_close=move |_| is_editing.set(false)
                     on_saved=move |opt_d| {
                         if let Some(updated) = opt_d {

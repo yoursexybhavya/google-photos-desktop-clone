@@ -1,0 +1,8 @@
+[package]
+name = "fotosk-dsp"
+version = "0.5.0"
+edition = "2021"
+description = "Zero-dependency pure-Rust Lightroom-parity image DSP engine shared by native fotosk-core and fotosk-ui WASM."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

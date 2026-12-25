@@ -4,6 +4,7 @@ version = "0.5.0"
 edition = "2021"
 
 [dependencies]
+fotosk-dsp = { path = "../native/rust/crates/fotosk-dsp" }
 js-sys = "0.3"
 leptos = { version = "0.8", features = ["csr"] }
 serde = { version = "1", features = ["derive"] }

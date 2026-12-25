@@ -1,7 +1,7 @@
+use fotosk_dsp::{apply_develop_rgba, auto_straighten_rgba, auto_tone_rgba};
 use leptos::prelude::*;
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use wasm_bindgen::prelude::*;
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen::Clamped;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
@@ -9,1001 +9,50 @@ use crate::components::WindowTrafficLights;
 use crate::icons::Icon;
 use crate::models::MediaDetail;
 use crate::tauri::{tauri_invoke, tauri_invoke_unit};
-use crate::wasm_dsp::{
-    apply_editor_pixels, auto_adjust_rgba, auto_straighten_rgba, compute_rgb_histogram_64,
-    curve_lut,
+use crate::views::editor_panels::{
+    make_val_slider, ColorGradingSection, ColorMixerSection, CurvesWidget, EdSlider,
+    InspectorSection, MaskingSection, SnapshotsSection,
+};
+use crate::views::editor_state::{
+    any_edited, aspect_ratio_value, default_editor_state, fit_aspect_crop,
+    load_clipboard_settings, parse_saved_state, save_clipboard_settings, to_develop_params,
+    CropState, EditorMode, SliderDef, SpotMark, ASPECT_RATIOS, BOKEH_SHAPES,
+    FILTER_PRESETS, LIGHTROOM_PROFILES,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum EditorMode {
-    Adjust,
-    Filters,
-    Crop,
-    Tools,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct SectionState {
-    pub open: bool,
-    pub enabled: bool,
-    pub auto: bool,
-    pub options_open: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CurvePoint {
-    pub x: f32,
-    pub y: f32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CurvesState {
-    pub rgb: Vec<CurvePoint>,
-    pub red: Vec<CurvePoint>,
-    pub green: Vec<CurvePoint>,
-    pub blue: Vec<CurvePoint>,
-    pub active: String,
-}
-
-impl Default for CurvesState {
-    fn default() -> Self {
-        let diag = || vec![CurvePoint { x: 0.0, y: 0.0 }, CurvePoint { x: 1.0, y: 1.0 }];
-        Self {
-            rgb: diag(),
-            red: diag(),
-            green: diag(),
-            blue: diag(),
-            active: "rgb".to_string(),
-        }
+fn build_preview_buffer(html_img: &web_sys::HtmlImageElement) -> Option<(u32, u32, Vec<u8>)> {
+    let nw = html_img.natural_width() as f64;
+    let nh = html_img.natural_height() as f64;
+    if nw <= 0.0 || nh <= 0.0 {
+        return None;
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CropRect {
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CropState {
-    pub rotation: f64,
-    pub straighten: f64,
-    pub vertical: f64,
-    pub horizontal: f64,
-    pub aspect: String,
-    pub flip_h: bool,
-    pub flip_v: bool,
-    pub rect: CropRect,
-    #[serde(default)]
-    pub active: bool,
-}
-
-impl Default for CropState {
-    fn default() -> Self {
-        Self {
-            rotation: 0.0,
-            straighten: 0.0,
-            vertical: 0.0,
-            horizontal: 0.0,
-            aspect: "Freeform".to_string(),
-            flip_h: false,
-            flip_v: false,
-            rect: CropRect {
-                x: 0.0,
-                y: 0.0,
-                w: 1.0,
-                h: 1.0,
-            },
-            active: false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct SpotMark {
-    pub x: f32,
-    pub y: f32,
-    pub r: f32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct ThumbsState {
-    pub light: usize,
-    pub color: usize,
-    pub bw: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct EditorState {
-    pub mode: EditorMode,
-    pub sections: HashMap<String, SectionState>,
-    pub values: HashMap<String, f64>,
-    pub thumbs: ThumbsState,
-    pub wb_mode: String,
-    pub sel_swatch: usize,
-    pub filter: String,
-    pub filter_strength: f64,
-    pub curves: CurvesState,
-    pub crop: CropState,
-    pub zoom: f64,
-    #[serde(default)]
-    pub red_eye_spots: Vec<SpotMark>,
-    #[serde(default)]
-    pub retouch_spots: Vec<SpotMark>,
-}
-
-#[derive(Clone, Copy)]
-struct SliderDef {
-    key: &'static str,
-    label: &'static str,
-    min: f64,
-    max: f64,
-    step: f64,
-    bipolar: bool,
-}
-
-const FILTER_PRESETS: &[&str] = &[
-    "Original",
-    "Vivid",
-    "Vivid Warm",
-    "Vivid Cool",
-    "Dramatic",
-    "Dramatic Warm",
-    "Dramatic Cool",
-    "Mono",
-    "Silvertone",
-    "Noir",
-];
-
-const ASPECT_RATIOS: &[&str] = &[
-    "Original", "Freeform", "Square", "16:9", "4:5", "5:7", "4:3", "3:5", "3:2", "Custom",
-];
-
-const SELECTIVE_SWATCHES: &[&str] = &[
-    "#ff3b30", "#ffcc00", "#28cd41", "#32ade6", "#007aff", "#af52de",
-];
-
-fn default_editor_state() -> EditorState {
-    let mut sections = HashMap::new();
-    for (id, open) in [
-        ("light", true),
-        ("color", true),
-        ("blackAndWhite", true),
-        ("redEye", true),
-        ("whiteBalance", true),
-        ("curves", true),
-        ("levels", false),
-        ("definition", false),
-        ("selective", true),
-        ("noise", true),
-        ("sharpen", true),
-        ("vignette", false),
-    ] {
-        sections.insert(
-            id.to_string(),
-            SectionState {
-                open,
-                enabled: true,
-                auto: false,
-                options_open: false,
-            },
-        );
-    }
-    let mut values = HashMap::new();
-    for k in [
-        "brilliance",
-        "exposure",
-        "highlights",
-        "shadows",
-        "brightness",
-        "contrast",
-        "blackPoint",
-        "saturation",
-        "vibrance",
-        "cast",
-        "warmth",
-        "tint",
-        "hue",
-        "selSaturation",
-        "luminance",
-        "noiseAmount",
-        "sharpenIntensity",
-        "sharpenEdges",
-        "sharpenFalloff",
-        "colorContrast",
-        "bwGrain",
-        "definitionAmount",
-        "vignetteAmount",
-    ] {
-        values.insert(k.to_string(), 0.0);
-    }
-    values.insert("redEyeSize".to_string(), 40.0);
-    values.insert("range".to_string(), 50.0);
-    values.insert("levelsBlack".to_string(), 0.0);
-    values.insert("levelsGamma".to_string(), 50.0);
-    values.insert("levelsWhite".to_string(), 100.0);
-
-    EditorState {
-        mode: EditorMode::Adjust,
-        sections,
-        values,
-        thumbs: ThumbsState::default(),
-        wb_mode: "neutral-gray".to_string(),
-        sel_swatch: 0,
-        filter: "Original".to_string(),
-        filter_strength: 100.0,
-        curves: CurvesState::default(),
-        crop: CropState::default(),
-        zoom: 1.0,
-        red_eye_spots: Vec::new(),
-        retouch_spots: Vec::new(),
-    }
-}
-
-fn parse_saved_state(raw: Option<&str>) -> EditorState {
-    let base = default_editor_state();
-    let Some(s) = raw else {
-        return base;
-    };
-    let Ok(mut parsed) = serde_json::from_str::<EditorState>(s) else {
-        return base;
-    };
-    for (k, v) in base.sections {
-        parsed.sections.entry(k).or_insert(v);
-    }
-    for (k, v) in base.values {
-        parsed.values.entry(k).or_insert(v);
-    }
-    if parsed.zoom <= 0.0 {
-        parsed.zoom = 1.0;
-    }
-    parsed
-}
-
-fn is_identity_curve(pts: &[CurvePoint]) -> bool {
-    pts.len() == 2
-        && (pts[0].x - 0.0).abs() < 1e-4
-        && (pts[0].y - 0.0).abs() < 1e-4
-        && (pts[1].x - 1.0).abs() < 1e-4
-        && (pts[1].y - 1.0).abs() < 1e-4
-}
-
-fn section_keys(id: &str) -> &'static [&'static str] {
-    match id {
-        "light" => &[
-            "brilliance",
-            "exposure",
-            "highlights",
-            "shadows",
-            "brightness",
-            "contrast",
-            "blackPoint",
-        ],
-        "color" => &["saturation", "vibrance", "cast", "colorContrast"],
-        "whiteBalance" => &["warmth", "tint"],
-        "selective" => &["hue", "selSaturation", "luminance"],
-        "noise" => &["noiseAmount"],
-        "sharpen" => &["sharpenIntensity", "sharpenEdges", "sharpenFalloff"],
-        "blackAndWhite" => &["bwGrain"],
-        "definition" => &["definitionAmount"],
-        "vignette" => &["vignetteAmount"],
-        _ => &[],
-    }
-}
-
-fn is_section_edited(st: &EditorState, id: &str) -> bool {
-    if st.sections.get(id).map(|s| s.auto).unwrap_or(false) {
-        return true;
-    }
-    if section_keys(id)
-        .iter()
-        .any(|k| st.values.get(*k).copied().unwrap_or(0.0).abs() > 1e-4)
-    {
-        return true;
-    }
-    match id {
-        "light" => st.thumbs.light != 0,
-        "color" => st.thumbs.color != 0,
-        "blackAndWhite" => st.thumbs.bw != 0,
-        "whiteBalance" => st.wb_mode != "neutral-gray",
-        "levels" => {
-            st.values.get("levelsBlack").copied().unwrap_or(0.0).abs() > 1e-4
-                || (st.values.get("levelsGamma").copied().unwrap_or(50.0) - 50.0).abs() > 1e-4
-                || (st.values.get("levelsWhite").copied().unwrap_or(100.0) - 100.0).abs() > 1e-4
-        }
-        "curves" => {
-            !is_identity_curve(&st.curves.rgb)
-                || !is_identity_curve(&st.curves.red)
-                || !is_identity_curve(&st.curves.green)
-                || !is_identity_curve(&st.curves.blue)
-        }
-        "redEye" => !st.red_eye_spots.is_empty(),
-        _ => false,
-    }
-}
-
-fn is_section_enabled(st: &EditorState, id: &str) -> bool {
-    st.sections.get(id).map(|s| s.enabled).unwrap_or(false) && is_section_edited(st, id)
-}
-
-fn any_edited(st: &EditorState) -> bool {
-    if st.filter != "Original" {
-        return true;
-    }
-    let c = &st.crop;
-    if c.rotation.abs() > 1e-4
-        || c.straighten.abs() > 1e-4
-        || c.vertical.abs() > 1e-4
-        || c.horizontal.abs() > 1e-4
-        || c.flip_h
-        || c.flip_v
-        || c.aspect != "Freeform"
-        || c.rect.x.abs() > 0.002
-        || c.rect.y.abs() > 0.002
-        || (c.rect.w - 1.0).abs() > 0.002
-        || (c.rect.h - 1.0).abs() > 0.002
-    {
-        return true;
-    }
-    if !st.red_eye_spots.is_empty() || !st.retouch_spots.is_empty() {
-        return true;
-    }
-    [
-        "light",
-        "color",
-        "blackAndWhite",
-        "redEye",
-        "whiteBalance",
-        "curves",
-        "levels",
-        "definition",
-        "selective",
-        "noise",
-        "sharpen",
-        "vignette",
-    ]
-    .iter()
-    .any(|id| is_section_edited(st, id))
-}
-
-fn preset_css(name: &str, strength: f64) -> String {
-    let s = strength.clamp(0.0, 1.0);
-    match name {
-        "Vivid" => format!("saturate({:.3}) contrast({:.3})", 1.0 + 0.35 * s, 1.0 + 0.08 * s),
-        "Vivid Warm" => format!(
-            "saturate({:.3}) contrast({:.3}) sepia({:.3})",
-            1.0 + 0.35 * s,
-            1.0 + 0.08 * s,
-            0.12 * s
-        ),
-        "Vivid Cool" => format!(
-            "saturate({:.3}) contrast({:.3}) hue-rotate({:.2}deg) brightness({:.3})",
-            1.0 + 0.3 * s,
-            1.0 + 0.08 * s,
-            -6.0 * s,
-            1.0 + 0.02 * s
-        ),
-        "Dramatic" => format!("contrast({:.3}) brightness({:.3})", 1.0 + 0.45 * s, 1.0 - 0.06 * s),
-        "Dramatic Warm" => format!(
-            "contrast({:.3}) brightness({:.3}) sepia({:.3})",
-            1.0 + 0.4 * s,
-            1.0 - 0.05 * s,
-            0.16 * s
-        ),
-        "Dramatic Cool" => format!(
-            "contrast({:.3}) brightness({:.3}) hue-rotate({:.2}deg) saturate({:.3})",
-            1.0 + 0.4 * s,
-            1.0 - 0.05 * s,
-            -6.0 * s,
-            1.0 + 0.06 * s
-        ),
-        "Mono" => format!("grayscale({s:.3})"),
-        "Silvertone" => format!(
-            "grayscale({s:.3}) contrast({:.3}) brightness({:.3}) sepia({:.3})",
-            1.0 + 0.1 * s,
-            1.0 + 0.05 * s,
-            0.18 * s
-        ),
-        "Noir" => format!("grayscale({s:.3}) contrast({:.3}) brightness({:.3})", 1.0 + 0.5 * s, 1.0 - 0.04 * s),
-        _ => String::new(),
-    }
-}
-
-fn thumb_css(kind: &str, idx: usize) -> &'static str {
-    match kind {
-        "light" => match idx {
-            1 => "brightness(1.18)",
-            2 => "brightness(0.86)",
-            3 => "contrast(1.3) brightness(1.05)",
-            4 => "contrast(1.25) brightness(0.9)",
-            _ => "",
-        },
-        "color" => match idx {
-            1 => "saturate(1.5)",
-            2 => "saturate(0.6)",
-            3 => "hue-rotate(12deg) saturate(1.2)",
-            4 => "hue-rotate(-12deg) saturate(1.2)",
-            _ => "",
-        },
-        _ => match idx {
-            0 => "grayscale(1)",
-            1 => "grayscale(1) contrast(1.4)",
-            2 => "grayscale(1) brightness(1.15)",
-            3 => "grayscale(1) contrast(1.2) brightness(0.9)",
-            _ => "grayscale(1) sepia(0.35)",
-        },
-    }
-}
-
-fn build_css_filter(st: &EditorState) -> String {
-    let mut parts = Vec::new();
-    let p = preset_css(&st.filter, st.filter_strength / 100.0);
-    if !p.is_empty() {
-        parts.push(p);
-    }
-    let val = |k: &str| st.values.get(k).copied().unwrap_or(0.0);
-    if is_section_enabled(st, "light") {
-        if st.thumbs.light != 0 {
-            parts.push(thumb_css("light", st.thumbs.light).to_string());
-        }
-        let ex = val("exposure");
-        if ex != 0.0 {
-            parts.push(format!("brightness({:.3})", 1.0 + ex / 220.0));
-        }
-        let br = val("brilliance");
-        if br != 0.0 {
-            parts.push(format!("contrast({:.3})", 1.0 + br / 320.0));
-        }
-        let hi = val("highlights");
-        if hi != 0.0 {
-            parts.push(format!("contrast({:.3})", 1.0 + hi / 640.0));
-        }
-        let sh = val("shadows");
-        if sh != 0.0 {
-            parts.push(format!("brightness({:.3})", 1.0 + sh / 640.0));
-        }
-        let bi = val("brightness");
-        if bi != 0.0 {
-            parts.push(format!("brightness({:.3})", 1.0 + bi / 300.0));
-        }
-        let co = val("contrast");
-        if co != 0.0 {
-            parts.push(format!("contrast({:.3})", 1.0 + co / 220.0));
-        }
-        let bp = val("blackPoint");
-        if bp != 0.0 {
-            parts.push(format!(
-                "contrast({:.3}) brightness({:.3})",
-                1.0 + bp / 500.0,
-                1.0 - bp / 1200.0
-            ));
-        }
-    }
-    if is_section_enabled(st, "color") {
-        if st.thumbs.color != 0 {
-            parts.push(thumb_css("color", st.thumbs.color).to_string());
-        }
-        let sat = val("saturation");
-        if sat != 0.0 {
-            parts.push(format!("saturate({:.3})", 1.0 + sat / 110.0));
-        }
-        let vib = val("vibrance");
-        if vib != 0.0 {
-            parts.push(format!("saturate({:.3})", 1.0 + vib / 160.0));
-        }
-        let cast = val("cast");
-        if cast != 0.0 {
-            parts.push(format!("hue-rotate({:.2}deg)", cast / 22.0));
-        }
-        let cc = val("colorContrast");
-        if cc != 0.0 {
-            parts.push(format!("contrast({:.3})", 1.0 + cc / 240.0));
-        }
-    }
-    if is_section_enabled(st, "blackAndWhite") {
-        if st.thumbs.bw != 0 {
-            parts.push(thumb_css("bw", st.thumbs.bw).to_string());
-        }
-        let bg = val("bwGrain");
-        if bg > 0.0 {
-            parts.push(format!("contrast({:.3})", 1.0 + bg / 1400.0));
-        }
-    }
-    if is_section_enabled(st, "whiteBalance") {
-        let w = val("warmth");
-        if w > 0.0 {
-            parts.push(format!("sepia({:.3})", w / 260.0));
-        } else if w < 0.0 {
-            parts.push(format!(
-                "hue-rotate({:.2}deg) saturate({:.3})",
-                w / 14.0,
-                1.0 - w / 700.0
-            ));
-        }
-        let t = val("tint");
-        if t != 0.0 {
-            parts.push(format!("hue-rotate({:.2}deg)", t / 9.0));
-        }
-    }
-    if is_section_enabled(st, "selective") {
-        let h = val("hue");
-        let s = val("selSaturation");
-        let l = val("luminance");
-        if h != 0.0 {
-            parts.push(format!("hue-rotate({:.2}deg)", h / 4.0));
-        }
-        if s != 0.0 {
-            parts.push(format!("saturate({:.3})", 1.0 + s / 130.0));
-        }
-        if l != 0.0 {
-            parts.push(format!("brightness({:.3})", 1.0 + l / 320.0));
-        }
-    }
-    if is_section_enabled(st, "noise") && val("noiseAmount") > 0.0 {
-        parts.push(format!("blur({:.3}px)", val("noiseAmount") / 340.0));
-    }
-    if is_section_enabled(st, "sharpen") && val("sharpenIntensity") > 0.0 {
-        parts.push(format!("contrast({:.3})", 1.0 + val("sharpenIntensity") / 900.0));
-    }
-    if is_section_enabled(st, "definition") && val("definitionAmount") > 0.0 {
-        parts.push(format!(
-            "contrast({:.3}) saturate({:.3})",
-            1.0 + val("definitionAmount") / 240.0,
-            1.0 + val("definitionAmount") / 600.0
-        ));
-    }
-    parts.join(" ")
-}
-
-fn format_slider_val(def: SliderDef, value: f64) -> String {
-    if matches!(def.key, "straighten" | "vertical" | "horizontal") {
-        format!("{value:.1}°")
-    } else if def.min < 0.0 && value > 0.0 {
-        format!("+{value:.0}")
-    } else {
-        format!("{value:.0}")
-    }
-}
-
-#[component]
-fn EdSlider(
-    def: SliderDef,
-    value: Signal<f64>,
-    #[prop(into)] on_change: Callback<f64>,
-    #[prop(default = "default")] variant: &'static str,
-    #[prop(default = "")] icon_name: &'static str,
-) -> impl IntoView {
-    let track_ref = NodeRef::<leptos::html::Div>::new();
-    let dragging = RwSignal::new(false);
-
-    let apply_x = move |client_x: f64| {
-        let Some(el) = track_ref.get() else {
-            return;
-        };
-        let rect = el.get_bounding_client_rect();
-        let ratio = if rect.width() > 0.0 {
-            ((client_x - rect.left()) / rect.width()).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let raw = def.min + ratio * (def.max - def.min);
-        let stepped = ((raw / def.step).round() * def.step).clamp(def.min, def.max);
-        on_change.run(stepped);
-    };
-
-    let cls = move || {
-        let vcls = match variant {
-            "crop" => "ed-crop-slider",
-            "ticks" => "ed-slider--ticks",
-            other => other,
-        };
-        if dragging.get() {
-            format!("ed-slider {vcls} is-dragging")
-        } else {
-            format!("ed-slider {vcls}")
-        }
-    };
-
-    let geom = move || {
-        let v = value.get().clamp(def.min, def.max);
-        let pct = ((v - def.min) / (def.max - def.min).max(1e-6)) * 100.0;
-        let (fl, fw) = if !def.bipolar {
-            (0.0, pct)
-        } else {
-            let mid = (def.min + def.max) / 2.0;
-            if v >= mid {
-                (50.0, ((v - mid) / (def.max - mid).max(1e-6)) * 50.0)
-            } else {
-                let s = ((mid - v) / (mid - def.min).max(1e-6)) * 50.0;
-                (50.0 - s, s)
-            }
-        };
-        (pct, fl, fw, v)
-    };
-
-    view! {
-        <div
-            node_ref=track_ref
-            class=cls
-            role="slider"
-            tabindex="0"
-            aria-label=def.label
-            on:pointerdown=move |ev: web_sys::PointerEvent| {
-                ev.prevent_default();
-                if let Some(el) = track_ref.get() {
-                    let h: &web_sys::Element = &el;
-                    let _ = h.set_pointer_capture(ev.pointer_id());
-                }
-                dragging.set(true);
-                apply_x(ev.client_x() as f64);
-            }
-            on:pointermove=move |ev: web_sys::PointerEvent| {
-                if dragging.get() {
-                    apply_x(ev.client_x() as f64);
-                }
-            }
-            on:pointerup=move |ev: web_sys::PointerEvent| {
-                if let Some(el) = track_ref.get() {
-                    let h: &web_sys::Element = &el;
-                    let _ = h.release_pointer_capture(ev.pointer_id());
-                }
-                dragging.set(false);
-            }
-            on:pointercancel=move |_| dragging.set(false)
-        >
-            {(!icon_name.is_empty()).then(|| view! { <span class="ed-crop-ic"><Icon name=icon_name size=14 /></span> })}
-            <div class="ed-slider-fill" style=move || {
-                let (_, fl, fw, _) = geom();
-                format!("left:{fl:.2}%;width:{fw:.2}%")
-            } />
-            {def.bipolar.then(|| view! { <span class="ed-slider-hairline" /> })}
-            {(variant == "ticks").then(|| view! { <span class="ed-ticks" /> })}
-            <span class=if variant == "ticks" { "ed-slider-label is-chip" } else { "ed-slider-label" }>{def.label}</span>
-            <span class="ed-slider-value">{move || format_slider_val(def, geom().3)}</span>
-            <div class="ed-slider-thumb" style=move || format!("left:{:.2}%", geom().0) />
-        </div>
-    }
-}
-
-#[component]
-fn CurvesWidget(st: RwSignal<EditorState>, src_url: Signal<String>) -> impl IntoView {
-    let box_ref = NodeRef::<leptos::html::Div>::new();
-    let hist_canvas_ref = NodeRef::<leptos::html::Canvas>::new();
-    let drag_idx = RwSignal::new(None::<usize>);
-
-    // Draw real RGB histogram in pure Rust WASM
-    Effect::new(move |_| {
-        let src = src_url.get();
-        if src.is_empty() {
-            return;
-        }
-        let img = web_sys::HtmlImageElement::new().ok();
-        let Some(img_el) = img else {
-            return;
-        };
-        img_el.set_cross_origin(Some("anonymous"));
-        let canvas_ref = hist_canvas_ref;
-        let img_clone = img_el.clone();
-        let onload = Closure::<dyn FnMut()>::new(move || {
-            let Some(cv) = canvas_ref.get() else {
-                return;
-            };
-            let cv_el: &web_sys::HtmlCanvasElement = &cv;
-            cv_el.set_width(256);
-            cv_el.set_height(200);
-            let Ok(Some(doc)) = web_sys::window().map(|w| w.document()).ok_or(()) else {
-                return;
-            };
-            let Ok(off_raw) = doc.create_element("canvas") else {
-                return;
-            };
-            let Ok(off) = off_raw.dyn_into::<web_sys::HtmlCanvasElement>() else {
-                return;
-            };
-            off.set_width(256);
-            off.set_height(256);
-            let Ok(Some(octx_obj)) = off.get_context("2d") else {
-                return;
-            };
-            let Ok(octx) = octx_obj.dyn_into::<web_sys::CanvasRenderingContext2d>() else {
-                return;
-            };
-            if octx.draw_image_with_html_image_element_and_dw_and_dh(&img_clone, 0.0, 0.0, 256.0, 256.0).is_err() {
-                return;
-            }
-            let Ok(img_data) = octx.get_image_data(0.0, 0.0, 256.0, 256.0) else {
-                return;
-            };
-            let raw = img_data.data();
-            let (r, g, b) = compute_rgb_histogram_64(&raw);
-            let peak = (*r.iter().chain(g.iter()).chain(b.iter()).max().unwrap_or(&1)).max(1) as f64;
-            let Ok(Some(cctx_obj)) = cv_el.get_context("2d") else {
-                return;
-            };
-            let Ok(ctx) = cctx_obj.dyn_into::<web_sys::CanvasRenderingContext2d>() else {
-                return;
-            };
-            ctx.clear_rect(0.0, 0.0, 256.0, 200.0);
-            for (arr, color) in [
-                (&r, "rgba(255, 92, 92, 0.34)"),
-                (&g, "rgba(96, 235, 130, 0.30)"),
-                (&b, "rgba(108, 158, 255, 0.34)"),
-            ] {
-                ctx.begin_path();
-                ctx.move_to(0.0, 200.0);
-                for (i, &v) in arr.iter().enumerate() {
-                    let x = (i as f64 / 63.0) * 256.0;
-                    let y = 200.0 - (v as f64 / peak) * 194.0 - 2.0;
-                    ctx.line_to(x, y);
-                }
-                ctx.line_to(256.0, 200.0);
-                ctx.close_path();
-                ctx.set_fill_style_str(color);
-                ctx.fill();
-            }
-        });
-        img_el.set_onload(Some(onload.as_ref().unchecked_ref()));
-        onload.forget();
-        img_el.set_src(&src);
-    });
-
-    let active_pts = move || -> Vec<CurvePoint> {
-        let s = st.get();
-        match s.curves.active.as_str() {
-            "red" => s.curves.red,
-            "green" => s.curves.green,
-            "blue" => s.curves.blue,
-            _ => s.curves.rgb,
-        }
-    };
-
-    let set_pts = move |next: Vec<CurvePoint>| {
-        st.update(|s| match s.curves.active.as_str() {
-            "red" => s.curves.red = next,
-            "green" => s.curves.green = next,
-            "blue" => s.curves.blue = next,
-            _ => s.curves.rgb = next,
-        });
-    };
-
-    let path_d = move || -> String {
-        let pts: Vec<(f32, f32)> = active_pts().into_iter().map(|p| (p.x, p.y)).collect();
-        let lut = curve_lut(&pts);
-        let mut d = String::new();
-        for i in 0..=64usize {
-            let x = (i as f64 / 64.0) * 100.0;
-            let li = ((i as f64 / 64.0) * 255.0).round().min(255.0) as usize;
-            let y = (1.0 - (lut[li] as f64) / 255.0) * 100.0;
-            if i == 0 {
-                d.push_str(&format!("M{x:.2},{y:.2} "));
-            } else {
-                d.push_str(&format!("L{x:.2},{y:.2} "));
-            }
-        }
-        d
-    };
-
-    view! {
-        <div class="ed-curves-wrap">
-            <select
-                class="ed-select is-left"
-                prop:value=move || st.get().curves.active
-                on:change=move |ev| {
-                    let ch = event_target_value(&ev);
-                    st.update(|s| s.curves.active = ch);
-                }
-            >
-                <option value="rgb">"RGB"</option>
-                <option value="red">"Red"</option>
-                <option value="green">"Green"</option>
-                <option value="blue">"Blue"</option>
-            </select>
-
-            <div class="ed-curves-pick">
-                <button type="button" class="ed-pick-add" title="Add control point" on:click=move |_| {
-                    let mut pts = active_pts();
-                    for (px, py) in [(0.25f32, 0.25f32), (0.75, 0.75), (0.35, 0.65), (0.65, 0.35)] {
-                        if !pts.iter().any(|p| (p.x - px).abs() < 0.05) {
-                            pts.push(CurvePoint { x: px, y: py });
-                            pts.sort_by(|a, b| a.x.total_cmp(&b.x));
-                            set_pts(pts);
-                            break;
-                        }
-                    }
-                }>
-                    <Icon name="plus" size=13 />
-                </button>
-            </div>
-
-            <div
-                node_ref=box_ref
-                class="ed-histogram"
-                on:pointerdown=move |ev: web_sys::PointerEvent| {
-                    let Some(el) = box_ref.get() else {
-                        return;
-                    };
-                    let r = el.get_bounding_client_rect();
-                    let x = ((ev.client_x() as f64 - r.left()) / r.width().max(1.0)).clamp(0.0, 1.0) as f32;
-                    let y = (1.0 - (ev.client_y() as f64 - r.top()) / r.height().max(1.0)).clamp(0.0, 1.0) as f32;
-                    let mut pts = active_pts();
-                    if let Some(hit) = pts.iter().position(|p| (p.x - x).abs() < 0.06 && (p.y - y).abs() < 0.07) {
-                        drag_idx.set(Some(hit));
-                        let h: &web_sys::Element = &el;
-                        let _ = h.set_pointer_capture(ev.pointer_id());
-                    } else if !pts.iter().any(|p| (p.x - x).abs() < 0.04) {
-                        pts.push(CurvePoint { x: x.clamp(0.03, 0.97), y: y.clamp(0.03, 0.97) });
-                        pts.sort_by(|a, b| a.x.total_cmp(&b.x));
-                        set_pts(pts);
-                    }
-                }
-                on:pointermove=move |ev: web_sys::PointerEvent| {
-                    let Some(idx) = drag_idx.get() else {
-                        return;
-                    };
-                    let Some(el) = box_ref.get() else {
-                        return;
-                    };
-                    let r = el.get_bounding_client_rect();
-                    let x = ((ev.client_x() as f64 - r.left()) / r.width().max(1.0)).clamp(0.0, 1.0) as f32;
-                    let y = (1.0 - (ev.client_y() as f64 - r.top()) / r.height().max(1.0)).clamp(0.0, 1.0) as f32;
-                    let mut pts = active_pts();
-                    if let Some(slot) = pts.get_mut(idx) {
-                        slot.x = x;
-                        slot.y = y;
-                        set_pts(pts);
-                    }
-                }
-                on:pointerup=move |_| drag_idx.set(None)
-                on:dblclick=move |_| set_pts(vec![CurvePoint { x: 0.0, y: 0.0 }, CurvePoint { x: 1.0, y: 1.0 }])
-            >
-                <canvas node_ref=hist_canvas_ref aria-hidden="true" />
-                <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-                    <line class="ed-curve-diag" x1="0" y1="100" x2="100" y2="0" />
-                    <path class="ed-curve-line" d=path_d />
-                    {move || active_pts().into_iter().map(|p| view! {
-                        <circle
-                            class="ed-curve-pt"
-                            cx=format!("{:.2}", p.x * 100.0)
-                            cy=format!("{:.2}", (1.0 - p.y) * 100.0)
-                            r="2.4"
-                        />
-                    }).collect_view()}
-                </svg>
-            </div>
-        </div>
-    }
-}
-
-#[component]
-fn InspectorSection(
-    id: &'static str,
-    title: &'static str,
-    icon: &'static str,
-    st: RwSignal<EditorState>,
-    #[prop(default = true)] has_auto: bool,
-    #[prop(default = false)] has_options: bool,
-    #[prop(optional)] on_auto: Option<Callback<()>>,
-    children: Children,
-) -> impl IntoView {
-    let sec = move || st.get().sections.get(id).cloned().unwrap_or(SectionState {
-        open: true,
-        enabled: true,
-        auto: false,
-        options_open: false,
-    });
-
-    view! {
-        <section class=move || if sec().open { "ed-section is-open" } else { "ed-section" } data-section=id>
-            <button
-                type="button"
-                class="ed-sec-head"
-                on:click=move |_| st.update(|s| {
-                    if let Some(entry) = s.sections.get_mut(id) {
-                        entry.open = !entry.open;
-                    }
-                })
-            >
-                <span class="ed-chev"><Icon name="chevronDown" size=9 /></span>
-                <span class="ed-sec-ic"><Icon name=icon size=14 /></span>
-                <span class="ed-sec-title">{title}</span>
-                <span class="ed-sec-tools" on:click=move |ev| ev.stop_propagation()>
-                    <button
-                        type="button"
-                        class="ed-reset-btn"
-                        title=format!("Reset {title}")
-                        on:click=move |_| {
-                            st.update(|s| {
-                                for k in section_keys(id) {
-                                    s.values.insert((*k).to_string(), 0.0);
-                                }
-                                if id == "light" { s.thumbs.light = 0; }
-                                if id == "color" { s.thumbs.color = 0; }
-                                if id == "blackAndWhite" { s.thumbs.bw = 0; }
-                                if id == "whiteBalance" { s.wb_mode = "neutral-gray".to_string(); }
-                                if id == "levels" {
-                                    s.values.insert("levelsBlack".to_string(), 0.0);
-                                    s.values.insert("levelsGamma".to_string(), 50.0);
-                                    s.values.insert("levelsWhite".to_string(), 100.0);
-                                }
-                                if id == "curves" {
-                                    s.curves = CurvesState::default();
-                                }
-                                if id == "redEye" {
-                                    s.red_eye_spots.clear();
-                                }
-                                if let Some(entry) = s.sections.get_mut(id) {
-                                    entry.auto = false;
-                                }
-                            });
-                        }
-                    >
-                        <Icon name="refresh" size=13 />
-                    </button>
-                    {has_auto.then(|| view! {
-                        <button
-                            type="button"
-                            class=move || if sec().auto { "ed-auto-chip is-on" } else { "ed-auto-chip" }
-                            on:click=move |_| {
-                                if let Some(cb) = on_auto {
-                                    cb.run(());
-                                } else {
-                                    st.update(|s| {
-                                        if let Some(entry) = s.sections.get_mut(id) {
-                                            entry.auto = !entry.auto;
-                                        }
-                                    });
-                                }
-                            }
-                        >"AUTO"</button>
-                    })}
-                    <button
-                        type="button"
-                        class=move || if is_section_enabled(&st.get(), id) { "ed-toggle is-on" } else { "ed-toggle" }
-                        on:click=move |_| st.update(|s| {
-                            if let Some(entry) = s.sections.get_mut(id) {
-                                entry.enabled = !entry.enabled;
-                            }
-                        })
-                    >
-                        <Icon name="check" size=9 />
-                    </button>
-                </span>
-            </button>
-            <div class="ed-sec-body">
-                {children()}
-                {has_options.then(|| view! {
-                    <button
-                        type="button"
-                        class=move || if sec().options_open { "ed-options is-open" } else { "ed-options" }
-                        on:click=move |_| st.update(|s| {
-                            if let Some(entry) = s.sections.get_mut(id) {
-                                entry.options_open = !entry.options_open;
-                            }
-                        })
-                    >
-                        "Options"<Icon name="chevronRight" size=8 />
-                    </button>
-                })}
-            </div>
-        </section>
-    }
+    let scale = (920.0 / nw.max(nh)).min(1.0);
+    let pw = (nw * scale).round().max(2.0) as u32;
+    let ph = (nh * scale).round().max(2.0) as u32;
+    let doc = web_sys::window()?.document()?;
+    let cv = doc
+        .create_element("canvas")
+        .ok()?
+        .dyn_into::<web_sys::HtmlCanvasElement>()
+        .ok()?;
+    cv.set_width(pw);
+    cv.set_height(ph);
+    let ctx = cv
+        .get_context("2d")
+        .ok()??
+        .dyn_into::<web_sys::CanvasRenderingContext2d>()
+        .ok()?;
+    ctx.draw_image_with_html_image_element_and_dw_and_dh(html_img, 0.0, 0.0, pw as f64, ph as f64)
+        .ok()?;
+    let data = ctx.get_image_data(0.0, 0.0, pw as f64, ph as f64).ok()?;
+    Some((pw, ph, data.data().to_vec()))
 }
 
 #[component]
 pub fn PhotoEditor(
     media_id: String,
     initial_detail: MediaDetail,
+    #[prop(optional)] on_step_media: Option<Callback<i32>>,
     #[prop(into)] on_close: Callback<()>,
     #[prop(into)] on_saved: Callback<Option<MediaDetail>>,
 ) -> impl IntoView {
@@ -1017,9 +66,14 @@ pub fn PhotoEditor(
     let picking_red_eye = RwSignal::new(false);
     let picking_retouch = RwSignal::new(false);
     let img_loaded = RwSignal::new(false);
+    let canvas_ready = RwSignal::new(false);
     let fav = RwSignal::new(initial_detail.is_favorite);
+    let has_clipboard = RwSignal::new(load_clipboard_settings().is_some());
 
     let img_ref = NodeRef::<leptos::html::Img>::new();
+    let preview_canvas_ref = NodeRef::<leptos::html::Canvas>::new();
+    let base_pixels = StoredValue::new_local(None::<(u32, u32, Vec<u8>)>);
+    let raf_pending = StoredValue::new_local(false);
 
     let src_url_str = initial_detail
         .unedited_preview_url
@@ -1027,99 +81,89 @@ pub fn PhotoEditor(
         .unwrap_or_else(|| format!("{}&unedited=1", initial_detail.preview_url));
     let src_url = Signal::derive(move || src_url_str.clone());
 
-    let slider_row = move |def: SliderDef, variant: &'static str, icon_name: &'static str| {
-        let key = def.key;
-        let sig = Signal::derive(move || st.get().values.get(key).copied().unwrap_or(0.0));
-        view! {
-            <EdSlider
-                def=def
-                value=sig
-                variant=variant
-                icon_name=icon_name
-                on_change=move |v| st.update(|s| {
-                    s.values.insert(key.to_string(), v);
-                })
-            />
+    let schedule_preview_render = move || {
+        if raf_pending.get_value() {
+            return;
         }
+        raf_pending.set_value(true);
+        let Some(win) = web_sys::window() else {
+            raf_pending.set_value(false);
+            return;
+        };
+        let cb = Closure::once(move || {
+            raf_pending.set_value(false);
+            if comparing.get_untracked() {
+                return;
+            }
+            let Some(cv_el) = preview_canvas_ref.get_untracked() else {
+                return;
+            };
+            let cv: &web_sys::HtmlCanvasElement = &cv_el;
+            let Some((pw, ph, mut rgba)) = base_pixels.with_value(|opt| opt.clone()) else {
+                return;
+            };
+            let dp = to_develop_params(&st.get_untracked());
+            apply_develop_rgba(&mut rgba, pw, ph, &dp);
+            if cv.width() != pw {
+                cv.set_width(pw);
+            }
+            if cv.height() != ph {
+                cv.set_height(ph);
+            }
+            if let Ok(Some(ctx_obj)) = cv.get_context("2d") {
+                if let Ok(ctx) = ctx_obj.dyn_into::<web_sys::CanvasRenderingContext2d>() {
+                    if let Ok(img_data) = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
+                        Clamped(&rgba[..]),
+                        pw,
+                        ph,
+                    ) {
+                        let _ = ctx.put_image_data(&img_data, 0.0, 0.0);
+                        canvas_ready.set(true);
+                    }
+                }
+            }
+        });
+        let _ = win.request_animation_frame(cb.as_ref().unchecked_ref());
+        cb.forget();
     };
 
-    let auto_adjust = Callback::new(move |_| {
-        let Some(img_el) = img_ref.get() else {
-            return;
-        };
-        let html_img: &web_sys::HtmlImageElement = &img_el;
-        if html_img.natural_width() == 0 {
-            return;
-        }
-        let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
-            return;
-        };
-        let Ok(off_raw) = doc.create_element("canvas") else {
-            return;
-        };
-        let Ok(off) = off_raw.dyn_into::<web_sys::HtmlCanvasElement>() else {
-            return;
-        };
-        off.set_width(128);
-        off.set_height(128);
-        let Ok(Some(ctx_obj)) = off.get_context("2d") else {
-            return;
-        };
-        let Ok(ctx) = ctx_obj.dyn_into::<web_sys::CanvasRenderingContext2d>() else {
-            return;
-        };
-        if ctx.draw_image_with_html_image_element_and_dw_and_dh(html_img, 0.0, 0.0, 128.0, 128.0).is_err() {
-            return;
-        }
-        if let Ok(img_data) = ctx.get_image_data(0.0, 0.0, 128.0, 128.0) {
-            let (exp, con, hi, sh) = auto_adjust_rgba(&img_data.data());
-            st.update(|s| {
-                s.values.insert("exposure".to_string(), exp as f64);
-                s.values.insert("contrast".to_string(), con as f64);
-                s.values.insert("highlights".to_string(), hi as f64);
-                s.values.insert("shadows".to_string(), sh as f64);
-                if let Some(sec) = s.sections.get_mut("light") {
-                    sec.enabled = true;
-                    sec.auto = true;
-                }
-            });
-            toast.set(Some(("Auto adjusted light (WASM)".to_string(), false)));
+    Effect::new(move |_| {
+        let _ = st.get();
+        let _ = img_loaded.get();
+        let _ = comparing.get();
+        if base_pixels.with_value(|opt| opt.is_some()) {
+            schedule_preview_render();
         }
     });
 
+    let auto_adjust = Callback::new(move |_| {
+        let Some((_, _, raw)) = base_pixels.with_value(|opt| opt.clone()) else {
+            return;
+        };
+        let tone = auto_tone_rgba(&raw);
+        st.update(|s| {
+            s.values.insert("exposure".to_string(), tone.exposure as f64);
+            s.values.insert("contrast".to_string(), tone.contrast as f64);
+            s.values.insert("highlights".to_string(), tone.highlights as f64);
+            s.values.insert("shadows".to_string(), tone.shadows as f64);
+            s.values.insert("whites".to_string(), tone.whites as f64);
+            s.values.insert("blacks".to_string(), tone.blacks as f64);
+            s.values.insert("vibrance".to_string(), tone.vibrance as f64);
+            if let Some(sec) = s.sections.get_mut("light") {
+                sec.enabled = true;
+                sec.auto = true;
+            }
+        });
+        toast.set(Some(("Auto Tone applied (Rust DSP)".to_string(), false)));
+    });
+
     let auto_straighten = move |_| {
-        let Some(img_el) = img_ref.get() else {
+        let Some((pw, ph, raw)) = base_pixels.with_value(|opt| opt.clone()) else {
             return;
         };
-        let html_img: &web_sys::HtmlImageElement = &img_el;
-        if html_img.natural_width() == 0 {
-            return;
-        }
-        let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
-            return;
-        };
-        let Ok(off_raw) = doc.create_element("canvas") else {
-            return;
-        };
-        let Ok(off) = off_raw.dyn_into::<web_sys::HtmlCanvasElement>() else {
-            return;
-        };
-        off.set_width(256);
-        off.set_height(256);
-        let Ok(Some(ctx_obj)) = off.get_context("2d") else {
-            return;
-        };
-        let Ok(ctx) = ctx_obj.dyn_into::<web_sys::CanvasRenderingContext2d>() else {
-            return;
-        };
-        if ctx.draw_image_with_html_image_element_and_dw_and_dh(html_img, 0.0, 0.0, 256.0, 256.0).is_err() {
-            return;
-        }
-        if let Ok(img_data) = ctx.get_image_data(0.0, 0.0, 256.0, 256.0) {
-            let fix = auto_straighten_rgba(&img_data.data(), 256, 256);
-            st.update(|s| s.crop.straighten = fix as f64);
-            toast.set(Some((format!("Auto straighten {fix:+.1}° (WASM)"), false)));
-        }
+        let fix = auto_straighten_rgba(&raw, pw, ph);
+        st.update(|s| s.crop.straighten = fix as f64);
+        toast.set(Some((format!("Auto straighten {fix:+.1}°"), false)));
     };
 
     let mid_revert = media_id.clone();
@@ -1204,10 +248,6 @@ pub fn PhotoEditor(
             if cur.crop.flip_h { -1.0 } else { 1.0 },
             if cur.crop.flip_v { -1.0 } else { 1.0 },
         );
-        let css = build_css_filter(&cur);
-        if !css.is_empty() {
-            ctx.set_filter(&css);
-        }
         let _ = ctx.draw_image_with_html_image_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
             html_img,
             sx,
@@ -1220,70 +260,25 @@ pub fn PhotoEditor(
             sh,
         );
         ctx.restore();
-        ctx.set_filter("none");
 
-        let curves_on = is_section_enabled(&cur, "curves");
-        let levels_on = is_section_enabled(&cur, "levels");
-        let red_eyes: Vec<(f32, f32, f32)> = if st.get_untracked().sections.get("redEye").map(|s| s.enabled).unwrap_or(false) {
-            cur.red_eye_spots.iter().map(|s| (s.x, s.y, s.r)).collect()
-        } else {
-            Vec::new()
-        };
-        let retouches: Vec<(f32, f32, f32)> = cur.retouch_spots.iter().map(|s| (s.x, s.y, s.r)).collect();
-
-        if curves_on || levels_on || !red_eyes.is_empty() || !retouches.is_empty() {
-            if let Ok(img_data) = ctx.get_image_data(0.0, 0.0, ew as f64, eh as f64) {
-                let mut vec_px = img_data.data().to_vec();
-                let mut r_lut = [0u8; 256];
-                let mut g_lut = [0u8; 256];
-                let mut b_lut = [0u8; 256];
-                let luts = if curves_on || levels_on {
-                    let b_pt = cur.values.get("levelsBlack").copied().unwrap_or(0.0) / 100.0;
-                    let w_pt = (cur.values.get("levelsWhite").copied().unwrap_or(100.0) / 100.0).max(b_pt + 0.05);
-                    let gamma = (50.0 / cur.values.get("levelsGamma").copied().unwrap_or(50.0).max(10.0)).clamp(0.25, 3.5);
-                    let master = curve_lut(&cur.curves.rgb.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>());
-                    let lr = curve_lut(&cur.curves.red.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>());
-                    let lg = curve_lut(&cur.curves.green.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>());
-                    let lb = curve_lut(&cur.curves.blue.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>());
-                    for i in 0..256usize {
-                        let base_v = if levels_on {
-                            let n = (((i as f64) / 255.0 - b_pt) / (w_pt - b_pt)).clamp(0.0, 1.0);
-                            (n.powf(gamma) * 255.0).round().clamp(0.0, 255.0) as usize
-                        } else {
-                            i
-                        };
-                        r_lut[i] = if curves_on { master[lr[base_v] as usize] } else { base_v as u8 };
-                        g_lut[i] = if curves_on { master[lg[base_v] as usize] } else { base_v as u8 };
-                        b_lut[i] = if curves_on { master[lb[base_v] as usize] } else { base_v as u8 };
-                    }
-                    Some((&r_lut, &g_lut, &b_lut))
-                } else {
-                    None
-                };
-                apply_editor_pixels(
-                    &mut vec_px,
-                    ew as usize,
-                    eh as usize,
-                    luts,
-                    (cur.crop.rect.x as f32, cur.crop.rect.y as f32, cur.crop.rect.w as f32, cur.crop.rect.h as f32),
-                    &red_eyes,
-                    &retouches,
-                );
-                if let Ok(new_data) = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
-                    wasm_bindgen::Clamped(&vec_px),
-                    ew,
-                    eh,
-                ) {
-                    let _ = ctx.put_image_data(&new_data, 0.0, 0.0);
-                }
+        if let Ok(img_data) = ctx.get_image_data(0.0, 0.0, ew as f64, eh as f64) {
+            let mut vec_px = img_data.data().to_vec();
+            let dp = to_develop_params(&cur);
+            apply_develop_rgba(&mut vec_px, ew, eh, &dp);
+            if let Ok(next_img) = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
+                Clamped(&vec_px[..]),
+                ew,
+                eh,
+            ) {
+                let _ = ctx.put_image_data(&next_img, 0.0, 0.0);
             }
         }
 
-        let Ok(data_url) = cv.to_data_url_with_type_and_encoder_options("image/jpeg", &JsValue::from_f64(0.92)) else {
-            toast.set(Some(("Canvas export failed".to_string(), true)));
+        let Ok(data_url) = cv.to_data_url_with_type_and_encoder_options("image/jpeg", &0.92.into()) else {
+            toast.set(Some(("Failed to encode JPEG".to_string(), true)));
             return;
         };
-        let state_json = serde_json::to_string(&cur).unwrap_or_else(|_| "{}".to_string());
+        let state_json = serde_json::to_string(&cur).unwrap_or_default();
         let id = mid_done.clone();
         busy.set(true);
         spawn_local(async move {
@@ -1301,6 +296,44 @@ pub fn PhotoEditor(
     };
 
     let mid_fav = media_id.clone();
+
+    let clip_style = move || {
+        let s = st.get();
+        format!(
+            "clip-path:inset({:.2}% {:.2}% {:.2}% {:.2}%);",
+            s.crop.rect.y * 100.0,
+            (1.0 - s.crop.rect.x - s.crop.rect.w) * 100.0,
+            (1.0 - s.crop.rect.y - s.crop.rect.h) * 100.0,
+            s.crop.rect.x * 100.0
+        )
+    };
+
+    let stage_click = move |ev: web_sys::MouseEvent, target_el: &web_sys::Element| {
+        let r = target_el.get_bounding_client_rect();
+        let nx = ((ev.client_x() as f64 - r.left()) / r.width().max(1.0)).clamp(0.0, 1.0) as f32;
+        let ny = ((ev.client_y() as f64 - r.top()) / r.height().max(1.0)).clamp(0.0, 1.0) as f32;
+        if picking_red_eye.get_untracked() {
+            st.update(|s| s.red_eye_spots.push(SpotMark { x: nx, y: ny, r: 0.024 }));
+            toast.set(Some(("Red-eye spot fixed".to_string(), false)));
+        } else if picking_retouch.get_untracked() {
+            st.update(|s| s.retouch_spots.push(SpotMark { x: nx, y: ny, r: 0.024 }));
+            toast.set(Some(("Blemish healed".to_string(), false)));
+        } else if let Some(mi) = st.get_untracked().selected_mask {
+            st.update(|s| {
+                if let Some(m) = s.masks.get_mut(mi) {
+                    let dx = nx - m.x1;
+                    let dy = ny - m.y1;
+                    m.x1 = nx;
+                    m.y1 = ny;
+                    m.x2 = (m.x2 + dx).clamp(0.05, 0.98);
+                    m.y2 = (m.y2 + dy).clamp(0.05, 0.98);
+                }
+            });
+            toast.set(Some(("Repositioned active mask".to_string(), false)));
+        }
+    };
+
+    let orig_ar = (initial_detail.width as f64 / (initial_detail.height.max(1) as f64)).max(0.2);
 
     view! {
         <div class="ed-root" data-testid="photo-editor" role="dialog" aria-label="Photo editor">
@@ -1387,10 +420,35 @@ pub fn PhotoEditor(
                         >
                             <Icon name="heart" size=16 />
                         </button>
-                        <button type="button" on:click=move |_| st.update(|s| s.crop.rotation = (s.crop.rotation + 90.0) % 360.0)>
+                        <button type="button" title="Copy edit settings" on:click=move |_| {
+                            save_clipboard_settings(&st.get_untracked());
+                            has_clipboard.set(true);
+                            toast.set(Some(("Copied edit settings".to_string(), false)));
+                        }>
+                            <Icon name="copy" size=15 />
+                        </button>
+                        <button
+                            type="button"
+                            title="Paste edit settings"
+                            disabled=move || !has_clipboard.get()
+                            on:click=move |_| {
+                                if let Some(clip) = load_clipboard_settings() {
+                                    let cur_crop = st.get_untracked().crop;
+                                    let cur_snaps = st.get_untracked().snapshots;
+                                    let mut next = clip;
+                                    next.crop = cur_crop;
+                                    next.snapshots = cur_snaps;
+                                    st.set(next);
+                                    toast.set(Some(("Pasted edit settings".to_string(), false)));
+                                }
+                            }
+                        >
+                            <Icon name="paste" size=15 />
+                        </button>
+                        <button type="button" title="Rotate 90°" on:click=move |_| st.update(|s| s.crop.rotation = (s.crop.rotation + 90.0) % 360.0)>
                             <Icon name="rotateCw" size=16 />
                         </button>
-                        <button type="button" title="Auto adjust" on:click=move |_| auto_adjust.run(())>
+                        <button type="button" title="Auto Tone (Lightroom)" on:click=move |_| auto_adjust.run(())>
                             <Icon name="wand" size=16 />
                         </button>
                     </div>
@@ -1403,6 +461,14 @@ pub fn PhotoEditor(
                     <div class="ed-menu" role="menu" data-testid="editor-more-menu">
                         <button type="button" role="menuitem" data-testid="editor-cancel-btn" on:click=move |_| on_close.run(())>
                             <Icon name="x" size=13 />"Cancel & Discard"
+                        </button>
+                        <button type="button" role="menuitem" on:click=move |_| {
+                            save_clipboard_settings(&st.get_untracked());
+                            has_clipboard.set(true);
+                            menu_open.set(false);
+                            toast.set(Some(("Copied all Develop settings".to_string(), false)));
+                        }>
+                            <Icon name="copy" size=13 />"Copy Edit Settings"
                         </button>
                     </div>
                 })}
@@ -1430,39 +496,64 @@ pub fn PhotoEditor(
                             alt=""
                             crossorigin="anonymous"
                             style=move || {
-                                if comparing.get() {
-                                    return String::new();
+                                let hide = canvas_ready.get() && !comparing.get();
+                                if hide {
+                                    "display:none".to_string()
+                                } else {
+                                    clip_style()
                                 }
-                                let s = st.get();
-                                let filt = build_css_filter(&s);
-                                let clip = format!(
-                                    "clip-path:inset({:.2}% {:.2}% {:.2}% {:.2}%);",
-                                    s.crop.rect.y * 100.0,
-                                    (1.0 - s.crop.rect.x - s.crop.rect.w) * 100.0,
-                                    (1.0 - s.crop.rect.y - s.crop.rect.h) * 100.0,
-                                    s.crop.rect.x * 100.0
-                                );
-                                if filt.is_empty() { clip } else { format!("filter:{filt};{clip}") }
                             }
-                            on:load=move |_| img_loaded.set(true)
+                            on:load=move |_| {
+                                img_loaded.set(true);
+                                if let Some(el) = img_ref.get() {
+                                    let h_img: &web_sys::HtmlImageElement = &el;
+                                    if let Some(buf) = build_preview_buffer(h_img) {
+                                        base_pixels.set_value(Some(buf));
+                                        schedule_preview_render();
+                                    }
+                                }
+                            }
                             on:click=move |ev: web_sys::MouseEvent| {
-                                let Some(el) = img_ref.get() else {
-                                    return;
-                                };
-                                let r = el.get_bounding_client_rect();
-                                let nx = ((ev.client_x() as f64 - r.left()) / r.width().max(1.0)).clamp(0.0, 1.0) as f32;
-                                let ny = ((ev.client_y() as f64 - r.top()) / r.height().max(1.0)).clamp(0.0, 1.0) as f32;
-                                if picking_red_eye.get_untracked() {
-                                    st.update(|s| s.red_eye_spots.push(SpotMark { x: nx, y: ny, r: 0.024 }));
-                                    toast.set(Some(("Red-eye spot fixed".to_string(), false)));
-                                } else if picking_retouch.get_untracked() {
-                                    st.update(|s| s.retouch_spots.push(SpotMark { x: nx, y: ny, r: 0.024 }));
-                                    toast.set(Some(("Spot retouched".to_string(), false)));
+                                if let Some(el) = img_ref.get() {
+                                    let rel: &web_sys::Element = &el;
+                                    stage_click(ev, rel);
+                                }
+                            }
+                        />
+                        <canvas
+                            node_ref=preview_canvas_ref
+                            class="ed-img ed-preview-canvas"
+                            style=move || {
+                                let show = canvas_ready.get() && !comparing.get();
+                                if show {
+                                    clip_style()
+                                } else {
+                                    "display:none".to_string()
+                                }
+                            }
+                            on:click=move |ev: web_sys::MouseEvent| {
+                                if let Some(el) = preview_canvas_ref.get() {
+                                    let rel: &web_sys::Element = &el;
+                                    stage_click(ev, rel);
                                 }
                             }
                         />
                     </div>
 
+                    {move || comparing.get().then(|| view! {
+                        <div class="ed-compare-pill">"Original"</div>
+                    })}
+                    {on_step_media.map(|step_cb| view! {
+                        <div class="ed-filmstrip-bar">
+                            <button type="button" class="ed-mini-pill" on:click=move |_| step_cb.run(-1)>
+                                <Icon name="chevronLeft" size=12 />"Prev Photo"
+                            </button>
+                            <span class="ed-caption-mini">{initial_detail.filename.clone()}</span>
+                            <button type="button" class="ed-mini-pill" on:click=move |_| step_cb.run(1)>
+                                "Next Photo"<Icon name="chevronRight" size=12 />
+                            </button>
+                        </div>
+                    })}
                     {move || show_info.get().then(|| view! {
                         <div class="ed-info-pop" role="note">
                             <b>{initial_detail.filename.clone()}</b>
@@ -1476,109 +567,123 @@ pub fn PhotoEditor(
                     {move || match st.get().mode {
                         EditorMode::Adjust => view! {
                             <>
-                                <div class="ed-insp-head"><span class="ed-insp-title">"Adjust"</span><i class="ed-rule" /></div>
+                                <div class="ed-insp-head">
+                                    <span class="ed-insp-title">"Develop · Lightroom Engine"</span>
+                                    <i class="ed-rule" />
+                                </div>
+
+                                <div class="ed-quick-bar">
+                                    <button type="button" class="ed-quick-btn" data-testid="editor-auto-btn" on:click=move |_| auto_adjust.run(())>"Auto"</button>
+                                    <button
+                                        type="button"
+                                        data-testid="editor-bw-btn"
+                                        class=move || if st.get().bw_mode { "ed-quick-btn is-on" } else { "ed-quick-btn" }
+                                        on:click=move |_| st.update(|s| s.bw_mode = !s.bw_mode)
+                                    >"B&W"</button>
+                                    <button
+                                        type="button"
+                                        data-testid="editor-hdr-btn"
+                                        class=move || if st.get().hdr_mode { "ed-quick-btn is-on" } else { "ed-quick-btn" }
+                                        on:click=move |_| st.update(|s| s.hdr_mode = !s.hdr_mode)
+                                    >"HDR"</button>
+                                    <select
+                                        class="ed-profile-select"
+                                        aria-label="Color Profile"
+                                        prop:value=move || st.get().profile
+                                        on:change=move |ev| {
+                                            let p = event_target_value(&ev);
+                                            st.update(|s| s.profile = p);
+                                        }
+                                    >
+                                        {LIGHTROOM_PROFILES.iter().map(|&p| view! { <option value=p>{p}</option> }).collect_view()}
+                                    </select>
+                                </div>
 
                                 <InspectorSection id="light" title="Light" icon="colorWheel" st=st has_options=true on_auto=auto_adjust>
-                                    <div class="ed-thumbs">
-                                        {(0..5usize).map(|i| {
-                                            let filt = thumb_css("light", i);
-                                            view! {
-                                                <button
-                                                    type="button"
-                                                    class=move || if st.get().thumbs.light == i { "ed-thumb is-active" } else { "ed-thumb" }
-                                                    on:click=move |_| st.update(|s| s.thumbs.light = i)
-                                                >
-                                                    <span class="ed-thumb-img" style=format!("background-image:url({});filter:{filt}", src_url.get()) />
-                                                    <span class="ed-thumb-tip">{if i == 0 { "None".to_string() } else { format!("+{i}") }}</span>
-                                                </button>
-                                            }
-                                        }).collect_view()}
-                                    </div>
-                                    {slider_row(SliderDef { key: "brilliance", label: "Brilliance", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default", "")}
-                                    {slider_row(SliderDef { key: "exposure", label: "Exposure", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default", "")}
-                                    {slider_row(SliderDef { key: "highlights", label: "Highlights", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default", "")}
-                                    {slider_row(SliderDef { key: "shadows", label: "Shadows", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default", "")}
-                                    {slider_row(SliderDef { key: "brightness", label: "Brightness", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default", "")}
+                                    {make_val_slider(st, SliderDef { key: "exposure", label: "Exposure", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "contrast", label: "Contrast", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "highlights", label: "Highlights", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "shadows", label: "Shadows", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "whites", label: "Whites", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "blacks", label: "Blacks", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
                                     {move || st.get().sections.get("light").map(|x| x.options_open).unwrap_or(false).then(|| view! {
                                         <>
-                                            {slider_row(SliderDef { key: "contrast", label: "Contrast", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default", "")}
-                                            {slider_row(SliderDef { key: "blackPoint", label: "Black Point", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default", "")}
+                                            {make_val_slider(st, SliderDef { key: "brilliance", label: "Brilliance", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
+                                            {make_val_slider(st, SliderDef { key: "brightness", label: "Brightness", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
                                         </>
                                     })}
                                 </InspectorSection>
 
-                                <InspectorSection id="color" title="Color" icon="colorWheel" st=st has_options=true>
-                                    {slider_row(SliderDef { key: "saturation", label: "Saturation", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default", "")}
-                                    {slider_row(SliderDef { key: "vibrance", label: "Vibrance", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default", "")}
-                                    {slider_row(SliderDef { key: "cast", label: "Cast", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default", "")}
-                                </InspectorSection>
-
-                                <InspectorSection id="blackAndWhite" title="Black & White" icon="halfCircle" st=st has_options=true>
-                                    <div class="ed-thumbs">
-                                        {(0..5usize).map(|i| {
-                                            let filt = thumb_css("bw", i);
-                                            view! {
-                                                <button
-                                                    type="button"
-                                                    class=move || if st.get().thumbs.bw == i { "ed-thumb is-active" } else { "ed-thumb" }
-                                                    on:click=move |_| st.update(|s| s.thumbs.bw = i)
-                                                >
-                                                    <span class="ed-thumb-img" style=format!("background-image:url({});filter:{filt}", src_url.get()) />
-                                                    <span class="ed-thumb-tip">{if i == 0 { "None".to_string() } else { format!("+{i}") }}</span>
-                                                </button>
-                                            }
-                                        }).collect_view()}
-                                    </div>
-                                </InspectorSection>
-
-                                <InspectorSection id="whiteBalance" title="White Balance" icon="dropper" st=st>
-                                    {slider_row(SliderDef { key: "warmth", label: "Warmth", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default", "")}
-                                    {slider_row(SliderDef { key: "tint", label: "Tint", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default", "")}
-                                </InspectorSection>
-
-                                <InspectorSection id="curves" title="Curves" icon="curveBox" st=st>
+                                <InspectorSection id="curves" title="Tone Curve" icon="curveBox" st=st has_auto=false>
                                     <CurvesWidget st=st src_url=src_url />
                                 </InspectorSection>
 
-                                <InspectorSection id="levels" title="Levels" icon="levelsBox" st=st>
-                                    {slider_row(SliderDef { key: "levelsBlack", label: "Black", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default", "")}
-                                    {slider_row(SliderDef { key: "levelsGamma", label: "Gamma", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default", "")}
-                                    {slider_row(SliderDef { key: "levelsWhite", label: "White", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default", "")}
+                                <InspectorSection id="color" title="Color & White Balance" icon="dropper" st=st has_options=true has_auto=false>
+                                    {make_val_slider(st, SliderDef { key: "warmth", label: "Temp", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "tint", label: "Tint", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "vibrance", label: "Vibrance", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "saturation", label: "Saturation", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
+                                    {move || st.get().sections.get("color").map(|x| x.options_open).unwrap_or(false).then(|| view! {
+                                        {make_val_slider(st, SliderDef { key: "cast", label: "Color Cast", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
+                                    })}
                                 </InspectorSection>
 
-                                <InspectorSection id="definition" title="Definition" icon="definition" st=st>
-                                    {slider_row(SliderDef { key: "definitionAmount", label: "Amount", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default", "")}
+                                <InspectorSection id="colorMixer" title="Color Mixer & Point" icon="selectiveColor" st=st has_auto=false>
+                                    <ColorMixerSection st=st />
                                 </InspectorSection>
 
-                                <InspectorSection id="selective" title="Selective Color" icon="selectiveColor" st=st>
-                                    <div class="ed-swatch-pill">
-                                        {SELECTIVE_SWATCHES.iter().enumerate().map(|(i, c)| {
-                                            view! {
-                                                <button
-                                                    type="button"
-                                                    class=move || if st.get().sel_swatch == i { "ed-swatch is-on" } else { "ed-swatch" }
-                                                    on:click=move |_| st.update(|s| s.sel_swatch = i)
-                                                >
-                                                    <i style=format!("background:{c}") />
-                                                </button>
-                                            }
+                                <InspectorSection id="colorGrading" title="Color Grading" icon="halfCircle" st=st has_auto=false>
+                                    <ColorGradingSection st=st />
+                                </InspectorSection>
+
+                                <InspectorSection id="effects" title="Effects" icon="definition" st=st has_auto=false>
+                                    {make_val_slider(st, SliderDef { key: "texture", label: "Texture", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "clarity", label: "Clarity", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "dehaze", label: "Dehaze", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "vignetteAmount", label: "Vignette", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "vignetteMidpoint", label: "Midpoint", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "vignetteFeather", label: "Feather", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "grainAmount", label: "Grain", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "grainSize", label: "Grain Size", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default")}
+                                </InspectorSection>
+
+                                <InspectorSection id="detail" title="Detail" icon="triangleBlade" st=st has_auto=false>
+                                    {make_val_slider(st, SliderDef { key: "sharpenIntensity", label: "Sharpening", min: 0.0, max: 150.0, step: 1.0, bipolar: false }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "sharpenRadius", label: "Radius", min: 0.5, max: 3.0, step: 0.1, bipolar: false }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "sharpenDetail", label: "Detail", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "sharpenMasking", label: "Masking", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "noiseAmount", label: "Noise Reduction", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "noiseColor", label: "Color Noise NR", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default")}
+                                </InspectorSection>
+
+                                <InspectorSection id="optics" title="Optics" icon="camera" st=st has_auto=false>
+                                    <button
+                                        type="button"
+                                        class=move || if st.get().remove_ca { "ed-tool-chip is-on" } else { "ed-tool-chip" }
+                                        on:click=move |_| st.update(|s| s.remove_ca = !s.remove_ca)
+                                    >
+                                        <Icon name="check" size=12 />"Remove Chromatic Aberration"
+                                    </button>
+                                    {make_val_slider(st, SliderDef { key: "defringe", label: "Defringe", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "distortion", label: "Distortion", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
+                                </InspectorSection>
+
+                                <InspectorSection id="lensBlur" title="Lens Blur" icon="lensBlur" st=st has_auto=false>
+                                    {make_val_slider(st, SliderDef { key: "lensBlurAmount", label: "Blur Amount", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "lensFocalRange", label: "Focal Range", min: 5.0, max: 95.0, step: 1.0, bipolar: false }, "default")}
+                                    <div class="ed-subtabs">
+                                        {BOKEH_SHAPES.iter().map(|&b| view! {
+                                            <button
+                                                type="button"
+                                                class=move || if st.get().lens_bokeh == b { "is-active" } else { "" }
+                                                on:click=move |_| st.update(|s| s.lens_bokeh = b.to_string())
+                                            >{b}</button>
                                         }).collect_view()}
                                     </div>
-                                    {slider_row(SliderDef { key: "hue", label: "Hue", min: -180.0, max: 180.0, step: 1.0, bipolar: true }, "sel-hue", "")}
-                                    {slider_row(SliderDef { key: "selSaturation", label: "Saturation", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "sel-sat", "")}
-                                    {slider_row(SliderDef { key: "luminance", label: "Luminance", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "sel-lum", "")}
                                 </InspectorSection>
 
-                                <InspectorSection id="noise" title="Noise Reduction" icon="waveform" st=st>
-                                    {slider_row(SliderDef { key: "noiseAmount", label: "Amount", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default", "")}
-                                </InspectorSection>
-
-                                <InspectorSection id="sharpen" title="Sharpen" icon="triangleBlade" st=st>
-                                    {slider_row(SliderDef { key: "sharpenIntensity", label: "Intensity", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default", "")}
-                                </InspectorSection>
-
-                                <InspectorSection id="vignette" title="Vignette" icon="vignetteCircle" st=st>
-                                    {slider_row(SliderDef { key: "vignetteAmount", label: "Amount", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default", "")}
+                                <InspectorSection id="snapshots" title="Snapshots & Versions" icon="snapshot" st=st has_auto=false>
+                                    <SnapshotsSection st=st />
                                 </InspectorSection>
 
                                 <button
@@ -1592,10 +697,16 @@ pub fn PhotoEditor(
 
                         EditorMode::Filters => view! {
                             <>
-                                <div class="ed-insp-head"><span class="ed-insp-title">"Filters"</span><i class="ed-rule" /></div>
+                                <div class="ed-insp-head"><span class="ed-insp-title">"Looks & Presets"</span><i class="ed-rule" /></div>
+                                <div style="padding:8px 16px 4px">
+                                    <EdSlider
+                                        def=SliderDef { key: "filterStrength", label: "Amount", min: 0.0, max: 100.0, step: 1.0, bipolar: false }
+                                        value=Signal::derive(move || st.get().filter_strength)
+                                        on_change=move |v| st.update(|s| s.filter_strength = v)
+                                    />
+                                </div>
                                 <div class="ed-filter-list">
                                     {FILTER_PRESETS.iter().map(|&name| {
-                                        let css = preset_css(name, 1.0);
                                         let testid = format!("editor-filter-{}", name.to_lowercase().replace(' ', "-"));
                                         view! {
                                             <button
@@ -1604,7 +715,7 @@ pub fn PhotoEditor(
                                                 class=move || if st.get().filter == name { "ed-filter-row is-on" } else { "ed-filter-row" }
                                                 on:click=move |_| st.update(|s| s.filter = name.to_string())
                                             >
-                                                <img src=src_url alt="" style=if css.is_empty() { String::new() } else { format!("filter:{css}") } />
+                                                <img src=src_url alt="" />
                                                 <span>{name}</span>
                                             </button>
                                         }
@@ -1615,8 +726,8 @@ pub fn PhotoEditor(
 
                         EditorMode::Crop => view! {
                             <>
-                                <div class="ed-insp-head"><span class="ed-insp-title">"Crop"</span><i class="ed-rule" /></div>
-                                <div style="padding:10px 16px 14px">
+                                <div class="ed-insp-head"><span class="ed-insp-title">"Crop & Geometry"</span><i class="ed-rule" /></div>
+                                <div style="padding:10px 16px 14px;display:flex;flex-direction:column;gap:8px">
                                     <div class="ed-crop-rows">
                                         <EdSlider
                                             def=SliderDef { key: "straighten", label: "Straighten", min: -45.0, max: 45.0, step: 0.1, bipolar: true }
@@ -1625,8 +736,22 @@ pub fn PhotoEditor(
                                             icon_name="straightenIcon"
                                             on_change=move |v| st.update(|s| s.crop.straighten = v)
                                         />
+                                        <EdSlider
+                                            def=SliderDef { key: "vertical", label: "Vertical", min: -100.0, max: 100.0, step: 1.0, bipolar: true }
+                                            value=Signal::derive(move || st.get().crop.vertical)
+                                            variant="crop"
+                                            icon_name="tiltV"
+                                            on_change=move |v| st.update(|s| s.crop.vertical = v)
+                                        />
+                                        <EdSlider
+                                            def=SliderDef { key: "horizontal", label: "Horizontal", min: -100.0, max: 100.0, step: 1.0, bipolar: true }
+                                            value=Signal::derive(move || st.get().crop.horizontal)
+                                            variant="crop"
+                                            icon_name="tiltH"
+                                            on_change=move |v| st.update(|s| s.crop.horizontal = v)
+                                        />
                                         <button type="button" class="ed-plain-row" on:click=move |_| st.update(|s| s.crop.flip_h = !s.crop.flip_h)>
-                                            <span class="ed-row-ic"><Icon name="flipH" size=14 /></span>"Flip"
+                                            <span class="ed-row-ic"><Icon name="flipH" size=14 /></span>"Flip Horizontal"
                                         </button>
                                         <button type="button" class="ed-plain-row" on:click=move |_| aspect_open.update(|v| *v = !*v)>
                                             <span class="ed-row-ic"><Icon name="cropMarks" size=14 /></span>"Aspect"
@@ -1638,7 +763,12 @@ pub fn PhotoEditor(
                                                     <button
                                                         type="button"
                                                         class=move || if st.get().crop.aspect == a { "ed-aspect-item is-on" } else { "ed-aspect-item" }
-                                                        on:click=move |_| st.update(|s| s.crop.aspect = a.to_string())
+                                                        on:click=move |_| st.update(|s| {
+                                                            s.crop.aspect = a.to_string();
+                                                            if let Some(ar) = aspect_ratio_value(a, orig_ar) {
+                                                                s.crop.rect = fit_aspect_crop(initial_detail.width as f64, initial_detail.height as f64, ar);
+                                                            }
+                                                        })
                                                     >
                                                         <span class="ed-ck"><Icon name="check" size=11 /></span>{a}
                                                     </button>
@@ -1647,7 +777,7 @@ pub fn PhotoEditor(
                                         })}
                                     </div>
                                     <div class="ed-crop-foot">
-                                        <button type="button" on:click=auto_straighten>"Auto"</button>
+                                        <button type="button" on:click=auto_straighten>"Auto Straighten"</button>
                                         <button type="button" on:click=move |_| st.update(|s| s.crop = CropState::default())>"Reset"</button>
                                     </div>
                                 </div>
@@ -1656,16 +786,20 @@ pub fn PhotoEditor(
 
                         EditorMode::Tools => view! {
                             <>
-                                <div class="ed-insp-head"><span class="ed-insp-title">"Tools"</span><i class="ed-rule" /></div>
-                                <div style="padding:10px 16px">
-                                    <button type="button" class="ed-tool-row" on:click=move |_| st.update(|s| s.crop.flip_h = !s.crop.flip_h)>
-                                        <span class="ed-row-ic"><Icon name="flipH" size=14 /></span>"Flip Horizontal"
-                                    </button>
-                                    <button type="button" class="ed-tool-row" on:click=move |_| st.update(|s| s.crop.flip_v = !s.crop.flip_v)>
-                                        <span class="ed-row-ic"><Icon name="flipV" size=14 /></span>"Flip Vertical"
-                                    </button>
-                                    <button type="button" class="ed-tool-row" on:click=move |_| st.update(|s| s.crop.rotation = (s.crop.rotation + 90.0) % 360.0)>
-                                        <span class="ed-row-ic"><Icon name="rotateCw" size=14 /></span>"Rotate 90°"
+                                <div class="ed-insp-head"><span class="ed-insp-title">"Masking & Retouch"</span><i class="ed-rule" /></div>
+                                <div style="padding:10px 16px;display:flex;flex-direction:column;gap:8px">
+                                    <MaskingSection st=st />
+                                    <div class="ed-caption-mini" style="margin-top:6px">"Healing, Red-Eye & Transform"</div>
+                                    <button
+                                        type="button"
+                                        class=move || if picking_retouch.get() { "ed-tool-row is-on" } else { "ed-tool-row" }
+                                        on:click=move |_| {
+                                            picking_red_eye.set(false);
+                                            picking_retouch.update(|v| *v = !*v);
+                                        }
+                                    >
+                                        <span class="ed-row-ic"><Icon name="wand" size=14 /></span>
+                                        {move || if picking_retouch.get() { "Heal Tool (Click Photo)" } else { "Spot Heal / Blemish" }}
                                     </button>
                                     <button
                                         type="button"
@@ -1676,19 +810,23 @@ pub fn PhotoEditor(
                                         }
                                     >
                                         <span class="ed-row-ic"><Icon name="eye" size=14 /></span>
-                                        {move || if picking_red_eye.get() { "Red-Eye Tool (Click Photo)" } else { "Red-Eye" }}
+                                        {move || if picking_red_eye.get() { "Red-Eye (Click Photo)" } else { "Red-Eye Correction" }}
                                     </button>
-                                    <button
-                                        type="button"
-                                        class=move || if picking_retouch.get() { "ed-tool-row is-on" } else { "ed-tool-row" }
-                                        on:click=move |_| {
-                                            picking_red_eye.set(false);
-                                            picking_retouch.update(|v| *v = !*v);
-                                        }
-                                    >
-                                        <span class="ed-row-ic"><Icon name="wand" size=14 /></span>
-                                        {move || if picking_retouch.get() { "Retouch Tool (Click Photo)" } else { "Spot Retouch" }}
+                                    <button type="button" class="ed-tool-row" on:click=move |_| st.update(|s| s.crop.flip_h = !s.crop.flip_h)>
+                                        <span class="ed-row-ic"><Icon name="flipH" size=14 /></span>"Flip Horizontal"
                                     </button>
+                                    <button type="button" class="ed-tool-row" on:click=move |_| st.update(|s| s.crop.flip_v = !s.crop.flip_v)>
+                                        <span class="ed-row-ic"><Icon name="flipV" size=14 /></span>"Flip Vertical"
+                                    </button>
+                                    <button type="button" class="ed-tool-row" on:click=move |_| st.update(|s| s.crop.rotation = (s.crop.rotation + 90.0) % 360.0)>
+                                        <span class="ed-row-ic"><Icon name="rotateCw" size=14 /></span>"Rotate 90°"
+                                    </button>
+                                    {move || (!st.get().red_eye_spots.is_empty() || !st.get().retouch_spots.is_empty()).then(|| view! {
+                                        <button type="button" class="ed-reset-all" on:click=move |_| st.update(|s| {
+                                            s.red_eye_spots.clear();
+                                            s.retouch_spots.clear();
+                                        })>"Clear All Heal & Red-Eye Spots"</button>
+                                    })}
                                 </div>
                             </>
                         }.into_any(),

@@ -335,9 +335,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fotosk-dsp"
+version = "0.5.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "fotosk-ui"
 version = "0.5.0"
 dependencies = [
+ "fotosk-dsp",
  "js-sys",
  "leptos",
  "serde",

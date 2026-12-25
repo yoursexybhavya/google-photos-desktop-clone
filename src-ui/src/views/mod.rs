@@ -2,6 +2,8 @@ pub mod albums;
 pub mod community;
 pub mod drives;
 pub mod editor;
+pub mod editor_panels;
+pub mod editor_state;
 pub mod explore;
 pub mod lightbox;
 pub mod people;

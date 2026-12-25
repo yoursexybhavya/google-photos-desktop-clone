@@ -1,0 +1,786 @@
+use leptos::prelude::*;
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen::JsCast;
+
+use crate::icons::Icon;
+use crate::views::editor_state::{
+    create_linear_mask, create_radial_mask, default_editor_state, is_section_enabled,
+    parse_saved_state, CurvePoint, EditSnapshot, EditorState, SectionState, SliderDef,
+    MIXER_CHANNELS,
+};
+use crate::wasm_dsp::{compute_rgb_histogram_64, curve_lut};
+
+pub fn format_slider_val(def: SliderDef, value: f64) -> String {
+    if matches!(def.key, "straighten" | "vertical" | "horizontal") {
+        format!("{value:.1}°")
+    } else if matches!(def.key, "sharpenRadius") {
+        format!("{value:.1}")
+    } else if def.min < 0.0 && value > 0.0 {
+        format!("+{value:.0}")
+    } else {
+        format!("{value:.0}")
+    }
+}
+
+#[component]
+pub fn EdSlider(
+    def: SliderDef,
+    value: Signal<f64>,
+    #[prop(into)] on_change: Callback<f64>,
+    #[prop(default = "default")] variant: &'static str,
+    #[prop(default = "")] icon_name: &'static str,
+) -> impl IntoView {
+    let track_ref = NodeRef::<leptos::html::Div>::new();
+    let dragging = RwSignal::new(false);
+
+    let apply_x = move |client_x: f64| {
+        let Some(el) = track_ref.get() else {
+            return;
+        };
+        let rect = el.get_bounding_client_rect();
+        let ratio = if rect.width() > 0.0 {
+            ((client_x - rect.left()) / rect.width()).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let raw = def.min + ratio * (def.max - def.min);
+        let stepped = ((raw / def.step).round() * def.step).clamp(def.min, def.max);
+        on_change.run(stepped);
+    };
+
+    let cls = move || {
+        let vcls = match variant {
+            "crop" => "ed-crop-slider",
+            "ticks" => "ed-slider--ticks",
+            other => other,
+        };
+        if dragging.get() {
+            format!("ed-slider {vcls} is-dragging")
+        } else {
+            format!("ed-slider {vcls}")
+        }
+    };
+
+    let geom = move || {
+        let v = value.get().clamp(def.min, def.max);
+        let pct = ((v - def.min) / (def.max - def.min).max(1e-6)) * 100.0;
+        let (fl, fw) = if !def.bipolar {
+            (0.0, pct)
+        } else {
+            let mid = (def.min + def.max) / 2.0;
+            if v >= mid {
+                (50.0, ((v - mid) / (def.max - mid).max(1e-6)) * 50.0)
+            } else {
+                let s = ((mid - v) / (mid - def.min).max(1e-6)) * 50.0;
+                (50.0 - s, s)
+            }
+        };
+        (pct, fl, fw, v)
+    };
+
+    view! {
+        <div
+            node_ref=track_ref
+            class=cls
+            role="slider"
+            tabindex="0"
+            aria-label=def.label
+            on:dblclick=move |_| {
+                let reset_v = if def.bipolar { (def.min + def.max) * 0.5 } else { def.min.max(0.0) };
+                on_change.run(reset_v);
+            }
+            on:pointerdown=move |ev: web_sys::PointerEvent| {
+                ev.prevent_default();
+                if let Some(el) = track_ref.get() {
+                    let h: &web_sys::Element = &el;
+                    let _ = h.set_pointer_capture(ev.pointer_id());
+                }
+                dragging.set(true);
+                apply_x(ev.client_x() as f64);
+            }
+            on:pointermove=move |ev: web_sys::PointerEvent| {
+                if dragging.get() {
+                    apply_x(ev.client_x() as f64);
+                }
+            }
+            on:pointerup=move |ev: web_sys::PointerEvent| {
+                if let Some(el) = track_ref.get() {
+                    let h: &web_sys::Element = &el;
+                    let _ = h.release_pointer_capture(ev.pointer_id());
+                }
+                dragging.set(false);
+            }
+            on:pointercancel=move |_| dragging.set(false)
+        >
+            {(!icon_name.is_empty()).then(|| view! { <span class="ed-crop-ic"><Icon name=icon_name size=14 /></span> })}
+            <div class="ed-slider-fill" style=move || {
+                let (_, fl, fw, _) = geom();
+                format!("left:{fl:.2}%;width:{fw:.2}%")
+            } />
+            {def.bipolar.then(|| view! { <span class="ed-slider-hairline" /> })}
+            {(variant == "ticks").then(|| view! { <span class="ed-ticks" /> })}
+            <span class=if variant == "ticks" { "ed-slider-label is-chip" } else { "ed-slider-label" }>{def.label}</span>
+            <span class="ed-slider-value">{move || format_slider_val(def, geom().3)}</span>
+            <div class="ed-slider-thumb" style=move || format!("left:{:.2}%", geom().0) />
+        </div>
+    }
+}
+
+pub fn make_val_slider(st: RwSignal<EditorState>, def: SliderDef, variant: &'static str) -> impl IntoView {
+    let key = def.key;
+    let sig = Signal::derive(move || st.get().values.get(key).copied().unwrap_or(0.0));
+    view! {
+        <EdSlider
+            def=def
+            value=sig
+            variant=variant
+            on_change=move |v| st.update(|s| {
+                s.values.insert(key.to_string(), v);
+            })
+        />
+    }
+}
+
+#[component]
+pub fn InspectorSection(
+    id: &'static str,
+    title: &'static str,
+    icon: &'static str,
+    st: RwSignal<EditorState>,
+    #[prop(default = true)] has_auto: bool,
+    #[prop(default = false)] has_options: bool,
+    #[prop(optional)] on_auto: Option<Callback<()>>,
+    #[prop(optional)] on_reset: Option<Callback<()>>,
+    children: Children,
+) -> impl IntoView {
+    let sec = move || {
+        st.get().sections.get(id).cloned().unwrap_or(SectionState {
+            open: true,
+            enabled: true,
+            auto: false,
+            options_open: false,
+        })
+    };
+
+    view! {
+        <section class=move || if sec().open { "ed-section is-open" } else { "ed-section" } data-section=id>
+            <button
+                type="button"
+                class="ed-sec-head"
+                on:click=move |_| st.update(|s| {
+                    if let Some(entry) = s.sections.get_mut(id) {
+                        entry.open = !entry.open;
+                    }
+                })
+            >
+                <span class="ed-chev"><Icon name="chevronDown" size=9 /></span>
+                <span class="ed-sec-ic"><Icon name=icon size=14 /></span>
+                <span class="ed-sec-title">{title}</span>
+                <span class="ed-sec-tools" on:click=move |ev| ev.stop_propagation()>
+                    <button
+                        type="button"
+                        class="ed-reset-btn"
+                        title=format!("Reset {title}")
+                        on:click=move |_| {
+                            if let Some(cb) = on_reset {
+                                cb.run(());
+                            } else {
+                                let defaults = default_editor_state();
+                                st.update(|s| {
+                                    for k in crate::views::editor_state::section_keys(id) {
+                                        let v = defaults.values.get(*k).copied().unwrap_or(0.0);
+                                        s.values.insert((*k).to_string(), v);
+                                    }
+                                    if id == "curves" {
+                                        s.curves = Default::default();
+                                    } else if id == "redEye" {
+                                        s.red_eye_spots.clear();
+                                    } else if id == "colorMixer" {
+                                        s.mixer = [Default::default(); 8];
+                                        s.point_color_hue_shift = 0.0;
+                                        s.point_color_sat_scale = 0.0;
+                                        s.point_color_lum_scale = 0.0;
+                                    } else if id == "colorGrading" {
+                                        s.grade_shadows = Default::default();
+                                        s.grade_midtones = Default::default();
+                                        s.grade_highlights = Default::default();
+                                        s.grade_blending = 50.0;
+                                        s.grade_balance = 0.0;
+                                    } else if id == "optics" {
+                                        s.remove_ca = false;
+                                    }
+                                    if let Some(entry) = s.sections.get_mut(id) {
+                                        entry.auto = false;
+                                    }
+                                });
+                            }
+                        }
+                    >
+                        <Icon name="refresh" size=13 />
+                    </button>
+                    {has_auto.then(|| view! {
+                        <button
+                            type="button"
+                            class=move || if sec().auto { "ed-auto-chip is-on" } else { "ed-auto-chip" }
+                            on:click=move |_| {
+                                if let Some(cb) = on_auto {
+                                    cb.run(());
+                                } else {
+                                    st.update(|s| {
+                                        if let Some(entry) = s.sections.get_mut(id) {
+                                            entry.auto = !entry.auto;
+                                        }
+                                    });
+                                }
+                            }
+                        >"AUTO"</button>
+                    })}
+                    <button
+                        type="button"
+                        class=move || if is_section_enabled(&st.get(), id) { "ed-toggle is-on" } else { "ed-toggle" }
+                        on:click=move |_| st.update(|s| {
+                            if let Some(entry) = s.sections.get_mut(id) {
+                                entry.enabled = !entry.enabled;
+                            }
+                        })
+                    >
+                        <Icon name="check" size=9 />
+                    </button>
+                </span>
+            </button>
+            <div class="ed-sec-body">
+                {children()}
+                {has_options.then(|| view! {
+                    <button
+                        type="button"
+                        class=move || if sec().options_open { "ed-options is-open" } else { "ed-options" }
+                        on:click=move |_| st.update(|s| {
+                            if let Some(entry) = s.sections.get_mut(id) {
+                                entry.options_open = !entry.options_open;
+                            }
+                        })
+                    >
+                        "More"<Icon name="chevronRight" size=8 />
+                    </button>
+                })}
+            </div>
+        </section>
+    }
+}
+
+#[component]
+pub fn CurvesWidget(st: RwSignal<EditorState>, src_url: Signal<String>) -> impl IntoView {
+    let box_ref = NodeRef::<leptos::html::Div>::new();
+    let hist_canvas_ref = NodeRef::<leptos::html::Canvas>::new();
+    let drag_idx = RwSignal::new(None::<usize>);
+
+    Effect::new(move |_| {
+        let src = src_url.get();
+        if src.is_empty() {
+            return;
+        }
+        let Ok(img_el) = web_sys::HtmlImageElement::new() else {
+            return;
+        };
+        img_el.set_cross_origin(Some("anonymous"));
+        let canvas_ref = hist_canvas_ref;
+        let img_clone = img_el.clone();
+        let onload = Closure::<dyn FnMut()>::new(move || {
+            let Some(cv) = canvas_ref.get() else {
+                return;
+            };
+            let cv_el: &web_sys::HtmlCanvasElement = &cv;
+            cv_el.set_width(256);
+            cv_el.set_height(200);
+            let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+                return;
+            };
+            let Ok(off_raw) = doc.create_element("canvas") else {
+                return;
+            };
+            let Ok(off) = off_raw.dyn_into::<web_sys::HtmlCanvasElement>() else {
+                return;
+            };
+            off.set_width(256);
+            off.set_height(256);
+            let Ok(Some(octx_obj)) = off.get_context("2d") else {
+                return;
+            };
+            let Ok(octx) = octx_obj.dyn_into::<web_sys::CanvasRenderingContext2d>() else {
+                return;
+            };
+            if octx
+                .draw_image_with_html_image_element_and_dw_and_dh(&img_clone, 0.0, 0.0, 256.0, 256.0)
+                .is_err()
+            {
+                return;
+            }
+            let Ok(img_data) = octx.get_image_data(0.0, 0.0, 256.0, 256.0) else {
+                return;
+            };
+            let raw = img_data.data();
+            let (r, g, b) = compute_rgb_histogram_64(&raw);
+            let peak = (*r.iter().chain(g.iter()).chain(b.iter()).max().unwrap_or(&1)).max(1) as f64;
+            let Ok(Some(cctx_obj)) = cv_el.get_context("2d") else {
+                return;
+            };
+            let Ok(ctx) = cctx_obj.dyn_into::<web_sys::CanvasRenderingContext2d>() else {
+                return;
+            };
+            ctx.clear_rect(0.0, 0.0, 256.0, 200.0);
+            for (arr, color) in [
+                (&r, "rgba(255, 92, 92, 0.34)"),
+                (&g, "rgba(96, 235, 130, 0.30)"),
+                (&b, "rgba(108, 158, 255, 0.34)"),
+            ] {
+                ctx.begin_path();
+                ctx.move_to(0.0, 200.0);
+                for (i, &v) in arr.iter().enumerate() {
+                    let x = (i as f64 / 63.0) * 256.0;
+                    let y = 200.0 - (v as f64 / peak) * 194.0 - 2.0;
+                    ctx.line_to(x, y);
+                }
+                ctx.line_to(256.0, 200.0);
+                ctx.close_path();
+                ctx.set_fill_style_str(color);
+                ctx.fill();
+            }
+        });
+        img_el.set_onload(Some(onload.as_ref().unchecked_ref()));
+        onload.forget();
+        img_el.set_src(&src);
+    });
+
+    let active_pts = move || -> Vec<CurvePoint> {
+        let s = st.get();
+        match s.curves.active.as_str() {
+            "red" => s.curves.red,
+            "green" => s.curves.green,
+            "blue" => s.curves.blue,
+            _ => s.curves.rgb,
+        }
+    };
+
+    let set_pts = move |next: Vec<CurvePoint>| {
+        st.update(|s| match s.curves.active.as_str() {
+            "red" => s.curves.red = next,
+            "green" => s.curves.green = next,
+            "blue" => s.curves.blue = next,
+            _ => s.curves.rgb = next,
+        });
+    };
+
+    let path_d = move || -> String {
+        let pts: Vec<(f32, f32)> = active_pts().into_iter().map(|p| (p.x, p.y)).collect();
+        let lut = curve_lut(&pts);
+        let mut d = String::new();
+        for i in 0..=64usize {
+            let x = (i as f64 / 64.0) * 100.0;
+            let li = ((i as f64 / 64.0) * 255.0).round().min(255.0) as usize;
+            let y = (1.0 - (lut[li] as f64) / 255.0) * 100.0;
+            if i == 0 {
+                d.push_str(&format!("M{x:.2},{y:.2} "));
+            } else {
+                d.push_str(&format!("L{x:.2},{y:.2} "));
+            }
+        }
+        d
+    };
+
+    view! {
+        <div class="ed-subtabs">
+            <button
+                type="button"
+                class=move || if st.get().curve_mode == "point" { "is-active" } else { "" }
+                on:click=move |_| st.update(|s| s.curve_mode = "point".to_string())
+            >"Point Curve"</button>
+            <button
+                type="button"
+                class=move || if st.get().curve_mode == "parametric" { "is-active" } else { "" }
+                on:click=move |_| st.update(|s| s.curve_mode = "parametric".to_string())
+            >"Parametric"</button>
+        </div>
+
+        {move || if st.get().curve_mode == "parametric" {
+            view! {
+                <div style="display:flex;flex-direction:column;gap:6px">
+                    {make_val_slider(st, SliderDef { key: "parametricHighlights", label: "Highlights", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
+                    {make_val_slider(st, SliderDef { key: "parametricLights", label: "Lights", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
+                    {make_val_slider(st, SliderDef { key: "parametricDarks", label: "Darks", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
+                    {make_val_slider(st, SliderDef { key: "parametricShadows", label: "Shadows", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
+                </div>
+            }.into_any()
+        } else {
+            view! {
+                <div class="ed-curves-wrap">
+                    <div class="ed-curve-toolbar">
+                        <div class="ed-curve-ch">
+                            {[("rgb", "RGB"), ("red", "R"), ("green", "G"), ("blue", "B")].into_iter().map(|(val, lbl)| {
+                                view! {
+                                    <button
+                                        type="button"
+                                        class=move || if st.get().curves.active == val { "is-on" } else { "" }
+                                        on:click=move |_| st.update(|s| s.curves.active = val.to_string())
+                                    >{lbl}</button>
+                                }
+                            }).collect_view()}
+                        </div>
+                        <button type="button" class="ed-pick-add" title="Add control point" on:click=move |_| {
+                            let mut pts = active_pts();
+                            for (px, py) in [(0.25f32, 0.25f32), (0.75, 0.75), (0.35, 0.65), (0.65, 0.35)] {
+                                if !pts.iter().any(|p| (p.x - px).abs() < 0.05) {
+                                    pts.push(CurvePoint { x: px, y: py });
+                                    pts.sort_by(|a, b| a.x.total_cmp(&b.x));
+                                    set_pts(pts);
+                                    break;
+                                }
+                            }
+                        }>
+                            <Icon name="plus" size=12 />
+                        </button>
+                    </div>
+                    <div
+                        node_ref=box_ref
+                        class="ed-histogram"
+                        on:pointerdown=move |ev: web_sys::PointerEvent| {
+                            let Some(el) = box_ref.get() else { return; };
+                            let r = el.get_bounding_client_rect();
+                            let x = ((ev.client_x() as f64 - r.left()) / r.width().max(1.0)).clamp(0.0, 1.0) as f32;
+                            let y = (1.0 - (ev.client_y() as f64 - r.top()) / r.height().max(1.0)).clamp(0.0, 1.0) as f32;
+                            let mut pts = active_pts();
+                            if let Some(hit) = pts.iter().position(|p| (p.x - x).abs() < 0.06 && (p.y - y).abs() < 0.07) {
+                                drag_idx.set(Some(hit));
+                                let h: &web_sys::Element = &el;
+                                let _ = h.set_pointer_capture(ev.pointer_id());
+                            } else if !pts.iter().any(|p| (p.x - x).abs() < 0.04) {
+                                pts.push(CurvePoint { x: x.clamp(0.03, 0.97), y: y.clamp(0.03, 0.97) });
+                                pts.sort_by(|a, b| a.x.total_cmp(&b.x));
+                                set_pts(pts);
+                            }
+                        }
+                        on:pointermove=move |ev: web_sys::PointerEvent| {
+                            let Some(idx) = drag_idx.get() else { return; };
+                            let Some(el) = box_ref.get() else { return; };
+                            let r = el.get_bounding_client_rect();
+                            let x = ((ev.client_x() as f64 - r.left()) / r.width().max(1.0)).clamp(0.0, 1.0) as f32;
+                            let y = (1.0 - (ev.client_y() as f64 - r.top()) / r.height().max(1.0)).clamp(0.0, 1.0) as f32;
+                            let mut pts = active_pts();
+                            if let Some(slot) = pts.get_mut(idx) {
+                                slot.x = x;
+                                slot.y = y;
+                                set_pts(pts);
+                            }
+                        }
+                        on:pointerup=move |_| drag_idx.set(None)
+                        on:dblclick=move |_| set_pts(vec![CurvePoint { x: 0.0, y: 0.0 }, CurvePoint { x: 1.0, y: 1.0 }])
+                    >
+                        <canvas node_ref=hist_canvas_ref aria-hidden="true" />
+                        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                            <line class="ed-curve-diag" x1="0" y1="100" x2="100" y2="0" />
+                            <path class="ed-curve-line" d=path_d />
+                            {move || active_pts().into_iter().map(|p| view! {
+                                <circle
+                                    class="ed-curve-pt"
+                                    cx=format!("{:.2}", p.x * 100.0)
+                                    cy=format!("{:.2}", (1.0 - p.y) * 100.0)
+                                    r="2.4"
+                                />
+                            }).collect_view()}
+                        </svg>
+                    </div>
+                </div>
+            }.into_any()
+        }}
+    }
+}
+
+#[component]
+pub fn ColorMixerSection(st: RwSignal<EditorState>) -> impl IntoView {
+    view! {
+        <div class="ed-swatch-pill ed-mixer-dots">
+            {MIXER_CHANNELS.iter().enumerate().map(|(i, &(cname, chex))| view! {
+                <button
+                    type="button"
+                    title=cname
+                    class=move || if st.get().mixer_channel == i { "ed-swatch is-on" } else { "ed-swatch" }
+                    on:click=move |_| st.update(|s| {
+                        s.mixer_channel = i;
+                        s.point_color_hue = fotosk_dsp::MIXER_HUE_CENTERS[i] as f64;
+                    })
+                >
+                    <i style=format!("background:{chex}") />
+                </button>
+            }).collect_view()}
+        </div>
+        <div class="ed-caption-mini">
+            {move || format!("{} Channel · HSL Mixer", MIXER_CHANNELS.get(st.get().mixer_channel).map(|x| x.0).unwrap_or("Red"))}
+        </div>
+        <EdSlider
+            def=SliderDef { key: "mixerHue", label: "Hue", min: -100.0, max: 100.0, step: 1.0, bipolar: true }
+            value=Signal::derive(move || st.get().mixer[st.get().mixer_channel.min(7)].hue as f64)
+            variant="sel-hue"
+            on_change=move |v| st.update(|s| {
+                let idx = s.mixer_channel.min(7);
+                s.mixer[idx].hue = v as f32;
+            })
+        />
+        <EdSlider
+            def=SliderDef { key: "mixerSat", label: "Saturation", min: -100.0, max: 100.0, step: 1.0, bipolar: true }
+            value=Signal::derive(move || st.get().mixer[st.get().mixer_channel.min(7)].sat as f64)
+            variant="sel-sat"
+            on_change=move |v| st.update(|s| {
+                let idx = s.mixer_channel.min(7);
+                s.mixer[idx].sat = v as f32;
+            })
+        />
+        <EdSlider
+            def=SliderDef { key: "mixerLum", label: "Luminance", min: -100.0, max: 100.0, step: 1.0, bipolar: true }
+            value=Signal::derive(move || st.get().mixer[st.get().mixer_channel.min(7)].lum as f64)
+            variant="sel-lum"
+            on_change=move |v| st.update(|s| {
+                let idx = s.mixer_channel.min(7);
+                s.mixer[idx].lum = v as f32;
+            })
+        />
+        <div class="ed-caption-mini" style="margin-top:4px">"Point Color Range"</div>
+        <EdSlider
+            def=SliderDef { key: "pointRange", label: "Range", min: 0.0, max: 100.0, step: 1.0, bipolar: false }
+            value=Signal::derive(move || st.get().point_color_range)
+            variant="default"
+            on_change=move |v| st.update(|s| s.point_color_range = v)
+        />
+        <EdSlider
+            def=SliderDef { key: "pointShift", label: "Point Shift", min: -100.0, max: 100.0, step: 1.0, bipolar: true }
+            value=Signal::derive(move || st.get().point_color_hue_shift)
+            variant="default"
+            on_change=move |v| st.update(|s| s.point_color_hue_shift = v)
+        />
+    }
+}
+
+#[component]
+pub fn ColorGradingSection(st: RwSignal<EditorState>) -> impl IntoView {
+    let get_zone = move || {
+        let s = st.get();
+        match s.grade_zone {
+            0 => s.grade_shadows,
+            2 => s.grade_highlights,
+            _ => s.grade_midtones,
+        }
+    };
+
+    view! {
+        <div class="ed-subtabs">
+            {[(0usize, "Shadows"), (1, "Midtones"), (2, "Highlights")].into_iter().map(|(zi, lbl)| {
+                view! {
+                    <button
+                        type="button"
+                        class=move || if st.get().grade_zone == zi { "is-active" } else { "" }
+                        on:click=move |_| st.update(|s| s.grade_zone = zi)
+                    >{lbl}</button>
+                }
+            }).collect_view()}
+        </div>
+        <EdSlider
+            def=SliderDef { key: "gradeHue", label: "Hue °", min: 0.0, max: 360.0, step: 1.0, bipolar: false }
+            value=Signal::derive(move || get_zone().hue as f64)
+            variant="sel-hue"
+            on_change=move |v| st.update(|s| match s.grade_zone {
+                0 => s.grade_shadows.hue = v as f32,
+                2 => s.grade_highlights.hue = v as f32,
+                _ => s.grade_midtones.hue = v as f32,
+            })
+        />
+        <EdSlider
+            def=SliderDef { key: "gradeSat", label: "Saturation", min: 0.0, max: 100.0, step: 1.0, bipolar: false }
+            value=Signal::derive(move || get_zone().sat as f64)
+            variant="sel-sat"
+            on_change=move |v| st.update(|s| match s.grade_zone {
+                0 => s.grade_shadows.sat = v as f32,
+                2 => s.grade_highlights.sat = v as f32,
+                _ => s.grade_midtones.sat = v as f32,
+            })
+        />
+        <EdSlider
+            def=SliderDef { key: "gradeLum", label: "Luminance", min: -100.0, max: 100.0, step: 1.0, bipolar: true }
+            value=Signal::derive(move || get_zone().lum as f64)
+            variant="sel-lum"
+            on_change=move |v| st.update(|s| match s.grade_zone {
+                0 => s.grade_shadows.lum = v as f32,
+                2 => s.grade_highlights.lum = v as f32,
+                _ => s.grade_midtones.lum = v as f32,
+            })
+        />
+        <EdSlider
+            def=SliderDef { key: "gradeBlend", label: "Blending", min: 0.0, max: 100.0, step: 1.0, bipolar: false }
+            value=Signal::derive(move || st.get().grade_blending)
+            variant="default"
+            on_change=move |v| st.update(|s| s.grade_blending = v)
+        />
+        <EdSlider
+            def=SliderDef { key: "gradeBalance", label: "Balance", min: -100.0, max: 100.0, step: 1.0, bipolar: true }
+            value=Signal::derive(move || st.get().grade_balance)
+            variant="default"
+            on_change=move |v| st.update(|s| s.grade_balance = v)
+        />
+    }
+}
+
+#[component]
+pub fn MaskingSection(st: RwSignal<EditorState>) -> impl IntoView {
+    view! {
+        <div class="ed-mask-actions">
+            <button
+                type="button"
+                class="ed-tool-chip"
+                on:click=move |_| st.update(|s| {
+                    let idx = s.masks.len() + 1;
+                    s.masks.push(create_radial_mask(idx));
+                    s.selected_mask = Some(idx - 1);
+                })
+            >
+                <Icon name="maskRadial" size=13 />"+ Radial Mask"
+            </button>
+            <button
+                type="button"
+                class="ed-tool-chip"
+                on:click=move |_| st.update(|s| {
+                    let idx = s.masks.len() + 1;
+                    s.masks.push(create_linear_mask(idx));
+                    s.selected_mask = Some(idx - 1);
+                })
+            >
+                <Icon name="maskLinear" size=13 />"+ Linear Grad"
+            </button>
+        </div>
+
+        <div class="ed-mask-list">
+            {move || st.get().masks.into_iter().enumerate().map(|(mi, m)| {
+                let is_sel = move || st.get().selected_mask == Some(mi);
+                view! {
+                    <div class=move || if is_sel() { "ed-mask-card is-on" } else { "ed-mask-card" }>
+                        <button type="button" class="ed-mask-name" on:click=move |_| st.update(|s| s.selected_mask = Some(mi))>
+                            {m.name}
+                        </button>
+                        <button
+                            type="button"
+                            class="ed-mask-mini"
+                            title="Invert Mask"
+                            on:click=move |_| st.update(|s| if let Some(mm) = s.masks.get_mut(mi) { mm.invert = !mm.invert; })
+                        >
+                            {if m.invert { "Inv" } else { "Norm" }}
+                        </button>
+                        <button
+                            type="button"
+                            class="ed-mask-mini"
+                            title="Delete Mask"
+                            on:click=move |_| st.update(|s| {
+                                if mi < s.masks.len() { s.masks.remove(mi); }
+                                s.selected_mask = if s.masks.is_empty() { None } else { Some(0) };
+                            })
+                        >
+                            <Icon name="x" size=10 />
+                        </button>
+                    </div>
+                }
+            }).collect_view()}
+        </div>
+
+        {move || st.get().selected_mask.and_then(|mi| {
+            st.get().masks.get(mi).cloned().map(|m| view! {
+                <div class="ed-mask-sliders">
+                    <EdSlider
+                        def=SliderDef { key: "mExp", label: "Exposure", min: -100.0, max: 100.0, step: 1.0, bipolar: true }
+                        value=Signal::derive(move || st.get().masks.get(mi).map(|x| x.exposure as f64).unwrap_or(0.0))
+                        on_change=move |v| st.update(|s| if let Some(mm) = s.masks.get_mut(mi) { mm.exposure = v as f32; })
+                    />
+                    <EdSlider
+                        def=SliderDef { key: "mCon", label: "Contrast", min: -100.0, max: 100.0, step: 1.0, bipolar: true }
+                        value=Signal::derive(move || st.get().masks.get(mi).map(|x| x.contrast as f64).unwrap_or(0.0))
+                        on_change=move |v| st.update(|s| if let Some(mm) = s.masks.get_mut(mi) { mm.contrast = v as f32; })
+                    />
+                    <EdSlider
+                        def=SliderDef { key: "mClar", label: "Clarity", min: -100.0, max: 100.0, step: 1.0, bipolar: true }
+                        value=Signal::derive(move || st.get().masks.get(mi).map(|x| x.clarity as f64).unwrap_or(0.0))
+                        on_change=move |v| st.update(|s| if let Some(mm) = s.masks.get_mut(mi) { mm.clarity = v as f32; })
+                    />
+                    <EdSlider
+                        def=SliderDef { key: "mSat", label: "Saturation", min: -100.0, max: 100.0, step: 1.0, bipolar: true }
+                        value=Signal::derive(move || st.get().masks.get(mi).map(|x| x.saturation as f64).unwrap_or(0.0))
+                        on_change=move |v| st.update(|s| if let Some(mm) = s.masks.get_mut(mi) { mm.saturation = v as f32; })
+                    />
+                    <EdSlider
+                        def=SliderDef { key: "mFeather", label: "Feather", min: 5.0, max: 100.0, step: 1.0, bipolar: false }
+                        value=Signal::derive(move || st.get().masks.get(mi).map(|x| x.feather as f64).unwrap_or(50.0))
+                        on_change=move |v| st.update(|s| if let Some(mm) = s.masks.get_mut(mi) { mm.feather = v as f32; })
+                    />
+                    <div class="ed-caption-mini">{format!("{} · Center ({:.0}%, {:.0}%)", m.name, m.x1 * 100.0, m.y1 * 100.0)}</div>
+                </div>
+            })
+        })}
+    }
+}
+
+#[component]
+pub fn SnapshotsSection(st: RwSignal<EditorState>) -> impl IntoView {
+    let draft_name = RwSignal::new(String::new());
+    view! {
+        <div class="ed-snap-add">
+            <input
+                type="text"
+                class="input ed-snap-input"
+                placeholder="Snapshot name…"
+                prop:value=move || draft_name.get()
+                on:input=move |ev| draft_name.set(event_target_value(&ev))
+            />
+            <button
+                type="button"
+                class="ed-mini-pill"
+                on:click=move |_| st.update(|s| {
+                    let existing = s.snapshots.clone();
+                    let mut snap_copy = s.clone();
+                    snap_copy.snapshots.clear();
+                    if let Ok(json) = serde_json::to_string(&snap_copy) {
+                        let nm = draft_name.get_untracked().trim().to_string();
+                        let label = if nm.is_empty() { format!("Version {}", existing.len() + 1) } else { nm };
+                        s.snapshots.push(EditSnapshot { name: label, state_json: json });
+                        draft_name.set(String::new());
+                    }
+                })
+            >
+                "Save"
+            </button>
+        </div>
+        <div class="ed-snap-list">
+            {move || st.get().snapshots.into_iter().enumerate().map(|(si, snap)| {
+                let sjson = snap.state_json.clone();
+                view! {
+                    <div class="ed-snap-chip">
+                        <button
+                            type="button"
+                            class="ed-snap-apply"
+                            on:click=move |_| {
+                                let existing_snaps = st.get_untracked().snapshots;
+                                let mut restored = parse_saved_state(Some(&sjson));
+                                restored.snapshots = existing_snaps;
+                                st.set(restored);
+                            }
+                        >
+                            <Icon name="snapshot" size=12 />
+                            {snap.name}
+                        </button>
+                        <button
+                            type="button"
+                            class="ed-mask-mini"
+                            on:click=move |_| st.update(|s| {
+                                if si < s.snapshots.len() { s.snapshots.remove(si); }
+                            })
+                        >
+                            <Icon name="x" size=10 />
+                        </button>
+                    </div>
+                }
+            }).collect_view()}
+        </div>
+    }
+}

@@ -410,6 +410,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 name = "fotosk-core"
 version = "0.5.0"
 dependencies = [
+ "fotosk-dsp",
  "image",
  "jwalk",
  "libc",
@@ -418,6 +419,13 @@ dependencies = [
  "serde_json",
  "sha2",
  "xxhash-rust",
+]
+
+[[package]]
+name = "fotosk-dsp"
+version = "0.5.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
