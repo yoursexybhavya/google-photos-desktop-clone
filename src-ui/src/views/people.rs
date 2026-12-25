@@ -17,6 +17,23 @@ use crate::selection::{
 use crate::tauri::{format_comma_int, tauri_call, tauri_invoke, tauri_invoke_unit, tauri_listen};
 use crate::wasm_dsp::pack_justified_rows;
 
+const SUGGESTED_MATCH_THRESHOLD: f64 = 0.45;
+
+pub(crate) fn is_suggested_match(similarity: f64) -> bool {
+    similarity >= SUGGESTED_MATCH_THRESHOLD
+}
+
+pub(crate) fn face_match_badge(similarity: f64) -> Option<(i32, String)> {
+    if !similarity.is_finite() || similarity <= 0.0 {
+        return None;
+    }
+    let pct = (similarity.clamp(0.0, 1.0) * 100.0).round() as i32;
+    if pct <= 0 {
+        return None;
+    }
+    Some((pct, format!("{pct}% match")))
+}
+
 #[component]
 pub fn PeopleGridView(
     #[prop(into)] on_open_lightbox: Callback<(String, Vec<String>)>,
@@ -656,6 +673,13 @@ fn PersonDetailView(
                     .filter(|c| q.is_empty() || c.name.as_deref().unwrap_or("unnamed").to_lowercase().contains(&q))
                     .take(120)
                     .collect();
+                let suggested_ids: Vec<String> = list
+                    .iter()
+                    .filter(|c| is_suggested_match(c.similarity))
+                    .map(|c| c.cluster_id.clone())
+                    .collect();
+                let visible_ids: Vec<String> = list.iter().map(|c| c.cluster_id.clone()).collect();
+                let suggested_count = suggested_ids.len();
                 let id_batch = cid_batch.clone();
                 view! {
                     <div class="modal-backdrop" on:click=move |_| merge_picker_open.set(false)>
@@ -672,17 +696,74 @@ fn PersonDetailView(
                                 prop:value=move || merge_search.get()
                                 on:input=move |ev| merge_search.set(event_target_value(&ev))
                             />
+                            <div class="mp-controls-row">
+                                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                                    {(suggested_count > 0).then(|| {
+                                        let sids = suggested_ids.clone();
+                                        view! {
+                                            <button
+                                                type="button"
+                                                data-testid="merge-select-suggested-btn"
+                                                class="btn btn-sm"
+                                                on:click=move |_| {
+                                                    selected_merge_ids.update(|sel| {
+                                                        for id in &sids {
+                                                            sel.insert(id.clone());
+                                                        }
+                                                    });
+                                                }
+                                            >
+                                                {format!("Select Suggested ({suggested_count})")}
+                                            </button>
+                                        }
+                                    })}
+                                    <button
+                                        type="button"
+                                        data-testid="merge-select-visible-btn"
+                                        class="btn btn-sm btn-ghost"
+                                        on:click=move |_| {
+                                            let vids = visible_ids.clone();
+                                            selected_merge_ids.update(|sel| {
+                                                for id in &vids {
+                                                    sel.insert(id.clone());
+                                                }
+                                            });
+                                        }
+                                    >
+                                        "Select Visible"
+                                    </button>
+                                    {move || (!selected_merge_ids.get().is_empty()).then(|| view! {
+                                        <button
+                                            type="button"
+                                            class="btn btn-sm btn-ghost"
+                                            on:click=move |_| selected_merge_ids.set(HashSet::new())
+                                        >
+                                            "Clear"
+                                        </button>
+                                    })}
+                                </div>
+                                <span class="mp-selected-pill tnum">
+                                    {move || format!("{} selected", selected_merge_ids.get().len())}
+                                </span>
+                            </div>
                             <div class="mp-grid">
                                 {list.into_iter().map(|c| {
                                     let cid_t = c.cluster_id.clone();
                                     let cid_c = c.cluster_id.clone();
                                     let cid_s = c.cluster_id.clone();
                                     let is_sel = move || selected_merge_ids.get().contains(&cid_c);
+                                    let suggested = is_suggested_match(c.similarity);
+                                    let badge = face_match_badge(c.similarity).map(|(_, text)| text);
                                     view! {
                                         <button
                                             type="button"
                                             data-testid=format!("merge-candidate-{}", c.cluster_id)
-                                            class=move || if is_sel() { "mp-card is-selected" } else { "mp-card" }
+                                            class=move || match (is_sel(), suggested) {
+                                                (true, true) => "mp-card is-selected is-suggested",
+                                                (true, false) => "mp-card is-selected",
+                                                (false, true) => "mp-card is-suggested",
+                                                (false, false) => "mp-card",
+                                            }
                                             on:click=move |_| selected_merge_ids.update(|s| {
                                                 if !s.insert(cid_t.clone()) { s.remove(&cid_t); }
                                             })
@@ -694,7 +775,10 @@ fn PersonDetailView(
                                                 {c.cover_face_url.map(|u| view! { <img src=u loading="lazy" alt="" /> })}
                                             </div>
                                             <div class="mp-name truncate">{c.name.unwrap_or_else(|| "Unnamed".to_string())}</div>
-                                            <div class="muted tnum" style="font-size:11px">{format!("{} faces", c.face_count)}</div>
+                                            <div class="mp-meta tnum">{format!("{} faces", c.face_count)}</div>
+                                            {badge.map(|b| view! {
+                                                <span class="mp-badge tnum" data-testid=format!("merge-match-pct-{}", c.cluster_id)>{b}</span>
+                                            })}
                                         </button>
                                     }
                                 }).collect_view()}
@@ -715,7 +799,12 @@ fn PersonDetailView(
                                             on_updated.run(None);
                                         });
                                     }
-                                >"Merge Selected"</button>
+                                >
+                                    {move || {
+                                        let n = selected_merge_ids.get().len();
+                                        if n > 0 { format!("Merge Selected ({n})") } else { "Merge Selected".to_string() }
+                                    }}
+                                </button>
                             </div>
                         </div>
                     </div>
@@ -753,5 +842,25 @@ fn PersonDetailView(
                 }
             })}
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn face_match_badge_formats_valid_similarity_and_ignores_zero() {
+        assert_eq!(face_match_badge(0.916), Some((92, "92% match".to_string())));
+        assert_eq!(face_match_badge(1.04), Some((100, "100% match".to_string())));
+        assert_eq!(face_match_badge(0.0), None);
+        assert_eq!(face_match_badge(-0.15), None);
+    }
+
+    #[test]
+    fn is_suggested_match_uses_expected_threshold() {
+        assert!(!is_suggested_match(0.449));
+        assert!(is_suggested_match(0.45));
+        assert!(is_suggested_match(0.88));
     }
 }

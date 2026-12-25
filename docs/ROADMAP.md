@@ -1,110 +1,77 @@
-# FOTOSK — Multi-Phase Product & Engineering Roadmap
+# FOTOSK — Master Phased Plan, Feature Inventory & User Preferences
 
-**Baseline:** Original Phases 0–9 (`IMPLEMENTATION_PLAN.md`) are complete (`docs/checkpoints/PHASE_0_STATUS.md` through `PHASE_9_STATUS.md`).  
-**Architecture:** Electron 45 + React 19 + TypeScript + Vite + SQLite WAL (`library.sqlite` with R-Tree & FTS5, `vectors.sqlite` with `sqlite-vec` MobileCLIP-S2) + native Swift helper (`native/macos/`, Apple Vision / CoreML / ImageIO / AVFoundation / DiskArbitration) + Windows Python/ONNX parity (`native/windows/`).  
-**Non-Negotiable Invariants:**
-1. **Zero Source Drive Mutation:** `/Users/krishnajangid/Pictures/iPhone Photos` and `/Volumes/Photos/Google Photos Organized` are strictly read-only. All indexes, caches, albums, edits, and metadata overrides live solely under `~/Library/Application Support/GooglePhotosClone/`.
-2. **Offline-First & Fast:** Local SSD caches (`grid` 256px, `preview` 1600px, `fullview` 2400px, `faces`) keep browsing, search, people, places, copy, and export functional even when external drives are disconnected.
-3. **Token-Conscious Delivery:** Execute in scoped sub-phases (`<= 10` modified source files per batch) with mandatory typecheck, build, and automated unit + CDP E2E verification gates between batches.
+> **Current Status:** **PAUSED — Awaiting User Confirmation** before starting Phase 1 implementation.  
+> **Active Codebase Baseline:** Commit `da97793` (`v0.5.0`) — Pure-Rust Desktop Architecture (`src-tauri` + `fotosk-core` + `fotosk-ffi` + `fotosk-wasm` + `src-ui` Leptos CSR WASM + macOS Swift Neural Engine Helper + Windows `fotosk-win-helper`).  
+> **Previous Completed History:** Original Phases 0–9 (`IMPLEMENTATION_PLAN.md` & `docs/checkpoints/`) plus Pure-Rust & Smoked Crystal upgrades are recorded below and in persistent `claude-mem` observations (`#90`–`#203`).
 
 ---
 
-## Phase 1 — Critical Bug Fixes (R2–R6 + Full-App Audit) & Apple Photos Native Overhaul
+## 1. Non-Negotiable Architecture & Workflow Rules
 
-*Goal: Eliminate classification/count/occlusion/layout defects and replace generic dark UI & animations with native macOS Photos (`Photos.app`) design sensibilities.*
-
-### 1A. Backend, Classification Hygiene, Audit & IPC Foundations *(Milestone M1)*
-- **R5 Vision Classification & DB Cleanup:**
-  - Replace substring `lower.contains("text")` matching in `native/macos/Sources/VisionAiEngine.swift` (which matched `"textile"` on 902+ items) with exact lowercase identifier sets (`receiptKeys`, `screenshotKeys`, `documentKeys`) and scene/people/face suppression (`VNDetectFaceRectanglesRequest` + OCR `>= 30` char verification).
-  - Separate `screenshot` (`docType = "screenshot"`, `isDocument = false`) from documents across `VisionAiEngine.swift`, `src/main/ipc/search-ipc.ts`, `src/main/ai/cli-adapters.ts`, and `src/main/utils/smart-collections.ts` (never marking `media_type = 'video'` as `is_document = 1` or letting polluted `is_document = 1` stay sticky).
-  - Bump `SCHEMA_VERSION = 2` (`src/main/db/database.ts`, `schema.sql`) with `idx_faces_cluster`/`idx_faces_media` indices and an idempotent, transactional V2 cleanup scrubbing false-positive document flags without touching genuine receipts/documents/screenshots, albums, faces, or locations.
-- **R5 Explore Exact SQL Queries, Suggested Albums & RAG Fix (`src/main/ipc/ai-org-ipc.ts`, `contact-sheets.ts`):**
-  - Add `ai:get-category-items` (`getExploreCategoryItems`) sharing exact SQL predicates with `buildExploreSummary` (`is_trashed = 0 AND is_archived = 0 AND is_hidden_companion = 0`) so `card.count === totalCount === items.length`.
-  - Unify `Screenshots` (`is_screenshot = 1 OR doc_type = 'screenshot'`), filter abstract Vision taxonomy hypernyms (`structure`, `material`, `wood processed`, `textile`, `conveyance`, `portal`, `housewares`, `tool`, `machine`, `clothing`, `adult`, `people`, etc.) while keeping meaningful scene tags (`sunset`, `cake`, `food`, `sari`, `flower`, `beach`, `mountain`, `child`), remove the `40`-ID cap in `suggestedAlbums`, and fix `capture_ts_utc * 1000` ms->Date bug.
-- **Full-App Audit Fixes (`places-ipc.ts`, `people-ipc.ts`, `timeline-ipc.ts`):**
-  - Disambiguate `getCityItems` by optional `region` (`COALESCE(m.place_region, '') = ?`) + GPS non-null check + real `stack_count`.
-  - Filter `is_hidden_companion = 0` + real `stack_count` in `getPersonMedia`; filter `is_trashed = 0` in `refreshClusterSummaryAndFts` and sync `person_clusters.face_count` on `timeline:set-trashed`.
-- **R2 Lightbox Actions IPCs (`timeline-ipc.ts`, `albums-ipc.ts`, `folder-exporter.ts`, `preload/index.ts`, `platform-bridge.ts`):**
-  - Add `media:copy-image` (`clipboard.writeImage`, supporting online originals, HEIC/RAW/rotated/video conversion, and offline cached preview fallback).
-  - Add `media:download-item` (`showSaveDialog` + APFS `cp -c -p` / safe copy + cached fallback, honoring `FOTOSK_E2E_SAVE_PATH` & `FOTOSK_E2E_EXPORT_DIR` test hooks).
-  - Add `media:reveal-in-finder` (`shell.showItemInFolder`).
-
-### 1B. Native Apple Photos Chrome, Custom Icon, Themes & Motion *(Milestone M2)*
-- **R3 Custom FOTOSK Icon:** Replace the generic 4-dot blue SVG in the sidebar header with bundled `resources/icon.png` (`data-testid="app-brand-icon"`).
-- **R4 Apple Photos Shell & Design Tokens (`src/main/index.ts`, `styles.css`, `App.tsx`, `icons.tsx`):**
-  - Unified macOS `hiddenInset` vibrancy sidebar (`backdrop-filter`), remove redundant top header bar, adopt neutral macOS charcoal (`#1c1c1e`) & alabaster (`#ffffff`/`#f5f5f7`) palettes with Apple System Blue (`#0a84ff`/`#007aff`), SF Pro typography (`-apple-system`), tabular numerals, and critically damped motion (`cubic-bezier(0.22, 1, 0.36, 1)`) respecting `prefers-reduced-motion`.
-  - Remove generic `.stagger` overshoot animations; fix `.lb-btn` flex alignment and `.maplibregl-marker-covered` occlusion CSS.
-
-### 1C. Lightbox Actions, Alignment & Explore/Timeline Polish *(Milestone M3)*
-- **R2 Lightbox & Inspector (`LightboxModal.tsx`, `InfoPanel.tsx`):**
-  - Expose direct Copy Image, Download/Export, and Location quick-action buttons with non-overlapping vertical/horizontal alignment and theme-aware Inspector (`InfoPanel`).
-- **R5 View Routing & Consistency (`ExploreView.tsx`, `TimelineView.tsx`, `AskPhotosView.tsx`, `UtilitiesView.tsx`):**
-  - Route Explore category cards to exact SQL `ai:get-category-items` results; add Smart Album creation toast; enable cross-bucket Timeline Lightbox navigation; wire `onMutated` callbacks on `AskPhotosView` and `PlacesMapView` drawers; verify Utilities alignment.
-
-### 1D. 3D Globe Back-Side Occlusion & Hit-Testing *(Milestone M4)*
-- **R6 3D Horizon Culling (`PlacesMapView.tsx`):**
-  - Compute 3D spherical dot-product horizon visibility against camera center before `declusterForScreen`, sync markers via `move` RAF, enforce `opacityWhenCovered: 0` / `.maplibregl-marker-covered` (`opacity: 0; pointer-events: none`), block hover/click hit-testing on far-side pins (e.g., India hidden when rotated to South America), and remove dead `PlacesDirectoryView.tsx`.
+1. **Rust-First Speed Mandate:** Rust is the primary language across core DSP, SQLite/vector search, indexing, media server, sync, and UI (`src-ui/`, `src-tauri/`, `fotosk-core`, `fotosk-wasm`, `fotosk-win-helper`). Other tools/binaries (e.g., `rclone` for cloud protocols, Apple Vision/CoreML Swift helper on macOS) are orchestrated by Rust only where native hardware/protocol reach requires it—never compromising launch speed (`~24 ms` smoke boot) or responsiveness.
+2. **Strict Source Drive Read-Only Guarantee:** External drives (`/Volumes/Movies`, `/Volumes/Photos`, etc.) and phone imports never modify, delete, or corrupt original files unless explicit user actions (verified copy/organize) are triggered. Indexes, previews, caches, edits, and overrides live strictly under `~/Library/Application Support/GooglePhotosClone/` (with strict cache LRU size caps).
+3. **Simultaneous macOS + Windows Parity:** Every Rust core/UI change maintains Windows cross-compilation parity (`x86_64-pc-windows-gnu` for `src-tauri` and `fotosk-win-helper`), unless the user asks to defer Windows runtime testing.
+4. **Live Verification & No Unfinished Work:** Every phase requires `npm run typecheck`, `npm run test:rust`, Windows cross-check, macOS packaging (`/Applications/FOTOSK.app`), `npm run smoke`, and `GPHOTOS_UI_AUDIT=1` WKWebView layout/screenshot inspection (`0` overlaps/clipping/broken images) before committing/pushing to `origin/main`.
 
 ---
 
-## Phase 2 — Apple Photos & Google Photos Library, Inspector & Discovery Parity *(Milestone M5)*
+## 2. User Likes, Finalized Design & Dislikes Ledger
 
-*Goal: Match core day-to-day browsing, filtering, metadata editing, and keyboard ergonomics of macOS Photos.app and Google Photos.*
+### What the User Likes & Finalized
+- **UI/UX Design System ("Smoked Crystal" & "Frosted Alabaster"):** Floating translucent frosted-glass islands (`12–14px` viewport inset, double-bezel `--fc-hairline` + specular `--fc-rim`, `--fc-glass-blur-strong`) over full-bleed media edges, Platinum pill primary CTAs (`#f7f7f4` dark / `#17191d` light), and movable islands (`Alt+1..6`, free drag + magnetic edge snap). *Must stay consistent — do not replace FOTOSK UI/UX with Adobe Lightroom chrome.*
+- **Full-Bleed Symmetric Timeline Canvas:** Photos flow edge-to-edge (`3px` gutters symmetrically left, right, top, and bottom) directly behind the floating Top Control Capsule and bottom Smart Scan Dock with eager tile loading.
+- **Algorithmic Proportional Year Scrubber:** Years spaced mathematically by `l.top / max_scroll` (dominant multi-row years win tight clusters, crisp non-colliding micro-notches between them, trailing undated anchor at bottom) paired with an attached 1:1 synchronized vertical scroll thumb (`.fc-scrub-rail` / `.fc-scrub-thumb`), `ns-resize` scrub interaction, and cursor-aligned date tooltip.
+- **Apple & Google Photos Selection & Navigation:** Dedicated `Select` mode toggle pill, rubber-band marquee drag selection, `Shift+Click` range selection, and full keyboard shortcuts (`Space`, Arrows, `F`, `Cmd+C`, `Cmd+I`, `Cmd+R`, `?`).
+- **One-Click Background Pipelines with Cancelable Progress:** Unified **Smart Scan Library** dock (`Drives -> Scenes -> Faces -> Dupes`) with real-time progress bar and Stop button that continues seamlessly across tab switches, plus automatic background sync when external drives or iPhones plug in.
+- **Merge Picker & People Tools:** Batch multi-select merging (`Select groups to merge at once`) **with per-candidate cosine similarity match percentage (`XX% match`)** and smart suggestion filtering.
+- **Creator & Community Features:** Buy Me a Coffee creator support (`https://buymeacoffee.com/yoursexybhavya`), built-in Bug Reporting with screenshot/video upload and temporary-email protection, and `rclone`-backed multi-cloud connectivity (Option B).
 
-- **Library Browsing Levels & Grid Modes:**
-  - Segmented `Years | Months | Days | All Photos` switcher (`TimelineView.tsx`) aggregating SQLite date buckets cleanly for 25k+ items.
-  - Square (`1:1`) vs. Aspect Ratio (`ar`) grid toggle + Filter menu (`All Items`, `Favorites`, `Photos`, `Videos`, `Screenshots`, `Documents`).
-- **Places Mode Switcher:**
-  - Segmented `Map | Satellite | Grid` pill in `PlacesMapView.tsx` switching vector basemap, satellite imagery, and full-width place grid cleanly.
-- **Non-Destructive Editable Metadata & HUD Inspector:**
-  - Editable Title, Caption/Description, Keywords, and Date/Time offset persisted in SQLite (`media_items` / `ai_annotations` + FTS5 index) without touching read-only source files.
-  - `Cmd+I` floating HUD / docked Inspector + `Reveal in Finder` action button.
-- **Keyboard Shortcuts & Structured Search:**
-  - `Space` (open/close Lightbox), `Left/Right` (navigate), `F` (Favorite), `Cmd+C` (Copy Image), `Cmd+I` (Toggle Info), `Cmd+Shift+E` (Download/Export), `Delete`/`Backspace` (Move to Trash).
-  - Structured search prefixes (`person:`, `place:`, `type:video|photo|screenshot|receipt`, `year:YYYY`) parsed into SQL + FTS5 filters before semantic RRF fusion.
-
----
-
-## Phase 3 — Smart Albums, Privacy & People Intelligence
-
-*Goal: Power-user organization, privacy locking, and complete People management.*
-
-- **Smart Albums Engine:**
-  - Rule builder UI + live SQL evaluator backed by `albums.is_smart = 1` and `albums.smart_rule_json` (combining person, place, media type, camera, date range, favorite, and AI tag predicates).
-- **Touch ID Locked `Hidden` & `Recently Deleted`:**
-  - `is_hidden` collection + Touch ID (`LAContext` in `native/macos/`) / macOS keychain fallback gate for `Hidden` and `Recently Deleted`; 30-day auto-purge schedule + explicit `Empty Trash` confirmation.
-- **People Face Overlay & Merge Undo:**
-  - Interactive bounding-box overlay (`faces.bbox_norm_json`) inside Lightbox (`Click to Name` / reassign unknown faces directly from photo view), favorite person pinning to top, and Undo Merge UI using `cluster_merges.undone_at`.
+### What the User Explicitly Dislikes / Banned Regressions
+- **Generic Flat / "AI-ish" UI or Unstyled Legacy Panels:** Legacy flat dark toolbars, solid black edge-glued drawers, bright yellow `Done` buttons inside Photo Editor, and unstyled sub-settings/modals (`Drives`, `Info Drawer`, `Diagnostics`, `Offline AI Setup`, `Vault Setup`).
+- **Misaligned or Deformed Icons:** Asymmetric `"heart"` SVG path, offset `"compare"` circle glyph, and unevenly centered pill buttons.
+- **Silent Feature Regressions During Rewrites:** Removing previously built helpers such as the **face similarity match `%` (`XX% match`)** in `Select groups to merge at once` (currently dropped in [src-ui/src/views/people.rs](../../src-ui/src/views/people.rs) even though [src-tauri/src/commands_people.rs](../../src-tauri/src/commands_people.rs) already computes & sorts `similarity`).
+- **Artificial Black Bands, Scrollbar Gutters & Blocked Cursors:** Dead bottom/right strips cutting off the grid, native scrollbars stealing grid gutter symmetry, blocking spinning wait cursors instead of progress bars, and `loading="lazy"` blank tiles after jumps.
+- **Duplicates Cache Polluters:** Never index `_Exact Duplicates Archive`, `.Trashes`, `.fotosk-cache`, or offline cache previews as duplicate media items.
 
 ---
 
-## Phase 4 — Non-Destructive Photo & Video Editor
+## 3. Completed Features Inventory (`v0.1.0` → `v0.5.0`, Commit `da97793`)
 
-*Goal: Full non-destructive editing stored in SQLite, baked only upon explicit export.*
-
-- **Edit Recipe Schema:** New `media_edits` table (`adjustments_json`, `crop_json`, `filter_id`, `updated_at`) — source originals stay untouched.
-- **Adjustments & Live Preview:** Crop/Straighten/Rotate/Flip, Light (Exposure, Brilliance, Highlights, Shadows, Contrast, Brightness), Color (Saturation, Vibrance, Warmth, Tint), B&W, Auto-Enhance, and Apple-style Preset Filters rendered at 60fps via WebGL2 / CSS filters with press-and-hold `M` (`Compare Original`).
-- **Edit Clipboard & Export Baking:** `Copy Edits` / `Paste Edits`, `Revert to Original`, and CoreImage/`ffmpeg` export pipeline offering `Export Modified` vs. `Export Unmodified Original`, plus Video `Export Still Frame` and Live Photo still extraction.
+- **Core Pure-Rust Engine (`native/rust` + `src-tauri` + `fotosk-wasm`):** Parallel directory walking, XXH3-128 partial + SHA-256 full hashing, APFS copy-on-write clone, pHash perceptual clustering, 512-d vector cosine similarity, FTS5 strict `AND` search + structured prefixes (`person:`, `place:`, `type:`, `year:`), 3D horizon-culled offline Satellite Globe + 172k cities gazetteer, non-destructive `editor_dsp.rs` foundation, justified WASM packing, strict SSD LRU cache pruning (`256 MB`–`2 GB`), and native single-file packaging (~606 MB bundle including CoreML/basemap/icons).
+- **UI & System Experience (`src-ui`):** Smoked Crystal (dark) + Frosted Alabaster (light) themes, movable top/side/bottom floating islands with spring physics (`crystal_motion.rs`), responsive 2-column non-destructive Duplicates manager, Touch ID / Windows Hello + salted PBKDF2 passcode Hidden Vault, iPhone USB + External Drive organizer & exporter, Offline AI (`Ollama` auto-recommender + Keychain-backed Gemini/OpenAI/Anthropic), live WKWebView self-audit harness, and Windows pure-Rust helper (`fotosk-win-helper` + ONNX Runtime).
 
 ---
 
-## Phase 5 — Memories, Slideshows & Cross-Platform Parity
+## 4. Active Phased Execution Plan *(PAUSED — Start Only When User Says)*
 
-*Goal: Automated storytelling and complete macOS/Windows parity.*
+### Phase 1 — Icon Alignment + Smoked Crystal Liquid UI Unification + Face Match `%` Restoration
+*Status: Design Question Pending (`Approach 1` Floating Crystal Islands vs Docked Strips) -> Then Spec -> Implement.*
+1. **Restore Missing Face Recognition Match Percentage Badge *(Newly Added Bug)*:**
+   - Surface `{pct}% match` badge clearly on every candidate card inside `Select groups to merge at once` ([src-ui/src/views/people.rs](../../src-ui/src/views/people.rs), backed by existing `MergeCandidateRecord.similarity` in [src-tauri/src/commands_people.rs](../../src-tauri/src/commands_people.rs)).
+   - Restore **`Select Suggested (>= 45% match)`** / `Select Visible` / `Clear` batch helpers in the Merge Picker so unnamed face clusters can be reviewed & merged effortlessly at a glance.
+   - Audit adjacent People workflows (Person Detail, Merge Confirm, Face Suggestions) so similarity percentages never silently disappear again.
+2. **Fix Misaligned & Deformed SVG Icons:**
+   - Replace the asymmetric `"heart"` path in [src-ui/src/icons.rs](../../src-ui/src/icons.rs) with a geometrically symmetric Bezier heart centered cleanly around `x=12`.
+   - Fix the top-left `"compare"` before/after icon and optical flex centering across `.ed-icon-capsule` (`•••`, `(i)`, `♥`, `↻`, `🪄`), `.ed-left-tools`, and Lightbox action pills.
+3. **Unify Smoked Crystal / Frosted Alabaster Liquid UI Across All Sub-Views, Editor, Lightbox & Settings:**
+   - Restyle `PhotoEditor` (`Adjust | Filters | Crop | Tools`), Lightbox toolbar & floating Info Drawer, Diagnostics modal, Offline AI Setup modal, Hidden Vault Passcode Setup, Timeline popovers, Shortcuts/Slideshow modals, and Utilities cards with matching floating crystal bezels, translucent backdrop blur, and Platinum CTAs (replacing legacy flat dark bars & yellow `Done` button).
 
-- **Local Memories Generator:** Zero-cloud "On This Day", multi-day Trips (geo + temporal clustering), and People spotlights honoring `person_clusters.hide_mode`.
-- **Slideshow Player:** Fullscreen playback with subtle Ken Burns pan/zoom (disabled when `prefers-reduced-motion: reduce`), configurable pacing, and keyboard controls.
-- **Windows Worker Parity:** Mirror new Vision suppression, Touch ID/credential gate abstraction, and CoreImage/ffmpeg edit-baking contracts in `native/windows/worker/`.
+### Phase 2 — Adobe Lightroom-Parity Non-Destructive Edit Engine (Rust DSP + Smoked Crystal UI)
+*Reverse-engineer `/Applications/Adobe Lightroom.app/Contents/Resources/LrDevelopController.lua`, `CameraProfiles/`, and `LensProfiles/` while keeping FOTOSK's Smoked Crystal UI/UX.*
+1. **Develop Header & Workflow Tools:** `Auto | B&W | HDR` modes, Color Profile selector, Copy/Paste Edit Settings across photos, Snapshots/Versions history, Interactive Before/After split & hold-to-compare, and scrollable bottom Filmstrip inside Editor.
+2. **Full Parametric Rust DSP Engine (`fotosk-core/src/editor_dsp.rs` + WebGL/WASM live 60fps preview):**
+   - **Light:** Exposure, Contrast, Highlights, Shadows, Whites, Blacks + **Point & Parametric Tone Curve** (RGB, Red, Green, Blue channels).
+   - **Color:** Temp, Tint, Vibrance, Saturation + **8-Channel Color Mixer (HSL)**, **Point Color**, & **Color Grading** (Shadows / Midtones / Highlights / Blending / Balance color wheels).
+   - **Effects:** Texture, Clarity, Dehaze, Post-Crop Vignette (Amount, Midpoint, Roundness, Feather), Film Grain (Amount, Size, Roughness).
+   - **Detail:** Sharpening (Amount, Radius, Detail, Masking) & Noise Reduction (Luminance + Color NR with Detail/Contrast/Smoothness).
+   - **Optics, Lens Blur & Geometry/Tools:** Chromatic Aberration / Lens Distortion / Vignette correction toggles, simulated depth Lens Blur (Amount, Bokeh Shape, Focal Range), Healing / Spot Removal / Red-Eye / Brush & Radial Masking layers, plus full Crop/Straighten/Geometry perspective transforms.
 
----
+### Phase 3 — Snapseed Looks & Discover Presets Suite
+*Authentic look & preset pipeline modeled from your iPhone Snapseed reference screenshots inside Smoked Crystal UI.*
+1. **`MY LOOKS` System:** `Current`, `Last edits`, `+ Save as Look` custom user presets saved in SQLite, `Customise` stacked edit-layer inspector/reordering, and Look recipe Export/Share.
+2. **`DISCOVER` Curated Looks:** Built-in high-craft look recipes matching your iPhone reference (`Golden Glow`, `Vintage Glow`, `Venice`, `Portrait`, `Smooth`, `Pop`, `Accentuate`, `Faded Glow`, `Morning`, `Fine Art`, `Noir`, `Silhouette`) with smooth Smoked Crystal preview transitions and live strength slider.
 
-## Verification Matrix
-
-| Gate | Command / Method | Pass Criteria |
-|---|---|---|
-| Native Swift Helper | `swift build -c release --package-path native/macos && npm run build:helper` | Zero errors; release + debug binaries updated |
-| Typecheck & Bundle | `npm run typecheck && npm run build` | Zero TypeScript or Vite bundling errors |
-| Backend & Audit Tests | `npm run test:db && npm run test:location && npm run test:phase4 && npm run test:phase5 && npm run test:phase6 && npm run test:phase7a && npm run test:phase7b` | All suites exit `0` |
-| Source Integrity | `npm run test:readonly` | `sourceMutations === 0` on source folders |
-| E2E Suite (CDP) | `ELECTRON_RUN_AS_NODE=1 ./node_modules/.bin/electron tests/e2e_suite/.build/runner.cjs --tier=1,2,3,4` | 100% pass with isolated `GPHOTOS_DATA_DIR` |
-| Live App Verification | `npm run package:mac` + launch `/Applications/FOTOSK.app` | Visual & CDP parity with `Photos.app` |
+### Phase 4 — Multi-Cloud & Online Drives Settings (`rclone`-Backed in Rust)
+*Confirmed User Selection: Option B (`rclone` managed by Rust for multi-cloud breadth without sacrificing speed).*
+1. **Cloud & Online Drives Settings Section:** Clean Smoked Crystal settings hub inside **Drives & Devices** / Settings allowing users to connect, authenticate, toggle, and monitor multiple cloud accounts simultaneously (Google Drive, OneDrive, Dropbox, Mega, Box, pCloud, S3/R2, WebDAV/Nextcloud, Proton Drive, etc.) via a lightweight managed `rclone` sidecar (`rclone rc` daemon / fast JSON RPC controlled from `src-tauri`).
+2. **Non-Destructive Cloud Indexing & On-Demand Streaming:** Fast metadata listing, disk-capped thumbnail caching, `cloud://` streaming/export integration in `media_server.rs`, clear online/offline drive indicators, and multi-account credential safety via macOS Keychain / Windows Credential Manager.

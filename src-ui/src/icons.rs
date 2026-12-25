@@ -19,7 +19,7 @@ pub fn Icon(
         "moon" => r#"<path d="M20 13.5A8 8 0 1 1 10.5 4 6.5 6.5 0 0 0 20 13.5z"/>"#,
         "pulse" => r#"<path d="M3 12h4l2.5-7 5 14 2.5-7H21"/>"#,
         "plus" => r#"<path d="M12 5v14M5 12h14"/>"#,
-        "heart" => r#"<path d="M12 20s-7-4.5-9.2-9C1.3 8 2.6 4.8 5.8 4.8c2 0 3.2 1.3 4.2 2.6 1-1.3 2.2-2.6 4.2-2.6 3.2 0 4.5 3.2 3 6.2C19 15.5 12 20 12 20z"/>"#,
+        "heart" => r#"<path d="M12 20.2C12 20.2 4 15.1 4 9.2A4.4 4.4 0 0 1 12 6.8a4.4 4.4 0 0 1 8 2.4c0 5.9-8 11-8 11z"/>"#,
         "archive" => r#"<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4"/>"#,
         "trash" => r#"<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>"#,
         "x" => r#"<path d="M6 6l12 12M18 6 6 18"/>"#,
@@ -81,9 +81,9 @@ pub fn Icon(
         "filterLines" => r#"<path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2.1" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="2.1" fill="currentColor" stroke="none"/><circle cx="8" cy="17" r="2.1" fill="currentColor" stroke="none"/>"#,
         "ellipsis" => r#"<circle cx="5.5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.6" fill="currentColor" stroke="none"/>"#,
         "share" | "export" => r#"<path d="M12 3.5v11"/><path d="M8.4 6.9L12 3.3l3.6 3.6"/><path d="M7 10.5H5.8A1.8 1.8 0 0 0 4 12.3v6.4A1.8 1.8 0 0 0 5.8 20.5h12.4a1.8 1.8 0 0 0 1.8-1.8v-6.4a1.8 1.8 0 0 0-1.8-1.8H17"/>"#,
-        "rotateCw" => r#"<path d="M20 11.5a8 8 0 1 0-2.2 6"/><path d="M20 5.5v6h-6"/>"#,
+        "rotateCw" => r#"<path d="M20 12a8 8 0 1 1-2.34-5.66L20 8.5"/><path d="M20 3.8v4.7h-4.7"/>"#,
         "wand" => r#"<path d="M4.5 19.5l9.4-9.4"/><path d="M15.4 4.2l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z"/><path d="M19.6 13.4l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6z"/><path d="M7.4 3.6l.5 1.2 1.2.5-1.2.5-.5 1.2-.5-1.2-1.2-.5 1.2-.5z"/>"#,
-        "compare" => r#"<circle cx="12" cy="12" r="8.6"/><rect x="7.6" y="7.6" width="8.8" height="8.8" rx="2"/><path d="M12 7.6v8.8"/><path d="M7.6 12h4.4"/>"#,
+        "compare" => r#"<rect x="4" y="4.5" width="16" height="15" rx="3"/><path d="M12 2.5v19"/><path d="M6.8 9.2h3M6.8 12h3M6.8 14.8h2.2"/>"#,
         "colorWheel" => r#"<circle cx="12" cy="12" r="8.6"/><path d="M12 3.4v8.6l7.4 4.3M12 12L4.6 16.3M12 12l7.4-4.3"/>"#,
         "halfCircle" => r#"<circle cx="12" cy="12" r="8.6"/><path d="M12 3.4a8.6 8.6 0 0 1 0 17.2z" fill="currentColor" stroke="none"/>"#,
         "dropper" => r#"<path d="M14.8 3.8a2.4 2.4 0 0 1 3.4 3.4l-2 2 1 1-1.6 1.6-4.6-4.6L12.6 5.6l1 1z"/><path d="M11.4 8.4L4.6 15.2V19h3.8l6.8-6.8"/>"#,
@@ -118,6 +118,7 @@ pub fn Icon(
             stroke-linecap="round"
             stroke-linejoin="round"
             class=class
+            style="display:block;flex-shrink:0"
             aria-hidden="true"
             focusable="false"
             inner_html=inner
