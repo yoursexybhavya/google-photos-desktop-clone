@@ -1,5 +1,6 @@
 pub mod cache_manager;
 pub mod commands_ai;
+pub mod commands_cloud;
 pub mod commands_drives;
 pub mod commands_people;
 pub mod commands_places;

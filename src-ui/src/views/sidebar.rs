@@ -48,6 +48,7 @@ pub fn AppleSidebar(
     on_diagnostics: Callback<()>,
     on_show_shortcuts: Callback<()>,
     on_show_setup: Callback<()>,
+    #[prop(optional)] on_open_cloud: Option<Callback<()>>,
 ) -> impl IntoView {
     let volumes = RwSignal::new(Vec::<VolumeRecord>::new());
     let util_open = RwSignal::new(false);
@@ -56,6 +57,7 @@ pub fn AppleSidebar(
 
     let hidden_lock = use_context::<RwSignal<HiddenLockStatus>>()
         .unwrap_or_else(|| RwSignal::new(HiddenLockStatus::default()));
+    let drives_sub_tab = use_context::<RwSignal<&'static str>>();
 
     let on_snap = Callback::new(move |(slot, _pos): (Slot, Pos)| {
         rail_slot.set(slot);
@@ -359,7 +361,15 @@ pub fn AppleSidebar(
                                 "fc-ring fc-drive__ring"
                             };
                             view! {
-                                <button type="button" class="fc-drive" on:click=move |_| go_sec(NavSection::Drives, false) title=title>
+                                <button
+                                    type="button"
+                                    class="fc-drive"
+                                    on:click=move |_| {
+                                        if let Some(tab) = drives_sub_tab { tab.set("library"); }
+                                        go_sec(NavSection::Drives, false);
+                                    }
+                                    title=title
+                                >
                                     <span class="fc-drive__icon"><Icon name="drives" size=14 /></span>
                                     <span class="fc-drive__text">
                                         <span class="fc-drive__name">{vol.display_name}</span>
@@ -386,11 +396,44 @@ pub fn AppleSidebar(
                         <button
                             type="button"
                             data-testid="nav-drives"
-                            class=move || if section.get() == NavSection::Drives { "fc-nav fc-drive__manage is-current" } else { "fc-nav fc-drive__manage" }
-                            on:click=move |_| go_sec(NavSection::Drives, false)
+                            class=move || {
+                                let in_cloud = drives_sub_tab.map(|t| t.get() == "cloud").unwrap_or(false);
+                                if section.get() == NavSection::Drives && !in_cloud {
+                                    "fc-nav fc-drive__manage is-current"
+                                } else {
+                                    "fc-nav fc-drive__manage"
+                                }
+                            }
+                            on:click=move |_| {
+                                if let Some(tab) = drives_sub_tab { tab.set("library"); }
+                                go_sec(NavSection::Drives, false);
+                            }
                         >
                             <span class="fc-nav__icon"><Icon name="plus" size=14 /></span>
                             <span class="fc-nav__label">"Manage drives & phone"</span>
+                        </button>
+                        <button
+                            type="button"
+                            data-testid="nav-cloud-settings"
+                            class=move || {
+                                let in_cloud = drives_sub_tab.map(|t| t.get() == "cloud").unwrap_or(false);
+                                if section.get() == NavSection::Drives && in_cloud {
+                                    "fc-nav fc-drive__manage is-current"
+                                } else {
+                                    "fc-nav fc-drive__manage"
+                                }
+                            }
+                            on:click=move |_| {
+                                if let Some(cb) = on_open_cloud {
+                                    cb.run(());
+                                } else {
+                                    if let Some(tab) = drives_sub_tab { tab.set("cloud"); }
+                                    go_sec(NavSection::Drives, false);
+                                }
+                            }
+                        >
+                            <span class="fc-nav__icon"><Icon name="cloud" size=14 /></span>
+                            <span class="fc-nav__label">"Online Cloud Drives"</span>
                         </button>
                     </section>
                 </div>

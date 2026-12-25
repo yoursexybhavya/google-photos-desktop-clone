@@ -714,3 +714,67 @@ pub struct SupportConfig {
     pub upi_pay_base: Option<String>,
     pub tiers: Vec<SupportTier>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudProviderInfo {
+    pub id: String,
+    pub label: String,
+    pub auth_kind: String,
+    pub summary: String,
+    pub needs_endpoint: bool,
+    pub needs_bucket: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudRemoteRecord {
+    pub remote_name: String,
+    pub backend_type: String,
+    pub display_label: String,
+    pub volume_id: String,
+    pub subpath: String,
+    pub is_online: bool,
+    pub media_count: i64,
+    pub total_bytes: Option<i64>,
+    pub free_bytes: Option<i64>,
+    pub last_sync_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudStatusSnapshot {
+    pub engine_installed: bool,
+    pub engine_version: Option<String>,
+    pub binary_path: Option<String>,
+    pub config_path: String,
+    pub providers: Vec<CloudProviderInfo>,
+    pub remotes: Vec<CloudRemoteRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudConnectRequest {
+    pub provider: String,
+    pub remote_name: String,
+    pub display_label: String,
+    #[serde(default)]
+    pub subpath: Option<String>,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub bucket: Option<String>,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub secret: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSyncSummary {
+    pub remote_name: String,
+    pub total_scanned: i64,
+    pub newly_indexed: i64,
+    pub marked_missing: i64,
+}

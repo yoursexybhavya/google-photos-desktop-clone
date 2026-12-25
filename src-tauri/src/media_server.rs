@@ -237,6 +237,34 @@ async fn diag_handler(
     StatusCode::OK
 }
 
+async fn resolve_media_source_path(
+    state: &MediaServerState,
+    media_id: &str,
+    mp: &str,
+    rel_path: &str,
+) -> Option<PathBuf> {
+    if crate::commands_cloud::parse_cloud_mount_path(mp).is_some() {
+        return crate::commands_cloud::materialize_cloud_source_if_needed(
+            &state.app_support_dir,
+            state.resources_dir.as_deref(),
+            media_id,
+            mp,
+            rel_path,
+        )
+        .await;
+    }
+    let src = if mp == "/" {
+        PathBuf::from(format!("/{rel_path}"))
+    } else {
+        PathBuf::from(mp).join(rel_path)
+    };
+    if src.exists() {
+        Some(src)
+    } else {
+        None
+    }
+}
+
 fn stream_file_response(headers: &HeaderMap, file_path: &Path, mime_type: &str, cache_control: &str) -> Response {
     let Ok(mut file) = std::fs::File::open(file_path) else {
         return (StatusCode::NOT_FOUND, "not_found").into_response();
@@ -423,14 +451,9 @@ async fn media_handler(
         }
 
         let mp = mount_path.unwrap();
-        let src = if mp == "/" {
-            PathBuf::from(format!("/{rel_path}"))
-        } else {
-            PathBuf::from(mp).join(&rel_path)
-        };
-        if !src.exists() {
+        let Some(src) = resolve_media_source_path(&state, &media_id, &mp, &rel_path).await else {
             return (StatusCode::NOT_FOUND, "source_missing").into_response();
-        }
+        };
 
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent).ok();
@@ -525,14 +548,9 @@ async fn media_handler(
         }
 
         let mp = mount_path.unwrap();
-        let src = if mp == "/" {
-            PathBuf::from(format!("/{rel_path}"))
-        } else {
-            PathBuf::from(mp).join(&rel_path)
-        };
-        if !src.exists() {
+        let Some(src) = resolve_media_source_path(&state, &media_id, &mp, &rel_path).await else {
             return (StatusCode::NOT_FOUND, "source_missing").into_response();
-        }
+        };
 
         if media_type == "video" && !raw {
             let tc = transcode_cache_path(&state.app_support_dir, &media_id);

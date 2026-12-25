@@ -61,6 +61,8 @@ pub fn App() -> impl IntoView {
     let show_diagnostics = RwSignal::new(false);
     let show_setup = RwSignal::new(false);
     let show_shortcuts = RwSignal::new(false);
+    let drives_sub_tab = RwSignal::new("library");
+    provide_context(drives_sub_tab);
     let hidden_lock = RwSignal::new(HiddenLockStatus::default());
     provide_context(hidden_lock);
     let slideshow_ids = RwSignal::new(None::<Vec<String>>);
@@ -755,6 +757,10 @@ pub fn App() -> impl IntoView {
                 on_diagnostics=Callback::new(move |_| show_diagnostics.set(true))
                 on_show_shortcuts=Callback::new(move |_| show_shortcuts.set(true))
                 on_show_setup=Callback::new(move |_| show_setup.set(true))
+                on_open_cloud=Callback::new(move |_| {
+                    drives_sub_tab.set("cloud");
+                    navigate_to(NavSection::Drives, TimelineFilter::Library);
+                })
             />
 
             <footer node_ref=dock_ref class="fc-dock fc-glass" id="dock" data-testid="smart-scan-dock" aria-label="Smart Scan">
@@ -977,6 +983,11 @@ pub fn App() -> impl IntoView {
                     on_open_setup=Callback::new(move |_| {
                         show_diagnostics.set(false);
                         show_setup.set(true);
+                    })
+                    on_open_cloud=Callback::new(move |_| {
+                        show_diagnostics.set(false);
+                        drives_sub_tab.set("cloud");
+                        navigate_to(NavSection::Drives, TimelineFilter::Library);
                     })
                 />
             })}
@@ -1404,7 +1415,7 @@ async fn run_wkwebview_ui_audit() {
     let _ = audit_real_click(&doc, "[data-testid='nav-utilities-toggle']");
     audit_sleep_ms(220).await;
 
-    let steps: [(&str, &str, i32); 20] = [
+    let steps: [(&str, &str, i32); 21] = [
         ("24_duplicates", "[data-testid='nav-utility-duplicates']", 1200),
         ("11_people_grid", "[data-testid='nav-people']", 800),
         ("07_explore_categories", "[data-testid='nav-explore']", 600),
@@ -1420,6 +1431,7 @@ async fn run_wkwebview_ui_audit() {
         ("26_hidden", "[data-testid='nav-utility-hidden']", 550),
         ("27_trash", "[data-testid='nav-utility-trash']", 550),
         ("28_drives_library", "[data-testid='nav-drives']", 750),
+        ("28c_drives_cloud_settings", "[data-testid='drives-tab-cloud']", 500),
         ("29_drives_phone", "[data-testid='drives-tab-phone']", 450),
         ("30_drives_arrange", "[data-testid='drives-tab-arrange']", 450),
         ("31_utilities", "[data-testid='nav-utilities']", 450),

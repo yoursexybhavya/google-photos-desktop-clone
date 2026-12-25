@@ -1,7 +1,7 @@
 # FOTOSK — Master Phased Plan, Feature Inventory & User Preferences
 
-> **Current Status:** **Phases 1–3 COMPLETED & Verified (`main`) — Phase 4 (`rclone` Multi-Cloud) Next.**  
-> **Active Codebase Baseline:** Commit `da97793` (`v0.5.0`) -> `1e4d965` (Phase 1) -> `6b941ce` (Phase 2) -> Phase 3 Snapseed Looks (`MY LOOKS` + `DISCOVER`).  
+> **Current Status:** **ALL 4 PHASES COMPLETED & VERIFIED (`main`)**  
+> **Active Codebase Baseline:** Commit `da97793` (`v0.5.0`) -> `1e4d965` (Phase 1) -> `6b941ce` (Phase 2) -> `4c6292e` (Phase 3) -> Phase 4 (`rclone` Multi-Cloud & Online Drives).  
 > **Previous Completed History:** Original Phases 0–9 (`IMPLEMENTATION_PLAN.md` & `docs/checkpoints/`) plus Pure-Rust & Smoked Crystal upgrades are recorded below and in persistent `claude-mem` observations (`#90`–`#203`).
 
 ---
@@ -71,7 +71,5 @@
 1. **`MY LOOKS` System:** `Current`, `Last edits`, `+ Save as Look` custom user presets saved in SQLite, `Customise` stacked edit-layer inspector/reordering, and Look recipe Export/Share.
 2. **`DISCOVER` Curated Looks:** Built-in high-craft look recipes matching your iPhone reference (`Golden Glow`, `Vintage Glow`, `Venice`, `Portrait`, `Smooth`, `Pop`, `Accentuate`, `Faded Glow`, `Morning`, `Fine Art`, `Noir`, `Silhouette`) with smooth Smoked Crystal preview transitions and live strength slider.
 
-### Phase 4 — Multi-Cloud & Online Drives Settings (`rclone`-Backed in Rust)
-*Confirmed User Selection: Option B (`rclone` managed by Rust for multi-cloud breadth without sacrificing speed).*
-1. **Cloud & Online Drives Settings Section:** Clean Smoked Crystal settings hub inside **Drives & Devices** / Settings allowing users to connect, authenticate, toggle, and monitor multiple cloud accounts simultaneously (Google Drive, OneDrive, Dropbox, Mega, Box, pCloud, S3/R2, WebDAV/Nextcloud, Proton Drive, etc.) via a lightweight managed `rclone` sidecar (`rclone rc` daemon / fast JSON RPC controlled from `src-tauri`).
-2. **Non-Destructive Cloud Indexing & On-Demand Streaming:** Fast metadata listing, disk-capped thumbnail caching, `cloud://` streaming/export integration in `media_server.rs`, clear online/offline drive indicators, and multi-account credential safety via macOS Keychain / Windows Credential Manager.
+### Phase 4 — Multi-Cloud & Online Drives Settings (`rclone`-Backed in Rust) ✅ COMPLETED
+*Delivered (`src-tauri/src/commands_cloud.rs`, `media_server.rs`, `src-ui/src/views/drives.rs`, `sidebar.rs`, `components/mod.rs`): Managed isolated `rclone` sidecar + one-click installer, 9 simultaneous providers (`Google Drive`, `Microsoft OneDrive`, `Dropbox`, `Google Photos`, `Amazon S3 / R2 / B2`, `Nextcloud / WebDAV`, `MEGA`, `pCloud`, `Box`), non-blocking `lsjson` & quota sync into SQLite `volumes`/`media_items`, on-demand `rclone://` SSD caching & streaming in `media_server.rs`, Pause/Resume/Remove controls, Smoked Crystal Cloud Drives panel, and simultaneous Windows (`x86_64-pc-windows-gnu` with `CREATE_NO_WINDOW`) parity.*

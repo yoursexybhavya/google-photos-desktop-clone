@@ -4,9 +4,10 @@ use wasm_bindgen_futures::spawn_local;
 
 use crate::icons::Icon;
 use crate::models::{
-    ConnectedDeviceRecord, DedupeScanStatus, DrivesSnapshot, DuplicateGroupRecord,
-    OfflineCacheStats, OrganizeJobProgress, OrganizeJobRecord, OrganizePlanPreview,
-    RealtimeScanStatus, ScanSummary, SmartScanStatus, VolumeRecord,
+    CloudInstallProgress, CloudStatusSnapshot, CloudSyncSummary, ConnectedDeviceRecord,
+    DedupeScanStatus, DrivesSnapshot, DuplicateGroupRecord, OfflineCacheStats, OrganizeJobProgress,
+    OrganizeJobRecord, OrganizePlanPreview, RealtimeScanStatus, ScanSummary, SmartScanStatus,
+    VolumeRecord,
 };
 use crate::tauri::{
     format_bytes, format_comma_int, format_local_datetime, tauri_call, tauri_call_unit,
@@ -105,8 +106,406 @@ fn OrganizeReportCard(job: OrganizeJobRecord, #[prop(into)] on_close: Callback<(
 }
 
 #[component]
+pub fn OnlineCloudPanel(#[prop(into)] on_mutated: Callback<()>) -> impl IntoView {
+    let status = RwSignal::new(CloudStatusSnapshot::default());
+    let loading = RwSignal::new(true);
+    let busy = RwSignal::new(None::<String>);
+    let install_prog = RwSignal::new(None::<CloudInstallProgress>);
+    let notice = RwSignal::new(None::<(String, bool)>);
+
+    let sel_provider = RwSignal::new("drive".to_string());
+    let remote_name = RwSignal::new("personal-gdrive".to_string());
+    let display_label = RwSignal::new("Personal Google Drive".to_string());
+    let subpath = RwSignal::new(String::new());
+    let endpoint = RwSignal::new(String::new());
+    let bucket = RwSignal::new(String::new());
+    let username = RwSignal::new(String::new());
+    let secret = RwSignal::new(String::new());
+
+    let reload = move || {
+        spawn_local(async move {
+            match tauri_call::<CloudStatusSnapshot>("cloud_get_status").await {
+                Ok(s) => status.set(s),
+                Err(e) => notice.set(Some((e, true))),
+            }
+            loading.set(false);
+        });
+    };
+    reload();
+
+    let l_upd = StoredValue::new_local(tauri_listen::<serde_json::Value>("drives:updated", move |_| reload()));
+    let l_prog = StoredValue::new_local(tauri_listen::<CloudInstallProgress>("cloud:install-progress", move |p| {
+        let done = p.stage == "ready";
+        install_prog.set(if done { None } else { Some(p) });
+    }));
+    on_cleanup(move || {
+        l_upd.update_value(|v| *v = None);
+        l_prog.update_value(|v| *v = None);
+    });
+
+    let active_provider = Signal::derive(move || {
+        let pid = sel_provider.get();
+        status.get().providers.into_iter().find(|p| p.id == pid)
+    });
+
+    view! {
+        <div class="cloud-settings-wrap" data-testid="cloud-settings-panel">
+            {move || notice.get().map(|(msg, is_err)| view! {
+                <div class=if is_err { "note error" } else { "note good" }>{msg}</div>
+            })}
+
+            {move || {
+                let s = status.get();
+                let prog = install_prog.get();
+                let installing = busy.get().as_deref() == Some("__install__");
+                view! {
+                    <div class="offline-vault-card" data-testid="cloud-engine-card">
+                        <div class="ovc-head">
+                            <div>
+                                <div class="ovc-title">
+                                    <span>"Multi-Cloud Sync Engine (rclone) "</span>
+                                    <span class=if s.engine_installed { "status-line online" } else { "status-line offline" }>
+                                        {if s.engine_installed { "Ready" } else { "Not Installed" }}
+                                    </span>
+                                </div>
+                                <div class="ovc-sub">
+                                    {if let Some(ref ver) = s.engine_version {
+                                        format!("{ver} · Isolated config: {}", s.config_path)
+                                    } else {
+                                        "Zero bloat on idle: FOTOSK installs rclone only when you connect cloud storage.".to_string()
+                                    }}
+                                </div>
+                            </div>
+                            {if !s.engine_installed {
+                                view! {
+                                    <button
+                                        type="button"
+                                        data-testid="cloud-install-engine-btn"
+                                        class="btn btn-sm btn-primary"
+                                        disabled=installing
+                                        on:click=move |_| {
+                                            busy.set(Some("__install__".to_string()));
+                                            notice.set(None);
+                                            spawn_local(async move {
+                                                match tauri_call::<CloudStatusSnapshot>("cloud_install_engine").await {
+                                                    Ok(ns) => {
+                                                        status.set(ns);
+                                                        notice.set(Some(("Cloud engine installed cleanly".to_string(), false)));
+                                                    }
+                                                    Err(e) => notice.set(Some((e, true))),
+                                                }
+                                                busy.set(None);
+                                            });
+                                        }
+                                    >
+                                        {if installing { "Installing…" } else { "Install Cloud Engine" }}
+                                    </button>
+                                }.into_any()
+                            } else {
+                                view! {
+                                    <button type="button" class="btn btn-sm" on:click=move |_| reload()>
+                                        <Icon name="refresh" size=13 />"Refresh"
+                                    </button>
+                                }.into_any()
+                            }}
+                        </div>
+                        {prog.map(|p| view! {
+                            <div style="margin-top:8px">
+                                <div class="ovc-sub">{format!("{} ({}%)", p.message, p.percent)}</div>
+                                <div class="psc-bar"><div class="psc-fill is-active" style=format!("width:{}%", p.percent) /></div>
+                            </div>
+                        })}
+                    </div>
+                }
+            }}
+
+            <section style="display:flex;flex-direction:column;gap:8px" data-testid="cloud-remotes-list">
+                <h2 class="section-title" style="margin-bottom:2px">
+                    {move || format!("Connected Cloud Drives ({})", status.get().remotes.len())}
+                </h2>
+                {move || {
+                    let remotes = status.get().remotes;
+                    if loading.get() {
+                        view! { <div class="empty-state">"Checking configured cloud drives…"</div> }.into_any()
+                    } else if remotes.is_empty() {
+                        view! {
+                            <div class="empty-state">
+                                "No cloud drives connected yet. Add Google Drive, OneDrive, Dropbox, S3/R2, Nextcloud, or MEGA below — multiple simultaneous accounts are supported."
+                            </div>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <>
+                                {remotes.into_iter().map(|rem| {
+                                    let r_sync = rem.remote_name.clone();
+                                    let r_toggle = rem.remote_name.clone();
+                                    let r_rem = rem.remote_name.clone();
+                                    let r_busy_id = rem.remote_name.clone();
+                                    let online = rem.is_online;
+                                    let used_b = rem.total_bytes.and_then(|t| rem.free_bytes.map(|f| (t - f).max(0)));
+                                    view! {
+                                        <div class="drive-card" data-testid=format!("cloud-remote-{}", rem.remote_name)>
+                                            <div class="dc-main" style="flex:1">
+                                                <div class="dc-title">
+                                                    <span class="drive-ic"><Icon name="cloud" size=16 /></span>
+                                                    <b>{rem.display_label}</b>
+                                                    <span class="status-line external">{rem.backend_type.to_uppercase()}</span>
+                                                    <span class=if online { "status-line online" } else { "status-line offline" }>
+                                                        {if online { "Connected" } else { "Paused" }}
+                                                    </span>
+                                                </div>
+                                                <div class="cloud-meta-row tnum">
+                                                    <span>{format!("rclone://{}", rem.remote_name)}</span>
+                                                    {(!rem.subpath.is_empty()).then(|| view! { <span>{format!("Folder: /{}", rem.subpath)}</span> })}
+                                                    <span>{format!("{} indexed items", format_comma_int(rem.media_count))}</span>
+                                                    {rem.last_sync_at.map(|ts| view! { <span>{format!("Synced {}", format_local_datetime(Some(ts)))}</span> })}
+                                                </div>
+                                                {rem.free_bytes.map(|free_b| view! {
+                                                    <div class="cloud-meta-row tnum">
+                                                        <span><b>{format!("{} free", format_bytes(free_b))}</b></span>
+                                                        {rem.total_bytes.map(|tot| view! { <span>{format!("of {}", format_bytes(tot))}</span> })}
+                                                        {used_b.map(|u| view! { <span>{format!("Used: {}", format_bytes(u))}</span> })}
+                                                    </div>
+                                                })}
+                                            </div>
+                                            <div class="dc-actions">
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-sm"
+                                                    disabled=move || !online || busy.get().as_deref() == Some(r_busy_id.as_str())
+                                                    on:click=move |_| {
+                                                        let name = r_sync.clone();
+                                                        busy.set(Some(name.clone()));
+                                                        spawn_local(async move {
+                                                            match tauri_invoke::<_, CloudSyncSummary>(
+                                                                "cloud_sync_remote",
+                                                                &serde_json::json!({ "remoteName": name, "subpath": serde_json::Value::Null }),
+                                                            ).await {
+                                                                Ok(sm) => {
+                                                                    notice.set(Some((format!("Synced {}: {} scanned, {} new", sm.remote_name, format_comma_int(sm.total_scanned), format_comma_int(sm.newly_indexed)), false)));
+                                                                    reload();
+                                                                    on_mutated.run(());
+                                                                }
+                                                                Err(e) => notice.set(Some((e, true))),
+                                                            }
+                                                            busy.set(None);
+                                                        });
+                                                    }
+                                                >
+                                                    <Icon name="refresh" size=13 />"Sync Now"
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-sm"
+                                                    on:click=move |_| {
+                                                        let name = r_toggle.clone();
+                                                        spawn_local(async move {
+                                                            if let Err(e) = tauri_invoke_unit(
+                                                                "cloud_set_remote_online",
+                                                                &serde_json::json!({ "remoteName": name, "online": !online }),
+                                                            ).await {
+                                                                notice.set(Some((e, true)));
+                                                            } else {
+                                                                reload();
+                                                                on_mutated.run(());
+                                                            }
+                                                        });
+                                                    }
+                                                >
+                                                    {if online { "Pause" } else { "Resume" }}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    class="btn btn-sm btn-danger"
+                                                    on:click=move |_| {
+                                                        let name = r_rem.clone();
+                                                        spawn_local(async move {
+                                                            if let Err(e) = tauri_invoke_unit(
+                                                                "cloud_remove_remote",
+                                                                &serde_json::json!({ "remoteName": name, "removeIndexed": true }),
+                                                            ).await {
+                                                                notice.set(Some((e, true)));
+                                                            } else {
+                                                                reload();
+                                                                on_mutated.run(());
+                                                            }
+                                                        });
+                                                    }
+                                                >"Remove"</button>
+                                            </div>
+                                        </div>
+                                    }
+                                }).collect_view()}
+                            </>
+                        }.into_any()
+                    }
+                }}
+            </section>
+
+            <div class="drive-card cloud-connect-card" data-testid="cloud-connect-card" style="flex-direction:column;align-items:stretch;gap:12px">
+                <div class="ovc-head">
+                    <div>
+                        <div class="ovc-title">"+ Connect Online Drive"</div>
+                        <div class="ovc-sub">"Choose any cloud provider and connect multiple accounts simultaneously."</div>
+                    </div>
+                </div>
+
+                <div class="cloud-provider-grid">
+                    {move || status.get().providers.into_iter().map(|prov| {
+                        let pid = prov.id.clone();
+                        let pid_chk = prov.id.clone();
+                        let plbl = prov.label.clone();
+                        let pslug = format!("{}-photos", prov.id.replace(' ', "-"));
+                        view! {
+                            <button
+                                type="button"
+                                data-testid=format!("cloud-provider-{}", prov.id.replace(' ', "-"))
+                                class=move || if sel_provider.get() == pid_chk { "cloud-provider-pill is-active" } else { "cloud-provider-pill" }
+                                on:click=move |_| {
+                                    sel_provider.set(pid.clone());
+                                    display_label.set(plbl.clone());
+                                    remote_name.set(pslug.clone());
+                                    notice.set(None);
+                                }
+                            >
+                                <span class="cpp-name">{prov.label}</span>
+                                <span class="cpp-kind">{if prov.auth_kind == "oauth" { "Browser Sign-In" } else { "Key / Password" }}</span>
+                            </button>
+                        }
+                    }).collect_view()}
+                </div>
+
+                {move || active_provider.get().map(|prov| view! {
+                    <div class="cloud-form-grid">
+                        <div class="cloud-field">
+                            <label>"Account Nickname"</label>
+                            <input
+                                type="text"
+                                class="input"
+                                data-testid="cloud-display-label-input"
+                                placeholder="e.g. Work Google Drive"
+                                prop:value=move || display_label.get()
+                                on:input=move |ev| display_label.set(event_target_value(&ev))
+                            />
+                        </div>
+                        <div class="cloud-field">
+                            <label>"Remote ID (unique)"</label>
+                            <input
+                                type="text"
+                                class="input"
+                                data-testid="cloud-remote-name-input"
+                                placeholder="e.g. work-gdrive"
+                                prop:value=move || remote_name.get()
+                                on:input=move |ev| remote_name.set(event_target_value(&ev))
+                            />
+                        </div>
+                        <div class="cloud-field">
+                            <label>"Folder / Subpath (optional)"</label>
+                            <input
+                                type="text"
+                                class="input"
+                                placeholder="e.g. Photos/Camera Roll (blank = full drive)"
+                                prop:value=move || subpath.get()
+                                on:input=move |ev| subpath.set(event_target_value(&ev))
+                            />
+                        </div>
+                        {prov.needs_endpoint.then(|| view! {
+                            <div class="cloud-field">
+                                <label>{if prov.id == "webdav" { "Server / WebDAV URL" } else { "Endpoint URL" }}</label>
+                                <input
+                                    type="text"
+                                    class="input"
+                                    placeholder=if prov.id == "webdav" { "https://cloud.example.com/remote.php/dav/files/user/" } else { "https://s3.us-east-1.amazonaws.com" }
+                                    prop:value=move || endpoint.get()
+                                    on:input=move |ev| endpoint.set(event_target_value(&ev))
+                                />
+                            </div>
+                        })}
+                        {prov.needs_bucket.then(|| view! {
+                            <div class="cloud-field">
+                                <label>"Bucket Name"</label>
+                                <input
+                                    type="text"
+                                    class="input"
+                                    placeholder="my-photo-bucket"
+                                    prop:value=move || bucket.get()
+                                    on:input=move |ev| bucket.set(event_target_value(&ev))
+                                />
+                            </div>
+                        })}
+                        {(prov.auth_kind == "credentials").then(|| view! {
+                            <>
+                                <div class="cloud-field">
+                                    <label>{if prov.id == "s3" { "Access Key ID" } else { "Username / Email" }}</label>
+                                    <input
+                                        type="text"
+                                        class="input"
+                                        prop:value=move || username.get()
+                                        on:input=move |ev| username.set(event_target_value(&ev))
+                                    />
+                                </div>
+                                <div class="cloud-field">
+                                    <label>{if prov.id == "s3" { "Secret Access Key" } else { "Password / App Password" }}</label>
+                                    <input
+                                        type="password"
+                                        class="input"
+                                        prop:value=move || secret.get()
+                                        on:input=move |ev| secret.set(event_target_value(&ev))
+                                    />
+                                </div>
+                            </>
+                        })}
+                    </div>
+                    <div class="ovc-sub" style="margin-top:2px">{prov.summary}</div>
+                })}
+
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                    <span class="muted" style="font-size:11.5px">"Read-only indexing · Previews cached locally & capped automatically."</span>
+                    <button
+                        type="button"
+                        data-testid="cloud-connect-submit-btn"
+                        class="btn btn-primary btn-sm"
+                        disabled=move || !status.get().engine_installed || busy.get().is_some()
+                        on:click=move |_| {
+                            let req = serde_json::json!({
+                                "req": {
+                                    "provider": sel_provider.get_untracked(),
+                                    "remoteName": remote_name.get_untracked(),
+                                    "displayLabel": display_label.get_untracked(),
+                                    "subpath": subpath.get_untracked(),
+                                    "endpoint": endpoint.get_untracked(),
+                                    "bucket": bucket.get_untracked(),
+                                    "username": username.get_untracked(),
+                                    "secret": secret.get_untracked(),
+                                }
+                            });
+                            busy.set(Some("__connect__".to_string()));
+                            notice.set(None);
+                            spawn_local(async move {
+                                match tauri_invoke::<_, CloudSyncSummary>("cloud_connect_remote", &req).await {
+                                    Ok(sm) => {
+                                        notice.set(Some((format!("Connected {} · {} items indexed!", sm.remote_name, format_comma_int(sm.newly_indexed)), false)));
+                                        secret.set(String::new());
+                                        reload();
+                                        on_mutated.run(());
+                                    }
+                                    Err(e) => notice.set(Some((e, true))),
+                                }
+                                busy.set(None);
+                            });
+                        }
+                    >
+                        {move || if busy.get().as_deref() == Some("__connect__") { "Connecting & Syncing…" } else if !status.get().engine_installed { "Install Cloud Engine First" } else { "+ Connect Cloud Account" }}
+                    </button>
+                </div>
+            </div>
+        </div>
+    }
+}
+
+#[component]
 pub fn DrivesView(#[prop(into)] on_mutated: Callback<()>) -> impl IntoView {
-    let sub_tab = RwSignal::new("library");
+    let sub_tab = use_context::<RwSignal<&'static str>>().unwrap_or_else(|| RwSignal::new("library"));
     let snap = RwSignal::new(DrivesSnapshot::default());
     let devices = RwSignal::new(Vec::<ConnectedDeviceRecord>::new());
     let rt_status = RwSignal::new(None::<RealtimeScanStatus>);
@@ -190,8 +589,13 @@ pub fn DrivesView(#[prop(into)] on_mutated: Callback<()>) -> impl IntoView {
 
             <div data-testid="drives-view" style="display:flex;flex-direction:column;gap:18px;max-width:880px">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-                    <div class="segmented" style="display:inline-flex;gap:6px">
-                        {[("library", "drives", "Your Drives"), ("phone", "camera", "Import from Phone"), ("arrange", "folder", "Organize Drive")].into_iter().map(|(id, ic, lbl)| view! {
+                    <div class="segmented" style="display:inline-flex;gap:6px;flex-wrap:wrap">
+                        {[
+                            ("library", "drives", "Your Drives"),
+                            ("cloud", "cloud", "Online Cloud Drives"),
+                            ("phone", "camera", "Import from Phone"),
+                            ("arrange", "folder", "Organize Drive"),
+                        ].into_iter().map(|(id, ic, lbl)| view! {
                             <button
                                 type="button"
                                 data-testid=format!("drives-tab-{id}")
@@ -226,6 +630,7 @@ pub fn DrivesView(#[prop(into)] on_mutated: Callback<()>) -> impl IntoView {
                 {move || last_report.get().map(|j| view! { <OrganizeReportCard job=j on_close=move |_| last_report.set(None) /> })}
 
                 {move || match sub_tab.get() {
+                    "cloud" => view! { <OnlineCloudPanel on_mutated=on_mutated /> }.into_any(),
                     "phone" => {
                         let devs = devices.get();
                         view! {

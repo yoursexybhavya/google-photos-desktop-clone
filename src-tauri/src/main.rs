@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use fotosk_lib::{
-    cache_manager, commands_ai, commands_drives, commands_people, commands_places,
+    cache_manager, commands_ai, commands_cloud, commands_drives, commands_people, commands_places,
     commands_security, commands_timeline, db, helper, media_server,
 };
 
@@ -342,6 +342,12 @@ fn main() {
             commands_people::drives_warm_offline_cache,
             commands_people::drives_stop_offline_cache,
             commands_drives::drives_list,
+            commands_cloud::cloud_get_status,
+            commands_cloud::cloud_install_engine,
+            commands_cloud::cloud_connect_remote,
+            commands_cloud::cloud_sync_remote,
+            commands_cloud::cloud_set_remote_online,
+            commands_cloud::cloud_remove_remote,
             commands_drives::drives_get_realtime_status,
             commands_drives::drives_set_realtime_settings,
             commands_drives::drives_scan_connected_now,

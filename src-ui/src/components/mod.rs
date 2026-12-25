@@ -516,6 +516,7 @@ pub fn SetupGuideModal(
 pub fn DiagnosticsModal(
     on_close: Callback<()>,
     #[prop(optional)] on_open_setup: Option<Callback<()>>,
+    #[prop(optional)] on_open_cloud: Option<Callback<()>>,
 ) -> impl IntoView {
     let status = RwSignal::new(None::<AppStatusSnapshot>);
     let update = RwSignal::new(None::<UpdateStatus>);
@@ -616,6 +617,11 @@ pub fn DiagnosticsModal(
                         {on_open_setup.map(|cb| view! {
                             <button type="button" data-testid="open-setup-guide-btn" class="btn btn-sm" on:click=move |_| cb.run(())>
                                 <Icon name="sparkles" size=14 />"Setup Guide & Offline AI"
+                            </button>
+                        })}
+                        {on_open_cloud.map(|cb| view! {
+                            <button type="button" data-testid="diag-open-cloud-btn" class="btn btn-sm" on:click=move |_| cb.run(())>
+                                <Icon name="cloud" size=14 />"Cloud Drives"
                             </button>
                         })}
                         {move || update.get().filter(|u| u.state == "ready_to_install").map(|u| view! {

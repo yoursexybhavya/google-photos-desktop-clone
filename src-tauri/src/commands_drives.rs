@@ -70,7 +70,7 @@ fn apply_volumes_snapshot(conn: &Connection, val: &Value) {
     };
     let now = Utc::now().timestamp_millis();
     let _ = conn.execute_batch("BEGIN IMMEDIATE;");
-    let _ = conn.execute("UPDATE volumes SET is_online = 0 WHERE is_external = 1", []);
+    let _ = conn.execute("UPDATE volumes SET is_online = 0 WHERE is_external = 1 AND fs_type != 'rclone'", []);
     for v in arr {
         let Some(vid) = v.get("volumeId").and_then(|x| x.as_str()) else {
             continue;
@@ -136,17 +136,23 @@ pub async fn drives_list(state: State<'_, AppState>) -> Result<DrivesSnapshot, S
                 .map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map([], |r| {
+                    let vid: String = r.get(0)?;
+                    let fs: String = r.get(2)?;
                     let mp: Option<String> = r.get(5)?;
                     let online: i64 = r.get(7)?;
                     let free = if online != 0 {
-                        mp.as_deref().and_then(free_bytes_for_path)
+                        if fs == "rclone" {
+                            crate::commands_cloud::read_cloud_quota_free_conn(&conn, &vid)
+                        } else {
+                            mp.as_deref().and_then(free_bytes_for_path)
+                        }
                     } else {
                         None
                     };
                     Ok(VolumeRecord {
-                        volume_id: r.get(0)?,
+                        volume_id: vid,
                         display_name: r.get(1)?,
-                        fs_type: r.get(2)?,
+                        fs_type: fs,
                         is_external: r.get::<_, i64>(3)? != 0,
                         is_read_only: r.get::<_, i64>(4)? != 0,
                         last_mount_path: mp,

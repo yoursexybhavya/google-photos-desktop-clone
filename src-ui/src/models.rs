@@ -1061,3 +1061,61 @@ pub struct MapJumpTarget {
     pub lon: f64,
     pub zoom: Option<f64>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudProviderInfo {
+    pub id: String,
+    pub label: String,
+    pub auth_kind: String,
+    pub summary: String,
+    pub needs_endpoint: bool,
+    pub needs_bucket: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudRemoteRecord {
+    pub remote_name: String,
+    pub backend_type: String,
+    pub display_label: String,
+    pub volume_id: String,
+    pub subpath: String,
+    pub is_online: bool,
+    pub media_count: i64,
+    pub total_bytes: Option<i64>,
+    pub free_bytes: Option<i64>,
+    pub last_sync_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudStatusSnapshot {
+    #[serde(default)]
+    pub engine_installed: bool,
+    pub engine_version: Option<String>,
+    pub binary_path: Option<String>,
+    #[serde(default)]
+    pub config_path: String,
+    #[serde(default)]
+    pub providers: Vec<CloudProviderInfo>,
+    #[serde(default)]
+    pub remotes: Vec<CloudRemoteRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSyncSummary {
+    pub remote_name: String,
+    pub total_scanned: i64,
+    pub newly_indexed: i64,
+    pub marked_missing: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudInstallProgress {
+    pub stage: String,
+    pub percent: i64,
+    pub message: String,
+}

@@ -652,3 +652,54 @@ fn smart_scan_pct_progresses_cleanly_across_stages() {
     assert_eq!(compute_smart_scan_pct(3, 4, 0, 0), 75);
     assert_eq!(compute_smart_scan_pct(4, 4, 100, 100), 99);
 }
+
+#[test]
+fn cloud_remote_ingestion_indexes_media_and_toggles_presence() {
+    use fotosk_lib::commands_cloud::{
+        cloud_volume_id, ingest_cloud_entries_conn, parse_rclone_lsjson_media,
+        read_cloud_quota_free_conn,
+    };
+
+    let dir = temp_test_dir("cloud_remote");
+    let conn = open_library_db(&dir).expect("open_library_db");
+    let raw = r#"[
+      {"Path":"Vacation/IMG_101.JPG","Name":"IMG_101.JPG","Size":22000,"MimeType":"image/jpeg","ModTime":"2025-07-12T10:15:00Z","IsDir":false},
+      {"Path":"Vacation/clip.mp4","Name":"clip.mp4","Size":950000,"ModTime":"2025-07-13T11:00:00Z","IsDir":false}
+    ]"#;
+    let entries = parse_rclone_lsjson_media(raw);
+    assert_eq!(entries.len(), 2);
+
+    let sm = ingest_cloud_entries_conn(
+        &conn,
+        "personal-gdrive",
+        "drive",
+        "Photos",
+        "Personal Drive",
+        &entries,
+        Some((15_000_000_000, 9_500_000_000)),
+    )
+    .expect("ingest_cloud_entries_conn");
+    assert_eq!(sm.total_scanned, 2);
+    assert_eq!(sm.newly_indexed, 2);
+
+    let vid = cloud_volume_id("personal-gdrive");
+    assert_eq!(read_cloud_quota_free_conn(&conn, &vid), Some(9_500_000_000));
+    let mp: String = conn
+        .query_row("SELECT last_mount_path FROM volumes WHERE volume_id = ?1", [&vid], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mp, "rclone://personal-gdrive");
+
+    let count_online: i64 = conn
+        .query_row("SELECT COUNT(*) FROM media_items WHERE volume_id = ?1 AND presence_state = 'online'", [&vid], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count_online, 2);
+
+    // Pause / disconnect preserves media as drive_offline cleanly
+    conn.execute("UPDATE volumes SET is_online = 0 WHERE volume_id = ?1", [&vid]).unwrap();
+    conn.execute("UPDATE media_items SET presence_state = 'drive_offline' WHERE volume_id = ?1", [&vid]).unwrap();
+    let count_off: i64 = conn
+        .query_row("SELECT COUNT(*) FROM media_items WHERE volume_id = ?1 AND presence_state = 'drive_offline'", [&vid], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count_off, 2);
+    let _ = fs::remove_dir_all(&dir);
+}

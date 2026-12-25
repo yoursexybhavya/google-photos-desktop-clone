@@ -6328,3 +6328,81 @@
   border-color: var(--fc-ink);
   box-shadow: 0 0 0 1px rgba(24, 26, 31, 0.25);
 }
+
+/* ── Online Cloud Drives Settings Panel (rclone Multi-Cloud) ── */
+.fc-app .cloud-settings-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-bottom: 72px;
+}
+.fc-app .cloud-provider-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 8px;
+}
+.fc-app .cloud-provider-pill {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 9px 12px;
+  border-radius: var(--fc-r-lg);
+  border: 1px solid var(--fc-hairline-soft);
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--fc-ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--fc-fast), border-color var(--fc-fast);
+}
+.fc-app .cloud-provider-pill:hover {
+  background: rgba(255, 255, 255, 0.085);
+  border-color: var(--fc-hairline);
+}
+.fc-app .cloud-provider-pill.is-active {
+  background: var(--fc-platinum);
+  border-color: var(--fc-platinum);
+  color: var(--fc-on-platinum);
+}
+.fc-app .cloud-provider-pill .cpp-name {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.fc-app .cloud-provider-pill .cpp-kind {
+  font-size: 10.5px;
+  opacity: 0.72;
+}
+.fc-app .cloud-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+}
+.fc-app .cloud-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.fc-app .cloud-field label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fc-ink-2);
+}
+.fc-app .cloud-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--fc-ink-3);
+}
+:root[data-theme='light'] .fc-app .cloud-provider-pill {
+  background: rgba(24, 26, 31, 0.055);
+}
+:root[data-theme='light'] .fc-app .cloud-provider-pill:hover {
+  background: rgba(24, 26, 31, 0.095);
+}
+:root[data-theme='light'] .fc-app .cloud-provider-pill.is-active {
+  background: var(--fc-platinum);
+  color: var(--fc-on-platinum);
+}
