@@ -1180,8 +1180,8 @@
   border-color: var(--fc-hairline);
 }
 .fc-search {
-  flex: 0 1 152px;
-  min-width: 104px;
+  flex: 0 1 176px;
+  min-width: 112px;
   height: 28px;
   padding: 0 8px 0 10px;
   background: rgba(0, 0, 0, 0.24);
@@ -6756,4 +6756,7 @@
 }
 :root[data-theme='light'] .fc-app .people-search-banner {
   background: rgba(24, 26, 31, 0.05);
+}
+.fc-app .mp-grid .auto-load-sentinel {
+  grid-column: 1 / -1;
 }

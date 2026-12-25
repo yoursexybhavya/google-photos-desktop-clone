@@ -17,39 +17,20 @@ use crate::selection::{
 use crate::tauri::{format_comma_int, tauri_call, tauri_invoke, tauri_invoke_unit, tauri_listen};
 use crate::wasm_dsp::pack_justified_rows;
 
-const SUGGESTED_MATCH_THRESHOLD: f64 = 0.50;
-const MIN_CANDIDATE_SIMILARITY: f64 = 0.36;
+const SUGGESTED_MATCH_THRESHOLD: f64 = 0.45;
 
 pub(crate) fn is_suggested_match(similarity: f64) -> bool {
     similarity >= SUGGESTED_MATCH_THRESHOLD
 }
 
-pub(crate) fn face_match_tier(similarity: f64) -> &'static str {
-    if similarity >= SUGGESTED_MATCH_THRESHOLD {
-        "strong"
-    } else if similarity >= MIN_CANDIDATE_SIMILARITY {
-        "possible"
-    } else {
-        "low"
-    }
-}
-
+/// Only show match % badge on genuine likely face matches (`>= 45%`);
+/// keep low-similarity / unclear faces visible in the merge picker without false match/possible pills.
 pub(crate) fn face_match_badge(similarity: f64) -> Option<(i32, String)> {
-    if !similarity.is_finite() || similarity <= 0.0 {
+    if !similarity.is_finite() || similarity < SUGGESTED_MATCH_THRESHOLD {
         return None;
     }
     let pct = (similarity.clamp(0.0, 1.0) * 100.0).round() as i32;
-    if pct <= 0 {
-        return None;
-    }
-    let label = if similarity >= SUGGESTED_MATCH_THRESHOLD {
-        format!("{pct}% match")
-    } else if similarity >= MIN_CANDIDATE_SIMILARITY {
-        format!("{pct}% possible")
-    } else {
-        format!("{pct}% low")
-    };
-    Some((pct, label))
+    Some((pct, format!("{pct}% match")))
 }
 
 pub fn normalize_people_search_query(raw: &str) -> String {
@@ -470,6 +451,7 @@ fn PersonDetailView(
     let merge_picker_open = RwSignal::new(false);
     let merge_candidates = RwSignal::new(Vec::<MergeCandidateRecord>::new());
     let merge_search = RwSignal::new(String::new());
+    let merge_visible_limit = RwSignal::new(120usize);
     let selected_merge_ids = RwSignal::new(HashSet::<String>::new());
     let bridge = use_context::<GridShortcutsBridge>();
     let sel = if let Some(ref b) = bridge {
@@ -630,6 +612,8 @@ fn PersonDetailView(
                             class="btn btn-sm"
                             on:click=move |_| {
                                 merge_picker_open.set(true);
+                                merge_search.set(String::new());
+                                merge_visible_limit.set(120);
                                 selected_merge_ids.set(HashSet::new());
                                 let id = cid_pick.clone();
                                 spawn_local(async move {
@@ -768,19 +752,21 @@ fn PersonDetailView(
                     .into_iter()
                     .filter(|c| {
                         if q.is_empty() {
-                            c.similarity >= MIN_CANDIDATE_SIMILARITY
+                            true
                         } else {
                             c.name.as_deref().unwrap_or("unnamed").to_lowercase().contains(&q)
                         }
                     })
-                    .take(120)
                     .collect();
-                let suggested_ids: Vec<String> = list
+                let total_candidates = list.len();
+                let cap = merge_visible_limit.get().min(total_candidates);
+                let shown: Vec<MergeCandidateRecord> = list.into_iter().take(cap).collect();
+                let suggested_ids: Vec<String> = shown
                     .iter()
                     .filter(|c| is_suggested_match(c.similarity))
                     .map(|c| c.cluster_id.clone())
                     .collect();
-                let visible_ids: Vec<String> = list.iter().map(|c| c.cluster_id.clone()).collect();
+                let visible_ids: Vec<String> = shown.iter().map(|c| c.cluster_id.clone()).collect();
                 let suggested_count = suggested_ids.len();
                 let id_batch = cid_batch.clone();
                 view! {
@@ -796,7 +782,10 @@ fn PersonDetailView(
                                 class="input"
                                 placeholder="Filter by person name…"
                                 prop:value=move || merge_search.get()
-                                on:input=move |ev| merge_search.set(event_target_value(&ev))
+                                on:input=move |ev| {
+                                    merge_search.set(event_target_value(&ev));
+                                    merge_visible_limit.set(120);
+                                }
                             />
                             <div class="mp-controls-row">
                                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
@@ -832,7 +821,7 @@ fn PersonDetailView(
                                             });
                                         }
                                     >
-                                        "Select Visible"
+                                        {format!("Select Visible ({})", visible_ids.len())}
                                     </button>
                                     {move || (!selected_merge_ids.get().is_empty()).then(|| view! {
                                         <button
@@ -849,50 +838,56 @@ fn PersonDetailView(
                                 </span>
                             </div>
                             <div class="mp-grid">
-                                {if list.is_empty() {
+                                {if shown.is_empty() {
                                     view! {
                                         <div class="muted" style="grid-column:1/-1;padding:18px;text-align:center;font-size:12.5px">
-                                            "No close face matches (>= 36% similarity) found. Type a person's name above to search manually."
+                                            "No matching people groups found."
                                         </div>
                                     }.into_any()
                                 } else {
-                                    list.into_iter().map(|c| {
-                                    let cid_t = c.cluster_id.clone();
-                                    let cid_c = c.cluster_id.clone();
-                                    let cid_s = c.cluster_id.clone();
-                                    let is_sel = move || selected_merge_ids.get().contains(&cid_c);
-                                    let suggested = is_suggested_match(c.similarity);
-                                    let tier = face_match_tier(c.similarity);
-                                    let badge = face_match_badge(c.similarity).map(|(_, text)| text);
-                                    let badge_cls = format!("mp-badge is-{tier} tnum");
                                     view! {
-                                        <button
-                                            type="button"
-                                            data-testid=format!("merge-candidate-{}", c.cluster_id)
-                                            class=move || match (is_sel(), suggested) {
-                                                (true, true) => "mp-card is-selected is-suggested",
-                                                (true, false) => "mp-card is-selected",
-                                                (false, true) => "mp-card is-suggested",
-                                                (false, false) => "mp-card",
-                                            }
-                                            on:click=move |_| selected_merge_ids.update(|s| {
-                                                if !s.insert(cid_t.clone()) { s.remove(&cid_t); }
-                                            })
-                                        >
-                                            <span class=move || if selected_merge_ids.get().contains(&cid_s) { "mp-check is-checked" } else { "mp-check" }>
-                                                <Icon name="check" size=11 />
-                                            </span>
-                                            <div class="face-avatar mp-avatar">
-                                                {c.cover_face_url.map(|u| view! { <img src=u loading="lazy" alt="" /> })}
-                                            </div>
-                                            <div class="mp-name truncate">{c.name.unwrap_or_else(|| "Unnamed".to_string())}</div>
-                                            <div class="mp-meta tnum">{format!("{} faces", c.face_count)}</div>
-                                            {badge.map(|b| view! {
-                                                <span class=badge_cls data-testid=format!("merge-match-pct-{}", c.cluster_id)>{b}</span>
-                                            })}
-                                        </button>
-                                    }
-                                }).collect_view().into_any()
+                                        <>
+                                            {shown.into_iter().map(|c| {
+                                                let cid_t = c.cluster_id.clone();
+                                                let cid_c = c.cluster_id.clone();
+                                                let cid_s = c.cluster_id.clone();
+                                                let is_sel = move || selected_merge_ids.get().contains(&cid_c);
+                                                let suggested = is_suggested_match(c.similarity);
+                                                let badge = face_match_badge(c.similarity).map(|(_, text)| text);
+                                                view! {
+                                                    <button
+                                                        type="button"
+                                                        data-testid=format!("merge-candidate-{}", c.cluster_id)
+                                                        class=move || match (is_sel(), suggested) {
+                                                            (true, true) => "mp-card is-selected is-suggested",
+                                                            (true, false) => "mp-card is-selected",
+                                                            (false, true) => "mp-card is-suggested",
+                                                            (false, false) => "mp-card",
+                                                        }
+                                                        on:click=move |_| selected_merge_ids.update(|s| {
+                                                            if !s.insert(cid_t.clone()) { s.remove(&cid_t); }
+                                                        })
+                                                    >
+                                                        <span class=move || if selected_merge_ids.get().contains(&cid_s) { "mp-check is-checked" } else { "mp-check" }>
+                                                            <Icon name="check" size=11 />
+                                                        </span>
+                                                        <div class="face-avatar mp-avatar">
+                                                            {c.cover_face_url.map(|u| view! { <img src=u loading="lazy" alt="" /> })}
+                                                        </div>
+                                                        <div class="mp-name truncate">{c.name.unwrap_or_else(|| "Unnamed".to_string())}</div>
+                                                        <div class="mp-meta tnum">{format!("{} faces", c.face_count)}</div>
+                                                        {badge.map(|b| view! {
+                                                            <span class="mp-badge is-strong tnum" data-testid=format!("merge-match-pct-{}", c.cluster_id)>{b}</span>
+                                                        })}
+                                                    </button>
+                                                }
+                                            }).collect_view()}
+                                            <AutoLoadSentinel
+                                                remaining=Signal::derive(move || total_candidates.saturating_sub(merge_visible_limit.get()))
+                                                on_more=move |_| merge_visible_limit.update(|n| *n += 120)
+                                            />
+                                        </>
+                                    }.into_any()
                                 }}
                             </div>
                             <div class="modal-foot">
@@ -962,19 +957,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn face_match_badge_formats_valid_similarity_and_ignores_zero() {
+    fn face_match_badge_only_shows_on_true_matches_and_omits_non_matches() {
         assert_eq!(face_match_badge(0.916), Some((92, "92% match".to_string())));
-        assert_eq!(face_match_badge(0.42), Some((42, "42% possible".to_string())));
-        assert_eq!(face_match_badge(0.28), Some((28, "28% low".to_string())));
+        assert_eq!(face_match_badge(0.45), Some((45, "45% match".to_string())));
         assert_eq!(face_match_badge(1.04), Some((100, "100% match".to_string())));
+        assert_eq!(face_match_badge(0.44), None);
+        assert_eq!(face_match_badge(0.38), None);
         assert_eq!(face_match_badge(0.0), None);
         assert_eq!(face_match_badge(-0.15), None);
     }
 
     #[test]
     fn is_suggested_match_uses_expected_threshold() {
-        assert!(!is_suggested_match(0.499));
-        assert!(is_suggested_match(0.50));
+        assert!(!is_suggested_match(0.449));
+        assert!(is_suggested_match(0.45));
         assert!(is_suggested_match(0.88));
     }
 

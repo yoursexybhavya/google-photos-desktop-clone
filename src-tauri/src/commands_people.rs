@@ -376,6 +376,34 @@ pub async fn people_list_clusters(
     .map_err(|e| e.to_string())?
 }
 
+/// Ranks merge candidates using the original pre-Rust algorithm:
+/// strong visual matches (`>= 0.40`) first by descending similarity (with >0.02 tieband),
+/// then named groups, then largest face groups, preserving all non-blocked candidates.
+pub(crate) fn sort_merge_candidates(list: &mut [MergeCandidateRecord]) {
+    list.sort_by(|a, b| {
+        let a_likely = a.similarity >= 0.40;
+        let b_likely = b.similarity >= 0.40;
+        b_likely
+            .cmp(&a_likely)
+            .then_with(|| {
+                if a_likely && (b.similarity - a.similarity).abs() > 0.02 {
+                    b.similarity
+                        .partial_cmp(&a.similarity)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .then_with(|| b.name.is_some().cmp(&a.name.is_some()))
+            .then_with(|| b.face_count.cmp(&a.face_count))
+            .then_with(|| {
+                b.similarity
+                    .partial_cmp(&a.similarity)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+    });
+}
+
 #[tauri::command]
 pub async fn people_get_merge_candidates(
     state: State<'_, AppState>,
@@ -386,25 +414,32 @@ pub async fn people_get_merge_candidates(
     let tok = state.media_token.clone();
     tokio::task::spawn_blocking(move || {
         let conn = crate::db::open_readonly_library_db(&app_support).map_err(|e| e.to_string())?;
-        let target_blob: Option<Vec<u8>> = conn
-            .query_row("SELECT centroid_blob FROM person_clusters WHERE cluster_id = ?1", [&cluster_id], |r| r.get(0))
-            .ok()
-            .flatten();
+        let (src_entity_type, target_blob): (String, Option<Vec<u8>>) = conn
+            .query_row(
+                "SELECT entity_type, centroid_blob FROM person_clusters WHERE cluster_id = ?1",
+                [&cluster_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or_else(|_| ("human".to_string(), None));
         let target_vec = target_blob.map(|b| blob_to_f32_vec(&b)).unwrap_or_default();
 
         let mut stmt = conn
             .prepare(
                 "SELECT cluster_id, name, cover_face_id, entity_type, hide_mode, face_count, centroid_blob
-                 FROM person_clusters WHERE cluster_id != ?1 AND hide_mode != 'blocked' AND face_count > 0",
+                 FROM person_clusters WHERE entity_type = ?1 AND cluster_id != ?2 AND hide_mode != 'blocked' AND face_count > 0",
             )
             .map_err(|e| e.to_string())?;
         let mut list: Vec<MergeCandidateRecord> = stmt
-            .query_map([&cluster_id], |r| {
+            .query_map(params![&src_entity_type, &cluster_id], |r| {
                 let cfid: Option<String> = r.get(2)?;
                 let blob: Option<Vec<u8>> = r.get(6)?;
-                let sim = if let (false, Some(b)) = (target_vec.is_empty(), blob) {
-                    let v = blob_to_f32_vec(&b);
-                    (fotosk_core::cosine_sim_normalized(&target_vec, &v) as f64).clamp(0.0, 1.0)
+                let sim = if src_entity_type == "human" && !target_vec.is_empty() {
+                    if let Some(b) = blob {
+                        let v = blob_to_f32_vec(&b);
+                        (fotosk_core::cosine_sim_normalized(&target_vec, &v) as f64).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    }
                 } else {
                     0.0
                 };
@@ -422,12 +457,7 @@ pub async fn people_get_merge_candidates(
             .map_err(|e| e.to_string())?
             .filter_map(Result::ok)
             .collect();
-        list.sort_by(|a, b| {
-            b.similarity
-                .partial_cmp(&a.similarity)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| b.face_count.cmp(&a.face_count))
-        });
+        sort_merge_candidates(&mut list);
         Ok(list)
     })
     .await
@@ -1088,5 +1118,29 @@ mod tests {
         .expect("centroid");
         assert!(cent[0] > 0.99, "core face similarity preserved cleanly: {cent:?}");
         assert!(cent[1].abs() < 1e-4, "wrong-person outlier excluded from centroid: {cent:?}");
+    }
+
+    #[test]
+    fn sort_merge_candidates_preserves_all_and_ranks_likely_named_size() {
+        let mk = |id: &str, name: Option<&str>, count: i64, sim: f64| MergeCandidateRecord {
+            cluster_id: id.to_string(),
+            name: name.map(str::to_string),
+            cover_face_id: None,
+            cover_face_url: None,
+            entity_type: "human".to_string(),
+            hide_mode: "none".to_string(),
+            face_count: count,
+            similarity: sim,
+        };
+        let mut list = vec![
+            mk("zero_sim", None, 2, 0.0),
+            mk("small_unnamed", None, 5, 0.25),
+            mk("big_named", Some("GunGun"), 500, 0.12),
+            mk("likely_hi", None, 8, 0.72),
+            mk("likely_mid", None, 40, 0.44),
+        ];
+        sort_merge_candidates(&mut list);
+        let ids: Vec<&str> = list.iter().map(|c| c.cluster_id.as_str()).collect();
+        assert_eq!(ids, vec!["likely_hi", "likely_mid", "big_named", "small_unnamed", "zero_sim"]);
     }
 }

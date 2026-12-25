@@ -761,7 +761,7 @@ pub fn App() -> impl IntoView {
                         node_ref=search_input_ref
                         type="search"
                         data-testid="global-search-input"
-                        placeholder=move || if nav.get() == NavSection::People { "Search people & pets…" } else { "Search…" }
+                        placeholder=move || if nav.get() == NavSection::People { "Search people…" } else { "Search…" }
                         aria-label=move || if nav.get() == NavSection::People { "Search people & pets" } else { "Search library" }
                         prop:value=move || search_input.get()
                         on:input=move |ev| {
@@ -1610,6 +1610,22 @@ async fn run_wkwebview_ui_audit() {
             record_shot("12_person_detail", None, None).await;
             let _ = audit_real_click(&doc, "[data-testid='open-merge-picker-btn']");
             audit_sleep_ms(350).await;
+            let merge_total = audit_count(&doc, "[data-testid^='merge-candidate-']");
+            let merge_bad_badges = doc
+                .query_selector_all("[data-testid^='merge-match-pct-']")
+                .ok()
+                .map(|nl| {
+                    let mut bad = 0usize;
+                    for i in 0..nl.length() {
+                        if let Some(el) = nl.get(i).and_then(|n| n.text_content()) {
+                            if el.contains("possible") || el.contains("low") {
+                                bad += 1;
+                            }
+                        }
+                    }
+                    bad
+                })
+                .unwrap_or(0);
             record_shot("14_person_merge_picker", None, None).await;
             let _ = audit_real_click(&doc, ".modal .btn-ghost");
             audit_sleep_ms(150).await;
@@ -1621,6 +1637,8 @@ async fn run_wkwebview_ui_audit() {
                 "peopleSearchCount": people_search_count,
                 "cardClick": pc_click,
                 "detailOpen": detail_open,
+                "mergeTotalVisible": merge_total,
+                "mergeBadBadges": merge_bad_badges,
                 "backClick": back_click,
                 "gridRestored": grid_back,
             });
