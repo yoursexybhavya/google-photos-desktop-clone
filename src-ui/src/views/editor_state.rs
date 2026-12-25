@@ -182,6 +182,20 @@ pub struct SliderDef {
 
 pub const FILTER_PRESETS: &[&str] = &[
     "Original",
+    "Golden Glow",
+    "Vintage Glow",
+    "Venice",
+    "Faded Glow",
+    "Morning",
+    "Pop",
+    "Accentuate",
+    "Portrait",
+    "Smooth",
+    "Fine Art",
+    "Bright",
+    "Push",
+    "Structure",
+    "Silhouette",
     "Vivid",
     "Vivid Warm",
     "Vivid Cool",
@@ -192,6 +206,51 @@ pub const FILTER_PRESETS: &[&str] = &[
     "Silvertone",
     "Noir",
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DiscoverLookDef {
+    pub name: &'static str,
+    pub author: &'static str,
+    pub category: &'static str,
+    pub summary: &'static str,
+    pub preview_css: &'static str,
+    pub glow: f64,
+    pub fade: f64,
+    pub frame_border: f64,
+}
+
+pub const DISCOVER_LOOKS: &[DiscoverLookDef] = &[
+    DiscoverLookDef { name: "Golden Glow", author: "@captured", category: "Discover", summary: "Warm sunlit highlights, optical bloom halo & archival print border.", preview_css: "sepia(0.32) saturate(1.22) brightness(1.04)", glow: 42.0, fade: 8.0, frame_border: 38.0 },
+    DiscoverLookDef { name: "Vintage Glow", author: "@niveedhy", category: "Discover", summary: "Nostalgic lifted shadows with warm amber highlight bloom.", preview_css: "sepia(0.38) contrast(0.92) brightness(1.05)", glow: 36.0, fade: 22.0, frame_border: 0.0 },
+    DiscoverLookDef { name: "Venice", author: "@cinetone", category: "Discover", summary: "Luminous coastal contrast with teal shadow depth.", preview_css: "contrast(1.08) saturate(1.16) hue-rotate(-6deg)", glow: 14.0, fade: 10.0, frame_border: 0.0 },
+    DiscoverLookDef { name: "Faded Glow", author: "@fotosk", category: "Discover", summary: "Soft matte black point with airy pastel highlight haze.", preview_css: "contrast(0.88) brightness(1.06) sepia(0.18)", glow: 28.0, fade: 26.0, frame_border: 0.0 },
+    DiscoverLookDef { name: "Morning", author: "@fotosk", category: "Discover", summary: "Crisp early-light warmth and gentle skin luminance.", preview_css: "brightness(1.08) saturate(1.12) sepia(0.14)", glow: 30.0, fade: 6.0, frame_border: 0.0 },
+    DiscoverLookDef { name: "Pop", author: "@snapseed", category: "Discover", summary: "Punchy contrast & color vibrance for travel and street.", preview_css: "contrast(1.24) saturate(1.36)", glow: 0.0, fade: 0.0, frame_border: 0.0 },
+    DiscoverLookDef { name: "Accentuate", author: "@snapseed", category: "Discover", summary: "Shadow clarity recovery with vibrant mids and texture.", preview_css: "contrast(1.14) saturate(1.24) brightness(1.02)", glow: 0.0, fade: 0.0, frame_border: 0.0 },
+    DiscoverLookDef { name: "Portrait", author: "@snapseed", category: "Discover", summary: "Warm natural skin tones with soft spotlight falloff.", preview_css: "saturate(1.06) brightness(1.04) sepia(0.1)", glow: 12.0, fade: 0.0, frame_border: 0.0 },
+    DiscoverLookDef { name: "Smooth", author: "@snapseed", category: "Discover", summary: "Gentle midtone rolloff and silky matte tonal curve.", preview_css: "contrast(0.95) brightness(1.03)", glow: 18.0, fade: 12.0, frame_border: 0.0 },
+    DiscoverLookDef { name: "Fine Art", author: "@snapseed", category: "Discover", summary: "Gallery monochrome toning with deep silver blacks.", preview_css: "grayscale(1) contrast(1.18) brightness(1.02)", glow: 0.0, fade: 4.0, frame_border: 24.0 },
+    DiscoverLookDef { name: "Bright", author: "@snapseed", category: "Discover", summary: "High-key luminosity lift preserving clean highlights.", preview_css: "brightness(1.18) saturate(1.08)", glow: 16.0, fade: 0.0, frame_border: 0.0 },
+    DiscoverLookDef { name: "Push", author: "@snapseed", category: "Discover", summary: "Analog pushed film look with rich warm midrange punch.", preview_css: "contrast(1.26) saturate(1.18) sepia(0.14)", glow: 8.0, fade: 0.0, frame_border: 0.0 },
+    DiscoverLookDef { name: "Structure", author: "@snapseed", category: "Discover", summary: "Crisp micro-contrast emphasis across detail & textures.", preview_css: "contrast(1.28) brightness(1.0)", glow: 0.0, fade: 0.0, frame_border: 0.0 },
+    DiscoverLookDef { name: "Silhouette", author: "@snapseed", category: "Discover", summary: "Crushed architectural shadows against radiant skies.", preview_css: "contrast(1.55) brightness(0.92)", glow: 0.0, fade: 0.0, frame_border: 0.0 },
+    DiscoverLookDef { name: "Vivid", author: "@apple", category: "Apple", summary: "Vibrant daylight contrast and crisp blues & greens.", preview_css: "saturate(1.32) contrast(1.08)", glow: 0.0, fade: 0.0, frame_border: 0.0 },
+    DiscoverLookDef { name: "Vivid Warm", author: "@apple", category: "Apple", summary: "Golden warmth layered over Vivid color response.", preview_css: "saturate(1.28) sepia(0.18)", glow: 0.0, fade: 0.0, frame_border: 0.0 },
+    DiscoverLookDef { name: "Vivid Cool", author: "@apple", category: "Apple", summary: "Crisp arctic tint with heightened micro-saturation.", preview_css: "saturate(1.26) hue-rotate(-10deg)", glow: 0.0, fade: 0.0, frame_border: 0.0 },
+    DiscoverLookDef { name: "Dramatic", author: "@apple", category: "Apple", summary: "Editorial film contrast with toned highlight rolloff.", preview_css: "contrast(1.24) saturate(0.88)", glow: 0.0, fade: 6.0, frame_border: 0.0 },
+    DiscoverLookDef { name: "Dramatic Warm", author: "@apple", category: "Apple", summary: "Warm obsidian editorial toning for moody scenes.", preview_css: "contrast(1.22) saturate(0.88) sepia(0.24)", glow: 0.0, fade: 6.0, frame_border: 0.0 },
+    DiscoverLookDef { name: "Dramatic Cool", author: "@apple", category: "Apple", summary: "Cool steel cinema grading with crisp blacks.", preview_css: "contrast(1.24) saturate(0.84) hue-rotate(-12deg)", glow: 0.0, fade: 6.0, frame_border: 0.0 },
+    DiscoverLookDef { name: "Mono", author: "@apple", category: "Apple", summary: "Balanced neutral black & white tonal response.", preview_css: "grayscale(1)", glow: 0.0, fade: 0.0, frame_border: 0.0 },
+    DiscoverLookDef { name: "Silvertone", author: "@apple", category: "Apple", summary: "Cool selenium silver-gelatin monochrome print look.", preview_css: "grayscale(1) contrast(1.14)", glow: 0.0, fade: 4.0, frame_border: 0.0 },
+    DiscoverLookDef { name: "Noir", author: "@apple", category: "Apple", summary: "Deep high-contrast classic noir silver blacks.", preview_css: "grayscale(1) contrast(1.42) brightness(0.95)", glow: 0.0, fade: 0.0, frame_border: 0.0 },
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedLook {
+    pub name: String,
+    pub state_json: String,
+}
 
 pub const LIGHTROOM_PROFILES: &[&str] = &[
     "Adobe Color",
@@ -283,6 +342,8 @@ pub fn default_editor_state() -> EditorState {
         "lensBlurAmount",
         "fade",
         "halation",
+        "glow",
+        "frameBorder",
     ] {
         values.insert(k.to_string(), 0.0);
     }
@@ -393,7 +454,17 @@ pub fn section_keys(id: &str) -> &'static [&'static str] {
             "parametricDarks",
             "parametricShadows",
         ],
-        "effects" => &["texture", "clarity", "dehaze", "vignetteAmount", "grainAmount"],
+        "effects" => &[
+            "texture",
+            "clarity",
+            "dehaze",
+            "vignetteAmount",
+            "grainAmount",
+            "fade",
+            "halation",
+            "glow",
+            "frameBorder",
+        ],
         "detail" => &["sharpenIntensity", "noiseAmount", "noiseColor"],
         "optics" => &["defringe", "distortion"],
         "lensBlur" => &["lensBlurAmount"],
@@ -592,6 +663,8 @@ pub fn to_develop_params(st: &EditorState) -> DevelopParams {
         filter_strength: st.filter_strength as f32,
         fade: val("fade"),
         halation: val("halation"),
+        glow: val("glow"),
+        frame_border: val("frameBorder"),
         crop_x: st.crop.rect.x as f32,
         crop_y: st.crop.rect.y as f32,
         crop_w: st.crop.rect.w as f32,
@@ -655,6 +728,102 @@ pub fn load_clipboard_settings() -> Option<EditorState> {
     let ls = win.local_storage().ok()??;
     let raw = ls.get_item(CLIPBOARD_KEY).ok()??;
     serde_json::from_str::<EditorState>(&raw).ok()
+}
+
+const CUSTOM_LOOKS_KEY: &str = "fotosk.editor.customLooks.v1";
+const LAST_EDITS_KEY: &str = "fotosk.editor.lastEdits.v1";
+const FAV_LOOKS_KEY: &str = "fotosk.editor.favLooks.v1";
+
+fn read_storage(key: &str) -> Option<String> {
+    let win = web_sys::window()?;
+    let ls = win.local_storage().ok()??;
+    ls.get_item(key).ok()?
+}
+
+fn write_storage(key: &str, val: &str) {
+    let Some(win) = web_sys::window() else { return; };
+    let Ok(Some(ls)) = win.local_storage() else { return; };
+    let _ = ls.set_item(key, val);
+}
+
+pub fn apply_discover_look(s: &mut EditorState, def: DiscoverLookDef) {
+    s.filter = def.name.to_string();
+    if s.filter_strength < 5.0 {
+        s.filter_strength = 100.0;
+    }
+    s.values.insert("glow".to_string(), def.glow);
+    s.values.insert("fade".to_string(), def.fade);
+    s.values.insert("frameBorder".to_string(), def.frame_border);
+}
+
+pub fn apply_named_look(s: &mut EditorState, name: &str) {
+    if name == "Original" {
+        s.filter = "Original".to_string();
+        s.values.insert("glow".to_string(), 0.0);
+        s.values.insert("fade".to_string(), 0.0);
+        s.values.insert("frameBorder".to_string(), 0.0);
+        return;
+    }
+    if let Some(def) = DISCOVER_LOOKS.iter().find(|d| d.name == name) {
+        apply_discover_look(s, *def);
+    } else {
+        s.filter = name.to_string();
+    }
+}
+
+pub fn find_discover_look(name: &str) -> Option<&'static DiscoverLookDef> {
+    DISCOVER_LOOKS.iter().find(|d| d.name == name)
+}
+
+pub fn load_custom_looks() -> Vec<SavedLook> {
+    read_storage(CUSTOM_LOOKS_KEY)
+        .and_then(|s| serde_json::from_str::<Vec<SavedLook>>(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_custom_looks(looks: &[SavedLook]) {
+    if let Ok(raw) = serde_json::to_string(looks) {
+        write_storage(CUSTOM_LOOKS_KEY, &raw);
+    }
+}
+
+pub fn look_recipe_json(st: &EditorState) -> String {
+    let mut recipe = st.clone();
+    recipe.crop = CropState::default();
+    recipe.snapshots.clear();
+    recipe.red_eye_spots.clear();
+    recipe.retouch_spots.clear();
+    serde_json::to_string(&recipe).unwrap_or_default()
+}
+
+pub fn save_last_edits(st: &EditorState) {
+    let raw = look_recipe_json(st);
+    if !raw.is_empty() {
+        write_storage(LAST_EDITS_KEY, &raw);
+    }
+}
+
+pub fn load_last_edits() -> Option<String> {
+    read_storage(LAST_EDITS_KEY)
+}
+
+pub fn load_favorite_looks() -> Vec<String> {
+    read_storage(FAV_LOOKS_KEY)
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn toggle_favorite_look(name: &str) -> Vec<String> {
+    let mut favs = load_favorite_looks();
+    if let Some(pos) = favs.iter().position(|x| x == name) {
+        favs.remove(pos);
+    } else {
+        favs.push(name.to_string());
+    }
+    if let Ok(raw) = serde_json::to_string(&favs) {
+        write_storage(FAV_LOOKS_KEY, &raw);
+    }
+    favs
 }
 
 pub fn create_radial_mask(idx: usize) -> DspMaskLayer {
@@ -762,5 +931,19 @@ mod tests {
         let r = fit_aspect_crop(1600.0, 1200.0, 1.0);
         assert!((r.w - 0.75).abs() < 1e-3);
         assert!((r.h - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn snapseed_discover_look_populates_glow_fade_and_gallery_frame() {
+        let mut st = default_editor_state();
+        apply_named_look(&mut st, "Golden Glow");
+        assert!(any_edited(&st));
+        let dp = to_develop_params(&st);
+        assert_eq!(dp.filter_name, "Golden Glow");
+        assert!(dp.glow > 30.0);
+        assert!(dp.frame_border > 30.0);
+        apply_named_look(&mut st, "Original");
+        assert_eq!(to_develop_params(&st).glow, 0.0);
+        assert!(!any_edited(&st));
     }
 }

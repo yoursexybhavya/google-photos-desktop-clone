@@ -1704,6 +1704,16 @@ async fn run_wkwebview_ui_audit() {
     audit_sleep_ms(500).await;
     let editor_open = doc.query_selector("[data-testid='photo-editor'], .ed-root").ok().flatten().is_some();
     record_shot("40_photo_editor", None, None).await;
+    let _ = audit_real_click(&doc, "[data-testid='editor-mode-filters']");
+    audit_sleep_ms(220).await;
+    let _ = audit_real_click(&doc, "[data-testid='editor-filter-golden-glow']");
+    audit_sleep_ms(320).await;
+    record_shot("40c_editor_looks", None, None).await;
+    let _ = audit_real_click(&doc, "[data-testid='looks-tab-my']");
+    audit_sleep_ms(220).await;
+    record_shot("40d_editor_my_looks", None, None).await;
+    let _ = audit_real_click(&doc, "[data-testid='editor-mode-adjust']");
+    audit_sleep_ms(180).await;
     record_shot("40b_editor_1080", Some(1080), Some(760)).await;
 
     let report = serde_json::json!({

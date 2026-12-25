@@ -332,6 +332,71 @@ fn preset_look_adjust(
             ng = (g * 1.03 + 0.02 * sh).clamp(0.0, 1.0);
             nb = (b * 0.98 + 0.05 * sh).clamp(0.0, 1.0);
         }
+        "Faded Glow" => {
+            let lift = 0.065;
+            nr = (r * 0.92 + lift + 0.055 * lum).clamp(0.0, 1.0);
+            ng = (g * 0.91 + lift + 0.04 * lum).clamp(0.0, 1.0);
+            nb = (b * 0.87 + lift + 0.02 * (1.0 - lum)).clamp(0.0, 1.0);
+        }
+        "Morning" => {
+            nr = (r * 1.07 + 0.03).clamp(0.0, 1.0);
+            ng = (g * 1.05 + 0.02).clamp(0.0, 1.0);
+            nb = (b * 0.96 + 0.015).clamp(0.0, 1.0);
+        }
+        "Pop" => {
+            let s = lum * lum * (3.0 - 2.0 * lum);
+            let k = (s - lum) * 0.45;
+            nr = (lum + (r - lum) * 1.38 + k).clamp(0.0, 1.0);
+            ng = (lum + (g - lum) * 1.38 + k).clamp(0.0, 1.0);
+            nb = (lum + (b - lum) * 1.38 + k).clamp(0.0, 1.0);
+        }
+        "Accentuate" => {
+            nr = (lum + (r - lum) * 1.24 + (1.0 - lum) * 0.04).clamp(0.0, 1.0);
+            ng = (lum + (g - lum) * 1.22 + (1.0 - lum) * 0.04).clamp(0.0, 1.0);
+            nb = (lum + (b - lum) * 1.24 + (1.0 - lum) * 0.04).clamp(0.0, 1.0);
+        }
+        "Portrait" => {
+            nr = (r * 1.04 + 0.025).clamp(0.0, 1.0);
+            ng = (g * 1.01 + 0.018).clamp(0.0, 1.0);
+            nb = (b * 0.95 + 0.015).clamp(0.0, 1.0);
+        }
+        "Smooth" => {
+            let s = lum * lum * (3.0 - 2.0 * lum);
+            nr = (r * 0.94 + s * 0.06 + 0.02).clamp(0.0, 1.0);
+            ng = (g * 0.94 + s * 0.06 + 0.02).clamp(0.0, 1.0);
+            nb = (b * 0.94 + s * 0.06 + 0.02).clamp(0.0, 1.0);
+        }
+        "Fine Art" => {
+            let s = lum * lum * (3.0 - 2.0 * lum);
+            let m = (lum * 0.3 + s * 0.7).clamp(0.0, 1.0);
+            nr = (m * 1.02 + 0.015).clamp(0.0, 1.0);
+            ng = m;
+            nb = (m * 0.96).clamp(0.0, 1.0);
+        }
+        "Bright" => {
+            nr = (r * 1.14 + 0.05).clamp(0.0, 1.0);
+            ng = (g * 1.14 + 0.05).clamp(0.0, 1.0);
+            nb = (b * 1.12 + 0.04).clamp(0.0, 1.0);
+        }
+        "Push" => {
+            let s = lum * lum * (3.0 - 2.0 * lum);
+            let k = (s - lum) * 0.65;
+            nr = (r * 1.06 + k).clamp(0.0, 1.0);
+            ng = (g * 1.04 + k * 0.95).clamp(0.0, 1.0);
+            nb = (b * 0.95 + k * 0.9).clamp(0.0, 1.0);
+        }
+        "Structure" => {
+            let s = lum * lum * (3.0 - 2.0 * lum);
+            nr = (r + (s - lum) * 0.5).clamp(0.0, 1.0);
+            ng = (g + (s - lum) * 0.5).clamp(0.0, 1.0);
+            nb = (b + (s - lum) * 0.5).clamp(0.0, 1.0);
+        }
+        "Silhouette" => {
+            let v = if lum < 0.38 { lum * 0.25 } else { lum * 1.12 };
+            nr = (r * 0.4 + v * 0.6).clamp(0.0, 1.0);
+            ng = (g * 0.4 + v * 0.6).clamp(0.0, 1.0);
+            nb = (b * 0.4 + v * 0.6).clamp(0.0, 1.0);
+        }
         _ => {}
     }
     r = r + (nr - r) * strength01;
@@ -459,8 +524,17 @@ pub fn apply_develop_rgba(px: &mut [u8], width: u32, height: u32, params: &Devel
             || params.grade_highlights.sat > 1e-3
             || params.grade_highlights.lum.abs() > 1e-3);
 
+    let glow_eff = if params.glow > 1e-4 {
+        params.glow
+    } else if matches!(params.filter_name.as_str(), "Golden Glow" | "Vintage Glow" | "Faded Glow" | "Morning") {
+        28.0 * (params.filter_strength / 100.0)
+    } else {
+        0.0
+    };
+
     let need_spatial = (params.effects_enabled
         && (params.texture.abs() > 1e-4 || params.clarity.abs() > 1e-4 || params.dehaze.abs() > 1e-4))
+        || glow_eff > 1e-4
         || (params.detail_enabled
             && (params.sharpen_amount > 1e-4
                 || params.noise_luminance > 1e-4
@@ -856,8 +930,19 @@ pub fn apply_develop_rgba(px: &mut [u8], width: u32, height: u32, params: &Devel
                 }
             }
 
-            // Step 8: Filter / Look Preset Layer
+            // Step 8: Filter / Look Preset Layer + Snapseed Glamour Glow Bloom
             (r, g, b) = preset_look_adjust(&params.filter_name, look_strength, r, g, b);
+            if let (Some(sat), true) = (&sat_tbl, glow_eff > 1e-4) {
+                let bloom = sat.mean_rgb01(x, y, clar_r);
+                let g_amt = (glow_eff / 100.0).clamp(0.0, 1.0) * 0.42;
+                let highlight = (0.299 * bloom[0] + 0.587 * bloom[1] + 0.114 * bloom[2]).powf(0.9);
+                let soft_r = (bloom[0] + highlight * 0.18).clamp(0.0, 1.0);
+                let soft_g = (bloom[1] + highlight * 0.16).clamp(0.0, 1.0);
+                let soft_b = (bloom[2] + highlight * 0.12).clamp(0.0, 1.0);
+                r = (r * (1.0 - g_amt * 0.45) + soft_r * g_amt).clamp(0.0, 1.0);
+                g = (g * (1.0 - g_amt * 0.45) + soft_g * g_amt).clamp(0.0, 1.0);
+                b = (b * (1.0 - g_amt * 0.45) + soft_b * g_amt).clamp(0.0, 1.0);
+            }
 
             // Step 9: Post-Crop Vignette (Amount, Midpoint, Roundness, Feather)
             if vignette_active {
@@ -905,6 +990,22 @@ pub fn apply_develop_rgba(px: &mut [u8], width: u32, height: u32, params: &Devel
             px[idx] = (r * 255.0).round().clamp(0.0, 255.0) as u8;
             px[idx + 1] = (g * 255.0).round().clamp(0.0, 255.0) as u8;
             px[idx + 2] = (b * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+
+    // Step 10.5: Optional Crisp Gallery Frame Border (Snapseed Golden Glow / Film print style)
+    if params.frame_border > 1e-4 {
+        let bw = (((w.min(h) as f32) * (params.frame_border / 100.0) * 0.06).round() as usize).max(1);
+        for y in 0..h {
+            for x in 0..w {
+                if x < bw || x >= w.saturating_sub(bw) || y < bw || y >= h.saturating_sub(bw) {
+                    let i = (y * w + x) * 4;
+                    px[i] = 247;
+                    px[i + 1] = 245;
+                    px[i + 2] = 240;
+                    px[i + 3] = 255;
+                }
+            }
         }
     }
 
@@ -1066,5 +1167,43 @@ mod tests {
         let dark_block = vec![25u8, 25, 25, 255].repeat(64);
         let auto = auto_tone_rgba(&dark_block);
         assert!(auto.exposure > 0 && auto.shadows > 0);
+    }
+
+    #[test]
+    fn snapseed_looks_glow_and_gallery_frame_work() {
+        let mut img = vec![120u8, 120, 120, 255].repeat(32 * 32);
+        // Inject a bright light source in the center so glow halos outward.
+        let center_idx = (16 * 32 + 16) * 4;
+        img[center_idx] = 250;
+        img[center_idx + 1] = 250;
+        img[center_idx + 2] = 250;
+
+        let mut p_golden = DevelopParams::default();
+        p_golden.filter_name = "Golden Glow".to_string();
+        p_golden.filter_strength = 100.0;
+        p_golden.glow = 55.0;
+        p_golden.frame_border = 50.0;
+        let mut golden = img.clone();
+        apply_develop_rgba(&mut golden, 32, 32, &p_golden);
+
+        // Edge pixel must be rendered with crisp gallery cream border (247, 245, 240).
+        assert_eq!(&golden[0..4], &[247, 245, 240, 255]);
+        // Interior pixel warms up (R > B) and gets subtle highlight halo lift near the center.
+        let mid_idx = (15 * 32 + 15) * 4;
+        assert!(golden[mid_idx] > golden[mid_idx + 2], "Golden Glow should warm highlights: {:?}", &golden[mid_idx..mid_idx+3]);
+
+        // Vintage Glow lifts shadows above original baseline.
+        let mut dark = vec![20u8, 20, 20, 255].repeat(8 * 8);
+        let mut p_vintage = DevelopParams::default();
+        p_vintage.filter_name = "Vintage Glow".to_string();
+        apply_develop_rgba(&mut dark, 8, 8, &p_vintage);
+        assert!(dark[0] > 28, "Vintage Glow should lift matte shadows, got {}", dark[0]);
+
+        // Venice cools shadows mildly while keeping midtones luminous.
+        let mut venice = vec![100u8, 100, 100, 255].repeat(8 * 8);
+        let mut p_venice = DevelopParams::default();
+        p_venice.filter_name = "Venice".to_string();
+        apply_develop_rgba(&mut venice, 8, 8, &p_venice);
+        assert!(venice[2] >= 95 && venice[0] >= 100);
     }
 }

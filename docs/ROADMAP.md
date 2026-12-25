@@ -1,7 +1,7 @@
 # FOTOSK — Master Phased Plan, Feature Inventory & User Preferences
 
-> **Current Status:** **PAUSED — Awaiting User Confirmation** before starting Phase 1 implementation.  
-> **Active Codebase Baseline:** Commit `da97793` (`v0.5.0`) — Pure-Rust Desktop Architecture (`src-tauri` + `fotosk-core` + `fotosk-ffi` + `fotosk-wasm` + `src-ui` Leptos CSR WASM + macOS Swift Neural Engine Helper + Windows `fotosk-win-helper`).  
+> **Current Status:** **Phases 1–3 COMPLETED & Verified (`main`) — Phase 4 (`rclone` Multi-Cloud) Next.**  
+> **Active Codebase Baseline:** Commit `da97793` (`v0.5.0`) -> `1e4d965` (Phase 1) -> `6b941ce` (Phase 2) -> Phase 3 Snapseed Looks (`MY LOOKS` + `DISCOVER`).  
 > **Previous Completed History:** Original Phases 0–9 (`IMPLEMENTATION_PLAN.md` & `docs/checkpoints/`) plus Pure-Rust & Smoked Crystal upgrades are recorded below and in persistent `claude-mem` observations (`#90`–`#203`).
 
 ---
@@ -42,10 +42,10 @@
 
 ---
 
-## 4. Active Phased Execution Plan *(PAUSED — Start Only When User Says)*
+## 4. Active Phased Execution Plan
 
-### Phase 1 — Icon Alignment + Smoked Crystal Liquid UI Unification + Face Match `%` Restoration
-*Status: Design Question Pending (`Approach 1` Floating Crystal Islands vs Docked Strips) -> Then Spec -> Implement.*
+### Phase 1 — Icon Alignment + Smoked Crystal Liquid UI Unification + Face Match `%` Restoration ✅ COMPLETED (`1e4d965`)
+*Delivered: Symmetric heart/compare/rotate icons, optical flex centering, `{pct}% match` badges + batch selection in Merge Picker, and Smoked Crystal / Frosted Alabaster glass across Editor, Lightbox, Info Drawer, Modals & Diagnostics.*
 1. **Restore Missing Face Recognition Match Percentage Badge *(Newly Added Bug)*:**
    - Surface `{pct}% match` badge clearly on every candidate card inside `Select groups to merge at once` ([src-ui/src/views/people.rs](../../src-ui/src/views/people.rs), backed by existing `MergeCandidateRecord.similarity` in [src-tauri/src/commands_people.rs](../../src-tauri/src/commands_people.rs)).
    - Restore **`Select Suggested (>= 45% match)`** / `Select Visible` / `Clear` batch helpers in the Merge Picker so unnamed face clusters can be reviewed & merged effortlessly at a glance.
@@ -56,8 +56,8 @@
 3. **Unify Smoked Crystal / Frosted Alabaster Liquid UI Across All Sub-Views, Editor, Lightbox & Settings:**
    - Restyle `PhotoEditor` (`Adjust | Filters | Crop | Tools`), Lightbox toolbar & floating Info Drawer, Diagnostics modal, Offline AI Setup modal, Hidden Vault Passcode Setup, Timeline popovers, Shortcuts/Slideshow modals, and Utilities cards with matching floating crystal bezels, translucent backdrop blur, and Platinum CTAs (replacing legacy flat dark bars & yellow `Done` button).
 
-### Phase 2 — Adobe Lightroom-Parity Non-Destructive Edit Engine (Rust DSP + Smoked Crystal UI)
-*Reverse-engineer `/Applications/Adobe Lightroom.app/Contents/Resources/LrDevelopController.lua`, `CameraProfiles/`, and `LensProfiles/` while keeping FOTOSK's Smoked Crystal UI/UX.*
+### Phase 2 — Adobe Lightroom-Parity Non-Destructive Edit Engine (Rust DSP + Smoked Crystal UI) ✅ COMPLETED (`6b941ce`)
+*Delivered: Pure-Rust `fotosk-dsp` engine shared identically across 60fps WASM canvas preview & native JPEG export (`Auto | B&W | HDR`, Color Profiles, Light/Whites/Blacks, Point & Parametric Tone Curves, WB/Color, 8-ch Color Mixer & Point Color, 3-Way Color Grading, Effects, Detail, Optics, Lens Blur, Crop/Geometry, Radial/Linear Masking, Snapshots, Copy/Paste Settings, Prev/Next Filmstrip).*
 1. **Develop Header & Workflow Tools:** `Auto | B&W | HDR` modes, Color Profile selector, Copy/Paste Edit Settings across photos, Snapshots/Versions history, Interactive Before/After split & hold-to-compare, and scrollable bottom Filmstrip inside Editor.
 2. **Full Parametric Rust DSP Engine (`fotosk-core/src/editor_dsp.rs` + WebGL/WASM live 60fps preview):**
    - **Light:** Exposure, Contrast, Highlights, Shadows, Whites, Blacks + **Point & Parametric Tone Curve** (RGB, Red, Green, Blue channels).
@@ -66,8 +66,8 @@
    - **Detail:** Sharpening (Amount, Radius, Detail, Masking) & Noise Reduction (Luminance + Color NR with Detail/Contrast/Smoothness).
    - **Optics, Lens Blur & Geometry/Tools:** Chromatic Aberration / Lens Distortion / Vignette correction toggles, simulated depth Lens Blur (Amount, Bokeh Shape, Focal Range), Healing / Spot Removal / Red-Eye / Brush & Radial Masking layers, plus full Crop/Straighten/Geometry perspective transforms.
 
-### Phase 3 — Snapseed Looks & Discover Presets Suite
-*Authentic look & preset pipeline modeled from your iPhone Snapseed reference screenshots inside Smoked Crystal UI.*
+### Phase 3 — Snapseed Looks & Discover Presets Suite ✅ COMPLETED
+*Delivered: `MY LOOKS` (`Original`, `Current`, `Last edits`, `+ Save as Look`, `Customise`, JSON `Share`) + `DISCOVER` curated looks (`Golden Glow`, `Vintage Glow`, `Venice`, `Faded Glow`, `Morning`, `Pop`, `Accentuate`, `Portrait`, `Smooth`, `Fine Art`, `Bright`, `Push`, `Structure`, `Silhouette`, Apple looks), optical highlight `Glow` bloom via `RgbSat`, Gallery Frame print border, and `.ed-profile-select` polish.*
 1. **`MY LOOKS` System:** `Current`, `Last edits`, `+ Save as Look` custom user presets saved in SQLite, `Customise` stacked edit-layer inspector/reordering, and Look recipe Export/Share.
 2. **`DISCOVER` Curated Looks:** Built-in high-craft look recipes matching your iPhone reference (`Golden Glow`, `Vintage Glow`, `Venice`, `Portrait`, `Smooth`, `Pop`, `Accentuate`, `Faded Glow`, `Morning`, `Fine Art`, `Noir`, `Silhouette`) with smooth Smoked Crystal preview transitions and live strength slider.
 

@@ -193,11 +193,13 @@ pub struct DevelopParams {
     pub lens_bokeh: String,
     pub lens_focal_range: f32,
 
-    // Look / Filter preset
+    // Look / Filter preset (Lightroom & Snapseed optical recipes)
     pub filter_name: String,
     pub filter_strength: f32,
     pub fade: f32,
     pub halation: f32,
+    pub glow: f32,
+    pub frame_border: f32,
 
     // Geometry Perspective & Crop
     pub crop_x: f32,
@@ -299,6 +301,8 @@ impl Default for DevelopParams {
             filter_strength: 100.0,
             fade: 0.0,
             halation: 0.0,
+            glow: 0.0,
+            frame_border: 0.0,
             crop_x: 0.0,
             crop_y: 0.0,
             crop_w: 1.0,

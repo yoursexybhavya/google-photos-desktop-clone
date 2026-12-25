@@ -11,13 +11,13 @@ use crate::models::MediaDetail;
 use crate::tauri::{tauri_invoke, tauri_invoke_unit};
 use crate::views::editor_panels::{
     make_val_slider, ColorGradingSection, ColorMixerSection, CurvesWidget, EdSlider,
-    InspectorSection, MaskingSection, SnapshotsSection,
+    InspectorSection, LooksPanel, MaskingSection, SnapshotsSection,
 };
 use crate::views::editor_state::{
     any_edited, aspect_ratio_value, default_editor_state, fit_aspect_crop,
-    load_clipboard_settings, parse_saved_state, save_clipboard_settings, to_develop_params,
-    CropState, EditorMode, SliderDef, SpotMark, ASPECT_RATIOS, BOKEH_SHAPES,
-    FILTER_PRESETS, LIGHTROOM_PROFILES,
+    load_clipboard_settings, parse_saved_state, save_clipboard_settings, save_last_edits,
+    to_develop_params, CropState, EditorMode, SliderDef, SpotMark, ASPECT_RATIOS, BOKEH_SHAPES,
+    LIGHTROOM_PROFILES,
 };
 
 fn build_preview_buffer(html_img: &web_sys::HtmlImageElement) -> Option<(u32, u32, Vec<u8>)> {
@@ -279,6 +279,7 @@ pub fn PhotoEditor(
             return;
         };
         let state_json = serde_json::to_string(&cur).unwrap_or_default();
+        save_last_edits(&cur);
         let id = mid_done.clone();
         busy.set(true);
         spawn_local(async move {
@@ -380,7 +381,7 @@ pub fn PhotoEditor(
                 <div class="ed-seg" role="tablist">
                     {[
                         (EditorMode::Adjust, "adjust", "Adjust"),
-                        (EditorMode::Filters, "filters", "Filters"),
+                        (EditorMode::Filters, "filters", "Looks"),
                         (EditorMode::Crop, "crop", "Crop"),
                         (EditorMode::Tools, "tools", "Tools"),
                     ].into_iter().map(|(m, mstr, lbl)| {
@@ -640,11 +641,15 @@ pub fn PhotoEditor(
                                     {make_val_slider(st, SliderDef { key: "texture", label: "Texture", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
                                     {make_val_slider(st, SliderDef { key: "clarity", label: "Clarity", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
                                     {make_val_slider(st, SliderDef { key: "dehaze", label: "Dehaze", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "glow", label: "Glow", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "fade", label: "Fade", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "halation", label: "Halation", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default")}
                                     {make_val_slider(st, SliderDef { key: "vignetteAmount", label: "Vignette", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
                                     {make_val_slider(st, SliderDef { key: "vignetteMidpoint", label: "Midpoint", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default")}
                                     {make_val_slider(st, SliderDef { key: "vignetteFeather", label: "Feather", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default")}
                                     {make_val_slider(st, SliderDef { key: "grainAmount", label: "Grain", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default")}
                                     {make_val_slider(st, SliderDef { key: "grainSize", label: "Grain Size", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default")}
+                                    {make_val_slider(st, SliderDef { key: "frameBorder", label: "Gallery Frame", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default")}
                                 </InspectorSection>
 
                                 <InspectorSection id="detail" title="Detail" icon="triangleBlade" st=st has_auto=false>
@@ -696,32 +701,12 @@ pub fn PhotoEditor(
                         }.into_any(),
 
                         EditorMode::Filters => view! {
-                            <>
-                                <div class="ed-insp-head"><span class="ed-insp-title">"Looks & Presets"</span><i class="ed-rule" /></div>
-                                <div style="padding:8px 16px 4px">
-                                    <EdSlider
-                                        def=SliderDef { key: "filterStrength", label: "Amount", min: 0.0, max: 100.0, step: 1.0, bipolar: false }
-                                        value=Signal::derive(move || st.get().filter_strength)
-                                        on_change=move |v| st.update(|s| s.filter_strength = v)
-                                    />
-                                </div>
-                                <div class="ed-filter-list">
-                                    {FILTER_PRESETS.iter().map(|&name| {
-                                        let testid = format!("editor-filter-{}", name.to_lowercase().replace(' ', "-"));
-                                        view! {
-                                            <button
-                                                type="button"
-                                                data-testid=testid
-                                                class=move || if st.get().filter == name { "ed-filter-row is-on" } else { "ed-filter-row" }
-                                                on:click=move |_| st.update(|s| s.filter = name.to_string())
-                                            >
-                                                <img src=src_url alt="" />
-                                                <span>{name}</span>
-                                            </button>
-                                        }
-                                    }).collect_view()}
-                                </div>
-                            </>
+                            <LooksPanel
+                                st=st
+                                src_url=src_url
+                                on_customise=Callback::new(move |_| st.update(|s| s.mode = EditorMode::Adjust))
+                                on_toast=Callback::new(move |m| toast.set(Some(m)))
+                            />
                         }.into_any(),
 
                         EditorMode::Crop => view! {

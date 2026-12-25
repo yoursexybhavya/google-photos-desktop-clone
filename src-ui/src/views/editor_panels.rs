@@ -4,9 +4,11 @@ use wasm_bindgen::JsCast;
 
 use crate::icons::Icon;
 use crate::views::editor_state::{
-    create_linear_mask, create_radial_mask, default_editor_state, is_section_enabled,
-    parse_saved_state, CurvePoint, EditSnapshot, EditorState, SectionState, SliderDef,
-    MIXER_CHANNELS,
+    apply_named_look, create_linear_mask, create_radial_mask, default_editor_state,
+    find_discover_look, is_section_enabled, load_custom_looks, load_favorite_looks,
+    load_last_edits, look_recipe_json, parse_saved_state, save_custom_looks, toggle_favorite_look,
+    CurvePoint, EditSnapshot, EditorMode, EditorState, SavedLook, SectionState, SliderDef,
+    DISCOVER_LOOKS, MIXER_CHANNELS,
 };
 use crate::wasm_dsp::{compute_rgb_histogram_64, curve_lut};
 
@@ -781,6 +783,387 @@ pub fn SnapshotsSection(st: RwSignal<EditorState>) -> impl IntoView {
                     </div>
                 }
             }).collect_view()}
+        </div>
+    }
+}
+
+/// Snapseed-inspired `MY LOOKS` & `DISCOVER` panel with glow, fade, gallery frame,
+/// persistent Last Edits, custom saved looks, look info inspector, and Share JSON export.
+#[component]
+pub fn LooksPanel(
+    st: RwSignal<EditorState>,
+    src_url: Signal<String>,
+    on_customise: Callback<()>,
+    on_toast: Callback<(String, bool)>,
+) -> impl IntoView {
+    let tab = RwSignal::new("discover");
+    let custom_looks = RwSignal::new(load_custom_looks());
+    let fav_looks = RwSignal::new(load_favorite_looks());
+    let only_favs = RwSignal::new(false);
+    let info_open = RwSignal::new(false);
+    let save_open = RwSignal::new(false);
+    let draft_look = RwSignal::new(String::new());
+    let last_edits = Signal::derive(move || load_last_edits());
+
+    let save_current_as_look = move || {
+        let nm = draft_look.get_untracked().trim().to_string();
+        let existing = custom_looks.get_untracked();
+        let name = if nm.is_empty() {
+            format!("Look {}", existing.len() + 1)
+        } else {
+            nm
+        };
+        let mut next = existing;
+        next.retain(|l| l.name != name);
+        next.insert(
+            0,
+            SavedLook {
+                name: name.clone(),
+                state_json: look_recipe_json(&st.get_untracked()),
+            },
+        );
+        save_custom_looks(&next);
+        custom_looks.set(next);
+        draft_look.set(String::new());
+        save_open.set(false);
+        on_toast.run((format!("Saved \"{name}\" to My Looks"), false));
+    };
+
+    let share_look = move |_| {
+        let json = look_recipe_json(&st.get_untracked());
+        if let Some(win) = web_sys::window() {
+            let nav = win.navigator();
+            let cb = nav.clipboard();
+            let _ = cb.write_text(&json);
+            on_toast.run(("Look recipe copied to clipboard".to_string(), false));
+        }
+    };
+
+    let active_look_meta = Signal::derive(move || {
+        let cur = st.get();
+        if let Some(def) = find_discover_look(&cur.filter) {
+            (def.name.to_string(), def.author.to_string(), def.summary.to_string())
+        } else if cur.filter == "Original" {
+            (
+                "Original".to_string(),
+                "@fotosk".to_string(),
+                "Unfiltered camera rendition — tune glow, fade, or gallery frame anytime.".to_string(),
+            )
+        } else {
+            (
+                cur.filter.clone(),
+                "@custom".to_string(),
+                "Saved non-destructive recipe from My Looks.".to_string(),
+            )
+        }
+    });
+
+    view! {
+        <div class="ed-looks-panel">
+            <div class="ed-insp-head">
+                <span class="ed-insp-title">"Looks & Presets"</span>
+                <i class="ed-rule" />
+            </div>
+
+            <div class="ed-looks-toprow">
+                <div class="ed-looks-seg" role="tablist">
+                    <button
+                        type="button"
+                        role="tab"
+                        data-testid="looks-tab-my"
+                        class=move || if tab.get() == "my" { "is-active" } else { "" }
+                        on:click=move |_| tab.set("my")
+                    >"MY LOOKS"</button>
+                    <button
+                        type="button"
+                        role="tab"
+                        data-testid="looks-tab-discover"
+                        class=move || if tab.get() == "discover" { "is-active" } else { "" }
+                        on:click=move |_| tab.set("discover")
+                    >"DISCOVER"</button>
+                </div>
+                {move || (tab.get() == "discover").then(|| view! {
+                    <button
+                        type="button"
+                        class=move || if only_favs.get() { "ed-look-fav-filter is-on" } else { "ed-look-fav-filter" }
+                        title="Show Saved Favorites"
+                        on:click=move |_| only_favs.update(|v| *v = !*v)
+                    >
+                        <Icon name="heart" size=12 />
+                    </button>
+                })}
+                <button
+                    type="button"
+                    class=move || if info_open.get() { "ed-look-fav-filter is-on" } else { "ed-look-fav-filter" }
+                    title="Look Details"
+                    on:click=move |_| info_open.update(|v| *v = !*v)
+                >
+                    <Icon name="info" size=12 />
+                </button>
+            </div>
+
+            {move || info_open.get().then(|| {
+                let (nm, auth, sum) = active_look_meta.get();
+                let cur = st.get();
+                let g = cur.values.get("glow").copied().unwrap_or(0.0);
+                let fd = cur.values.get("fade").copied().unwrap_or(0.0);
+                let fr = cur.values.get("frameBorder").copied().unwrap_or(0.0);
+                view! {
+                    <div class="ed-look-detail">
+                        <div class="ed-look-detail-head">
+                            <strong>{nm}</strong>
+                            <span>{auth}</span>
+                        </div>
+                        <p>{sum}</p>
+                        <div class="ed-look-detail-metrics">
+                            <span>{format!("Amount {:.0}%", cur.filter_strength)}</span>
+                            <span>{format!("Glow {g:.0}")}</span>
+                            <span>{format!("Fade {fd:.0}")}</span>
+                            <span>{format!("Frame {fr:.0}")}</span>
+                        </div>
+                    </div>
+                }
+            })}
+
+            {move || if tab.get() == "my" {
+                let looks_list = custom_looks.get();
+                let has_last = last_edits.get().is_some();
+                view! {
+                    <div class="ed-looks-my">
+                        {move || if save_open.get() {
+                            view! {
+                                <div class="ed-looks-save-bar">
+                                    <input
+                                        type="text"
+                                        class="input ed-snap-input"
+                                        placeholder="Name your look…"
+                                        prop:value=move || draft_look.get()
+                                        on:input=move |ev| draft_look.set(event_target_value(&ev))
+                                    />
+                                    <button type="button" class="ed-mini-pill is-on" on:click=move |_| save_current_as_look()>"Save"</button>
+                                    <button type="button" class="ed-mini-pill" on:click=move |_| save_open.set(false)><Icon name="x" size=12 /></button>
+                                </div>
+                            }.into_any()
+                        } else {
+                            view! {
+                                <button
+                                    type="button"
+                                    class="ed-looks-cta"
+                                    data-testid="looks-save-as-btn"
+                                    on:click=move |_| save_open.set(true)
+                                >
+                                    <Icon name="plus" size=14 />
+                                    <span>"SAVE AS LOOK"</span>
+                                </button>
+                            }.into_any()
+                        }}
+
+                        <div class="ed-looks-grid">
+                            <button
+                                type="button"
+                                data-testid="editor-filter-original"
+                                class=move || if st.get().filter == "Original" { "ed-look-card is-on" } else { "ed-look-card" }
+                                on:click=move |_| st.update(|s| apply_named_look(s, "Original"))
+                            >
+                                <div class="ed-look-thumb">
+                                    <img src=src_url alt="" />
+                                </div>
+                                <div class="ed-look-meta">
+                                    <span class="ed-look-name">"Original"</span>
+                                    <span class="ed-look-author">"Reset Look"</span>
+                                </div>
+                            </button>
+
+                            <button
+                                type="button"
+                                class="ed-look-card is-current"
+                                on:click=move |_| info_open.update(|v| *v = !*v)
+                            >
+                                <div class="ed-look-thumb">
+                                    <img src=src_url alt="" />
+                                </div>
+                                <div class="ed-look-meta">
+                                    <span class="ed-look-name">"Current"</span>
+                                    <span class="ed-look-author">{move || st.get().filter}</span>
+                                </div>
+                            </button>
+
+                            <button
+                                type="button"
+                                class="ed-look-card"
+                                disabled=!has_last
+                                on:click=move |_| {
+                                    if let Some(raw) = load_last_edits() {
+                                        let cur_crop = st.get_untracked().crop;
+                                        let cur_snaps = st.get_untracked().snapshots;
+                                        let mut restored = parse_saved_state(Some(&raw));
+                                        restored.crop = cur_crop;
+                                        restored.snapshots = cur_snaps;
+                                        restored.mode = EditorMode::Filters;
+                                        st.set(restored);
+                                        on_toast.run(("Applied Last edits".to_string(), false));
+                                    }
+                                }
+                            >
+                                <div class="ed-look-thumb" style="filter: contrast(1.06) saturate(1.08)">
+                                    <img src=src_url alt="" />
+                                </div>
+                                <div class="ed-look-meta">
+                                    <span class="ed-look-name">"Last edits"</span>
+                                    <span class="ed-look-author">{if has_last { "Ready" } else { "None yet" }}</span>
+                                </div>
+                            </button>
+
+                            {looks_list.into_iter().map(|lk| {
+                                let nm_apply = lk.name.clone();
+                                let nm_del = lk.name.clone();
+                                let lk_json = lk.state_json.clone();
+                                view! {
+                                    <div class=move || if st.get().filter == nm_apply { "ed-look-card is-on" } else { "ed-look-card" }>
+                                        <button
+                                            type="button"
+                                            class="ed-look-thumb-btn"
+                                            on:click={
+                                                let j = lk_json.clone();
+                                                move |_| {
+                                                    let cur_crop = st.get_untracked().crop;
+                                                    let cur_snaps = st.get_untracked().snapshots;
+                                                    let mut restored = parse_saved_state(Some(&j));
+                                                    restored.crop = cur_crop;
+                                                    restored.snapshots = cur_snaps;
+                                                    restored.mode = EditorMode::Filters;
+                                                    st.set(restored);
+                                                }
+                                            }
+                                        >
+                                            <div class="ed-look-thumb">
+                                                <img src=src_url alt="" />
+                                            </div>
+                                        </button>
+                                        <div class="ed-look-meta-row">
+                                            <button
+                                                type="button"
+                                                class="ed-look-meta-btn"
+                                                on:click={
+                                                    let j = lk_json;
+                                                    move |_| {
+                                                        let cur_crop = st.get_untracked().crop;
+                                                        let cur_snaps = st.get_untracked().snapshots;
+                                                        let mut restored = parse_saved_state(Some(&j));
+                                                        restored.crop = cur_crop;
+                                                        restored.snapshots = cur_snaps;
+                                                        restored.mode = EditorMode::Filters;
+                                                        st.set(restored);
+                                                    }
+                                                }
+                                            >
+                                                <span class="ed-look-name">{lk.name}</span>
+                                                <span class="ed-look-author">"Saved Look"</span>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="ed-look-del"
+                                                title="Remove Look"
+                                                on:click=move |_| {
+                                                    let mut next = custom_looks.get_untracked();
+                                                    next.retain(|x| x.name != nm_del);
+                                                    save_custom_looks(&next);
+                                                    custom_looks.set(next);
+                                                }
+                                            >
+                                                <Icon name="x" size=10 />
+                                            </button>
+                                        </div>
+                                    </div>
+                                }
+                            }).collect_view()}
+                        </div>
+                    </div>
+                }.into_any()
+            } else {
+                let favs = fav_looks.get();
+                let filter_fav = only_favs.get();
+                view! {
+                    <div class="ed-looks-grid">
+                        <button
+                            type="button"
+                            data-testid="editor-filter-original"
+                            class=move || if st.get().filter == "Original" { "ed-look-card is-on" } else { "ed-look-card" }
+                            on:click=move |_| st.update(|s| apply_named_look(s, "Original"))
+                        >
+                            <div class="ed-look-thumb">
+                                <img src=src_url alt="" />
+                            </div>
+                            <div class="ed-look-meta">
+                                <span class="ed-look-name">"Original"</span>
+                                <span class="ed-look-author">"Unfiltered"</span>
+                            </div>
+                        </button>
+
+                        {DISCOVER_LOOKS.iter().filter(|d| !filter_fav || favs.iter().any(|f| f == d.name)).map(|def| {
+                            let testid = format!("editor-filter-{}", def.name.to_lowercase().replace(' ', "-"));
+                            let name_str = def.name;
+                            let is_fav = favs.iter().any(|f| f == def.name);
+                            view! {
+                                <div class=move || if st.get().filter == name_str { "ed-look-card is-on" } else { "ed-look-card" }>
+                                    <button
+                                        type="button"
+                                        data-testid=testid
+                                        class="ed-look-thumb-btn"
+                                        on:click=move |_| st.update(|s| apply_named_look(s, name_str))
+                                    >
+                                        <div class="ed-look-thumb">
+                                            <img src=src_url style=format!("filter:{}", def.preview_css) alt="" />
+                                        </div>
+                                    </button>
+                                    <div class="ed-look-meta-row">
+                                        <button
+                                            type="button"
+                                            class="ed-look-meta-btn"
+                                            on:click=move |_| st.update(|s| apply_named_look(s, name_str))
+                                        >
+                                            <span class="ed-look-name">{def.name}</span>
+                                            <span class="ed-look-author">{format!("by {}", def.author)}</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class=if is_fav { "ed-look-heart is-fav" } else { "ed-look-heart" }
+                                            title="Favorite Look"
+                                            on:click=move |_| {
+                                                fav_looks.set(toggle_favorite_look(name_str));
+                                            }
+                                        >
+                                            <Icon name="heart" size=11 />
+                                        </button>
+                                    </div>
+                                </div>
+                            }
+                        }).collect_view()}
+                    </div>
+                }.into_any()
+            }}
+
+            <div class="ed-looks-actions">
+                <button type="button" class="ed-mini-pill" on:click=share_look>
+                    <Icon name="share" size=12 />
+                    <span>"Share"</span>
+                </button>
+                <button type="button" class="ed-mini-pill" on:click=move |_| on_customise.run(())>
+                    <Icon name="sliders" size=12 />
+                    <span>"Customise"</span>
+                </button>
+            </div>
+
+            <div class="ed-looks-sliders">
+                <EdSlider
+                    def=SliderDef { key: "filterStrength", label: "Amount", min: 0.0, max: 100.0, step: 1.0, bipolar: false }
+                    value=Signal::derive(move || st.get().filter_strength)
+                    on_change=move |v| st.update(|s| s.filter_strength = v)
+                />
+                {make_val_slider(st, SliderDef { key: "glow", label: "Glow", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default")}
+                {make_val_slider(st, SliderDef { key: "fade", label: "Fade", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default")}
+                {make_val_slider(st, SliderDef { key: "frameBorder", label: "Gallery Frame", min: 0.0, max: 100.0, step: 1.0, bipolar: false }, "default")}
+            </div>
         </div>
     }
 }
