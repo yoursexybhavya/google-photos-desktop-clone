@@ -4,7 +4,7 @@ use wasm_bindgen_futures::spawn_local;
 use crate::components::WindowTrafficLights;
 use crate::icons::Icon;
 use crate::models::{MediaDetail, SearchHit, StudioItemRecord, StudioVideoEditParams, TimelineItemDescriptor};
-use crate::tauri::{tauri_call, tauri_invoke, tauri_invoke_unit};
+use crate::tauri::{tauri_call, tauri_invoke, tauri_invoke_unit, AliveGuard};
 use crate::views::editor::PhotoEditor;
 use crate::views::editor_panels::EdSlider;
 use crate::views::editor_state::SliderDef;
@@ -161,15 +161,18 @@ fn StudioLibraryPickerModal(
     let picked = RwSignal::new(std::collections::HashSet::<String>::new());
     let busy = RwSignal::new(false);
     let err = RwSignal::new(None::<String>);
+    let guard = AliveGuard::new();
 
-    let load_items = move |q: String, sub: &'static str| {
-        loading.set(true);
-        err.set(None);
+    let guard_load = guard.clone();
+    let load_items = Callback::new(move |(q, sub): (String, &'static str)| {
+        let _ = loading.try_set(true);
+        let _ = err.try_set(None);
+        let g = guard_load.clone();
         spawn_local(async move {
             let trimmed = q.trim().to_string();
             if trimmed.is_empty() {
                 let sub_arg = if sub == "all" { None } else { Some(sub.to_string()) };
-                match tauri_invoke::<_, Vec<TimelineItemDescriptor>>(
+                let res = tauri_invoke::<_, Vec<TimelineItemDescriptor>>(
                     "timeline_get_range",
                     &serde_json::json!({
                         "offset": 0,
@@ -179,18 +182,20 @@ fn StudioLibraryPickerModal(
                         "sortMode": "newest"
                     }),
                 )
-                .await
-                {
-                    Ok(list) => items.set(list),
-                    Err(e) => err.set(Some(e)),
+                .await;
+                if !g.alive() { return; }
+                match res {
+                    Ok(list) => { let _ = items.try_set(list); }
+                    Err(e) => { let _ = err.try_set(Some(e)); }
                 }
             } else {
-                match tauri_invoke::<_, Vec<SearchHit>>(
+                let res = tauri_invoke::<_, Vec<SearchHit>>(
                     "ai_search",
                     &serde_json::json!({ "query": trimmed }),
                 )
-                .await
-                {
+                .await;
+                if !g.alive() { return; }
+                match res {
                     Ok(hits) => {
                         let mapped = hits
                             .into_iter()
@@ -210,17 +215,17 @@ fn StudioLibraryPickerModal(
                                 thumb_url: h.thumb_url,
                             })
                             .collect();
-                        items.set(mapped);
+                        let _ = items.try_set(mapped);
                     }
-                    Err(e) => err.set(Some(e)),
+                    Err(e) => { let _ = err.try_set(Some(e)); }
                 }
             }
-            loading.set(false);
+            let _ = loading.try_set(false);
         });
-    };
+    });
 
     Effect::new(move |_| {
-        load_items(String::new(), "all");
+        load_items.run((String::new(), "all"));
     });
 
     view! {
@@ -250,14 +255,14 @@ fn StudioLibraryPickerModal(
                             on:input=move |ev| query.set(event_target_value(&ev))
                             on:keydown=move |ev| {
                                 if ev.key() == "Enter" {
-                                    load_items(query.get_untracked(), media_filter.get_untracked());
+                                    load_items.run((query.get_untracked(), media_filter.get_untracked()));
                                 }
                             }
                         />
                         <button
                             type="button"
                             class="btn-sm"
-                            on:click=move |_| load_items(query.get_untracked(), media_filter.get_untracked())
+                            on:click=move |_| load_items.run((query.get_untracked(), media_filter.get_untracked()))
                         >
                             "Find"
                         </button>
@@ -268,7 +273,7 @@ fn StudioLibraryPickerModal(
                             class=move || if media_filter.get() == "all" { "ed-look-pill is-on" } else { "ed-look-pill" }
                             on:click=move |_| {
                                 media_filter.set("all");
-                                load_items(query.get_untracked(), "all");
+                                load_items.run((query.get_untracked(), "all"));
                             }
                         >"All"</button>
                         <button
@@ -276,7 +281,7 @@ fn StudioLibraryPickerModal(
                             class=move || if media_filter.get() == "photos" { "ed-look-pill is-on" } else { "ed-look-pill" }
                             on:click=move |_| {
                                 media_filter.set("photos");
-                                load_items(query.get_untracked(), "photos");
+                                load_items.run((query.get_untracked(), "photos"));
                             }
                         >"Photos"</button>
                         <button
@@ -284,7 +289,7 @@ fn StudioLibraryPickerModal(
                             class=move || if media_filter.get() == "videos" { "ed-look-pill is-on" } else { "ed-look-pill" }
                             on:click=move |_| {
                                 media_filter.set("videos");
-                                load_items(query.get_untracked(), "videos");
+                                load_items.run((query.get_untracked(), "videos"));
                             }
                         >"Videos"</button>
                     </div>
@@ -347,18 +352,20 @@ fn StudioLibraryPickerModal(
                             on:click=move |_| {
                                 let ids: Vec<String> = picked.get_untracked().into_iter().collect();
                                 if ids.is_empty() { return; }
-                                busy.set(true);
+                                let _ = busy.try_set(true);
+                                let g = guard.clone();
                                 spawn_local(async move {
-                                    match tauri_invoke::<_, Vec<StudioItemRecord>>(
+                                    let res = tauri_invoke::<_, Vec<StudioItemRecord>>(
                                         "studio_add_library_items",
                                         &serde_json::json!({ "mediaIds": ids }),
                                     )
-                                    .await
-                                    {
+                                    .await;
+                                    if !g.alive() { return; }
+                                    let _ = busy.try_set(false);
+                                    match res {
                                         Ok(added) => on_added.run(added),
-                                        Err(e) => err.set(Some(e)),
+                                        Err(e) => { let _ = err.try_set(Some(e)); }
                                     }
-                                    busy.set(false);
                                 });
                             }
                         >
@@ -382,6 +389,7 @@ fn VideoStudioEditor(
     let busy = RwSignal::new(false);
     let toast = RwSignal::new(None::<(String, bool)>);
     let video_ref = NodeRef::<leptos::html::Video>::new();
+    let guard = AliveGuard::new();
 
     let dur_max = (item.duration_ms.unwrap_or(60_000) as f64 / 1000.0).max(5.0);
     let sid_save = item.studio_id.clone();
@@ -389,29 +397,32 @@ fn VideoStudioEditor(
     let sid_frame = item.studio_id.clone();
     let sid_export = item.studio_id.clone();
 
-    let save_grade = move |close_after: bool| {
+    let guard_save = guard.clone();
+    let save_grade = Callback::new(move |close_after: bool| {
         let cur = vp.get_untracked();
         let json = serde_json::to_string(&cur).unwrap_or_default();
         let sid = sid_save.clone();
-        busy.set(true);
+        let _ = busy.try_set(true);
+        let g = guard_save.clone();
         spawn_local(async move {
-            match tauri_invoke::<_, Option<StudioItemRecord>>(
+            let res = tauri_invoke::<_, Option<StudioItemRecord>>(
                 "studio_save_video_edit",
                 &serde_json::json!({ "studioId": sid, "videoParamsJson": json }),
             )
-            .await
-            {
+            .await;
+            if !g.alive() { return; }
+            let _ = busy.try_set(false);
+            match res {
                 Ok(saved) => {
-                    on_saved.run(saved);
                     if !close_after {
-                        toast.set(Some(("Video color grade & trim saved".to_string(), false)));
+                        let _ = toast.try_set(Some(("Video color grade & trim saved".to_string(), false)));
                     }
+                    on_saved.run(saved);
                 }
-                Err(e) => toast.set(Some((e, true))),
+                Err(e) => { let _ = toast.try_set(Some((e, true))); }
             }
-            busy.set(false);
         });
-    };
+    });
 
     view! {
         <div class="ed-root" data-testid="video-studio-editor">
@@ -423,24 +434,29 @@ fn VideoStudioEditor(
                         type="button"
                         class="ed-revert-btn"
                         disabled=move || busy.get() || !video_grade_changed(&vp.get())
-                        on:click=move |_| {
-                            let sid = sid_revert.clone();
-                            busy.set(true);
-                            spawn_local(async move {
-                                match tauri_invoke::<_, Option<StudioItemRecord>>(
-                                    "studio_revert_edit",
-                                    &serde_json::json!({ "studioId": sid }),
-                                )
-                                .await
-                                {
-                                    Ok(reverted) => {
-                                        vp.set(StudioVideoEditParams::default());
-                                        on_saved.run(reverted);
+                        on:click={
+                            let guard_rv = guard.clone();
+                            move |_| {
+                                let sid = sid_revert.clone();
+                                let _ = busy.try_set(true);
+                                let g = guard_rv.clone();
+                                spawn_local(async move {
+                                    let res = tauri_invoke::<_, Option<StudioItemRecord>>(
+                                        "studio_revert_edit",
+                                        &serde_json::json!({ "studioId": sid }),
+                                    )
+                                    .await;
+                                    if !g.alive() { return; }
+                                    let _ = busy.try_set(false);
+                                    match res {
+                                        Ok(reverted) => {
+                                            let _ = vp.try_set(StudioVideoEditParams::default());
+                                            on_saved.run(reverted);
+                                        }
+                                        Err(e) => { let _ = toast.try_set(Some((e, true))); }
                                     }
-                                    Err(e) => toast.set(Some((e, true))),
-                                }
-                                busy.set(false);
-                            });
+                                });
+                            }
                         }
                     >
                         "Revert Video"
@@ -462,28 +478,33 @@ fn VideoStudioEditor(
                         class="btn-sm"
                         data-testid="studio-video-capture-btn"
                         disabled=move || busy.get()
-                        on:click=move |_| {
-                            let ts = video_ref
-                                .get_untracked()
-                                .map(|el| el.current_time())
-                                .unwrap_or(0.0);
-                            let sid = sid_frame.clone();
-                            busy.set(true);
-                            spawn_local(async move {
-                                match tauri_invoke::<_, StudioItemRecord>(
-                                    "studio_capture_video_frame",
-                                    &serde_json::json!({ "studioId": sid, "timestampSec": ts }),
-                                )
-                                .await
-                                {
-                                    Ok(rec) => {
-                                        toast.set(Some((format!("Captured frame {} into Edit Studio", rec.filename), false)));
-                                        on_captured_frame.run(rec);
+                        on:click={
+                            let guard_cap = guard.clone();
+                            move |_| {
+                                let ts = video_ref
+                                    .get_untracked()
+                                    .map(|el| el.current_time())
+                                    .unwrap_or(0.0);
+                                let sid = sid_frame.clone();
+                                let g = guard_cap.clone();
+                                let _ = busy.try_set(true);
+                                spawn_local(async move {
+                                    let res = tauri_invoke::<_, StudioItemRecord>(
+                                        "studio_capture_video_frame",
+                                        &serde_json::json!({ "studioId": sid, "timestampSec": ts }),
+                                    )
+                                    .await;
+                                    if !g.alive() { return; }
+                                    let _ = busy.try_set(false);
+                                    match res {
+                                        Ok(rec) => {
+                                            let _ = toast.try_set(Some((format!("Captured frame {} into Edit Studio", rec.filename), false)));
+                                            on_captured_frame.run(rec);
+                                        }
+                                        Err(e) => { let _ = toast.try_set(Some((e, true))); }
                                     }
-                                    Err(e) => toast.set(Some((e, true))),
-                                }
-                                busy.set(false);
-                            });
+                                });
+                            }
                         }
                     >
                         <Icon name="camera" size=14 />"Capture Frame"
@@ -493,28 +514,33 @@ fn VideoStudioEditor(
                         class="btn-sm"
                         data-testid="studio-video-export-btn"
                         disabled=move || busy.get()
-                        on:click=move |_| {
-                            let sid = sid_export.clone();
-                            let params = vp.get_untracked();
-                            busy.set(true);
-                            spawn_local(async move {
-                                match tauri_invoke::<_, Option<String>>(
-                                    "studio_export_item",
-                                    &serde_json::json!({ "studioId": sid, "videoParams": params }),
-                                )
-                                .await
-                                {
-                                    Ok(Some(path)) => toast.set(Some((format!("Exported MP4 to {path}"), false))),
-                                    Ok(None) => {}
-                                    Err(e) => toast.set(Some((e, true))),
-                                }
-                                busy.set(false);
-                            });
+                        on:click={
+                            let guard_exp = guard.clone();
+                            move |_| {
+                                let sid = sid_export.clone();
+                                let params = vp.get_untracked();
+                                let g = guard_exp.clone();
+                                let _ = busy.try_set(true);
+                                spawn_local(async move {
+                                    let res = tauri_invoke::<_, Option<String>>(
+                                        "studio_export_item",
+                                        &serde_json::json!({ "studioId": sid, "videoParams": params }),
+                                    )
+                                    .await;
+                                    if !g.alive() { return; }
+                                    let _ = busy.try_set(false);
+                                    match res {
+                                        Ok(Some(path)) => { let _ = toast.try_set(Some((format!("Exported MP4 to {path}"), false))); }
+                                        Ok(None) => {}
+                                        Err(e) => { let _ = toast.try_set(Some((e, true))); }
+                                    }
+                                });
+                            }
                         }
                     >
                         <Icon name="download" size=14 />"Export MP4"
                     </button>
-                    <button type="button" class="ed-done-btn" on:click=move |_| save_grade(true)>
+                    <button type="button" class="ed-done-btn" on:click=move |_| save_grade.run(true)>
                         {move || if busy.get() { "Saving…" } else { "Done" }}
                     </button>
                     <button type="button" class="ed-top-pill" on:click=move |_| on_close.run(())>"Back"</button>

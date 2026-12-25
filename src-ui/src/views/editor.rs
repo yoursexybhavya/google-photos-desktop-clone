@@ -8,7 +8,7 @@ use wasm_bindgen_futures::spawn_local;
 use crate::components::WindowTrafficLights;
 use crate::icons::Icon;
 use crate::models::{MediaDetail, StudioItemRecord};
-use crate::tauri::{tauri_invoke, tauri_invoke_unit};
+use crate::tauri::{tauri_invoke, tauri_invoke_unit, AliveGuard};
 use crate::views::editor_panels::{
     make_val_slider, ColorGradingSection, ColorMixerSection, CurvesWidget, EdSlider,
     InspectorSection, LooksPanel, MaskingSection, SnapshotsSection,
@@ -71,6 +71,7 @@ pub fn PhotoEditor(
     let canvas_ready = RwSignal::new(false);
     let fav = RwSignal::new(initial_detail.is_favorite);
     let has_clipboard = RwSignal::new(load_clipboard_settings().is_some());
+    let guard = AliveGuard::new();
 
     let img_ref = NodeRef::<leptos::html::Img>::new();
     let preview_canvas_ref = NodeRef::<leptos::html::Canvas>::new();
@@ -83,28 +84,36 @@ pub fn PhotoEditor(
         .unwrap_or_else(|| format!("{}&unedited=1", initial_detail.preview_url));
     let src_url = Signal::derive(move || src_url_str.clone());
 
-    let schedule_preview_render = move || {
-        if raf_pending.get_value() {
+    let guard_raf = guard.clone();
+    let schedule_preview_render = Callback::new(move |_: ()| {
+        if !guard_raf.alive() || raf_pending.try_get_value().unwrap_or(true) {
             return;
         }
-        raf_pending.set_value(true);
+        let _ = raf_pending.try_set_value(true);
         let Some(win) = web_sys::window() else {
-            raf_pending.set_value(false);
+            let _ = raf_pending.try_set_value(false);
             return;
         };
+        let g = guard_raf.clone();
         let cb = Closure::once(move || {
-            raf_pending.set_value(false);
-            if comparing.get_untracked() {
+            if !g.alive() {
                 return;
             }
-            let Some(cv_el) = preview_canvas_ref.get_untracked() else {
+            let _ = raf_pending.try_set_value(false);
+            if comparing.try_get_untracked().unwrap_or(true) {
+                return;
+            }
+            let Some(cv_el) = preview_canvas_ref.try_get_untracked().flatten() else {
                 return;
             };
             let cv: &web_sys::HtmlCanvasElement = &cv_el;
-            let Some((pw, ph, mut rgba)) = base_pixels.with_value(|opt| opt.clone()) else {
+            let Some((pw, ph, mut rgba)) = base_pixels.try_with_value(|opt| opt.clone()).flatten() else {
                 return;
             };
-            let dp = to_develop_params(&st.get_untracked());
+            let Some(cur_st) = st.try_get_untracked() else {
+                return;
+            };
+            let dp = to_develop_params(&cur_st);
             apply_develop_rgba(&mut rgba, pw, ph, &dp);
             if cv.width() != pw {
                 cv.set_width(pw);
@@ -120,21 +129,21 @@ pub fn PhotoEditor(
                         ph,
                     ) {
                         let _ = ctx.put_image_data(&img_data, 0.0, 0.0);
-                        canvas_ready.set(true);
+                        let _ = canvas_ready.try_set(true);
                     }
                 }
             }
         });
         let _ = win.request_animation_frame(cb.as_ref().unchecked_ref());
         cb.forget();
-    };
+    });
 
     Effect::new(move |_| {
         let _ = st.get();
         let _ = img_loaded.get();
         let _ = comparing.get();
         if base_pixels.with_value(|opt| opt.is_some()) {
-            schedule_preview_render();
+            schedule_preview_render.run(());
         }
     });
 
@@ -169,45 +178,67 @@ pub fn PhotoEditor(
     };
 
     let mid_revert = media_id.clone();
-    let trigger_revert = move |id: String| {
-        if busy.get_untracked() {
+    let guard_rev = guard.clone();
+    let trigger_revert = Callback::new(move |id: String| {
+        if busy.try_get_untracked().unwrap_or(true) {
             return;
         }
-        busy.set(true);
+        let _ = busy.try_set(true);
+        let g = guard_rev.clone();
         spawn_local(async move {
             if studio_mode {
-                if let Ok(r) = tauri_invoke::<_, Option<StudioItemRecord>>(
+                let res = tauri_invoke::<_, Option<StudioItemRecord>>(
                     "studio_revert_edit",
                     &serde_json::json!({ "studioId": id }),
                 )
-                .await
-                {
-                    st.set(default_editor_state());
-                    if let Some(cb) = on_saved_studio {
-                        cb.run(r);
-                    } else {
-                        on_saved.run(None);
+                .await;
+                if !g.alive() {
+                    return;
+                }
+                let _ = busy.try_set(false);
+                match res {
+                    Ok(r) => {
+                        let _ = st.try_set(default_editor_state());
+                        if let Some(cb) = on_saved_studio {
+                            cb.run(r);
+                        } else {
+                            on_saved.run(None);
+                        }
+                    }
+                    Err(e) => {
+                        let _ = toast.try_set(Some((e, true)));
                     }
                 }
-            } else if let Ok(r) = tauri_invoke::<_, Option<MediaDetail>>(
-                "media_revert_edit",
-                &serde_json::json!({ "mediaId": id }),
-            )
-            .await
-            {
-                st.set(default_editor_state());
-                on_saved.run(r);
+            } else {
+                let res = tauri_invoke::<_, Option<MediaDetail>>(
+                    "media_revert_edit",
+                    &serde_json::json!({ "mediaId": id }),
+                )
+                .await;
+                if !g.alive() {
+                    return;
+                }
+                let _ = busy.try_set(false);
+                match res {
+                    Ok(r) => {
+                        let _ = st.try_set(default_editor_state());
+                        on_saved.run(r);
+                    }
+                    Err(e) => {
+                        let _ = toast.try_set(Some((e, true)));
+                    }
+                }
             }
-            busy.set(false);
         });
-    };
+    });
     let mid_revert_btn = mid_revert.clone();
-    let handle_revert = move || trigger_revert(mid_revert.clone());
+    let handle_revert = move || trigger_revert.run(mid_revert.clone());
 
     let mid_done = media_id.clone();
     let had_edits = initial_detail.has_edits;
+    let guard_done = guard.clone();
     let handle_done = move |_| {
-        if busy.get_untracked() {
+        if busy.try_get_untracked().unwrap_or(true) {
             return;
         }
         let cur = st.get_untracked();
@@ -294,15 +325,20 @@ pub fn PhotoEditor(
         let state_json = serde_json::to_string(&cur).unwrap_or_default();
         save_last_edits(&cur);
         let id = mid_done.clone();
-        busy.set(true);
+        let _ = busy.try_set(true);
+        let g = guard_done.clone();
         spawn_local(async move {
             if studio_mode {
-                match tauri_invoke::<_, Option<StudioItemRecord>>(
+                let res = tauri_invoke::<_, Option<StudioItemRecord>>(
                     "studio_save_edit",
                     &serde_json::json!({ "studioId": id, "editStateJson": state_json, "renderedDataUrl": data_url }),
                 )
-                .await
-                {
+                .await;
+                if !g.alive() {
+                    return;
+                }
+                let _ = busy.try_set(false);
+                match res {
                     Ok(saved) => {
                         if let Some(cb) = on_saved_studio {
                             cb.run(saved);
@@ -310,20 +346,27 @@ pub fn PhotoEditor(
                             on_saved.run(None);
                         }
                     }
-                    Err(e) => toast.set(Some((e, true))),
+                    Err(e) => {
+                        let _ = toast.try_set(Some((e, true)));
+                    }
                 }
             } else {
-                match tauri_invoke::<_, Option<MediaDetail>>(
+                let res = tauri_invoke::<_, Option<MediaDetail>>(
                     "media_save_edit",
                     &serde_json::json!({ "mediaId": id, "editStateJson": state_json, "renderedDataUrl": data_url }),
                 )
-                .await
-                {
+                .await;
+                if !g.alive() {
+                    return;
+                }
+                let _ = busy.try_set(false);
+                match res {
                     Ok(saved) => on_saved.run(saved),
-                    Err(e) => toast.set(Some((e, true))),
+                    Err(e) => {
+                        let _ = toast.try_set(Some((e, true)));
+                    }
                 }
             }
-            busy.set(false);
         });
     };
 
@@ -387,7 +430,7 @@ pub fn PhotoEditor(
                         class="ed-revert-btn"
                         data-testid="editor-revert-btn"
                         disabled=move || busy.get() || !any_edited(&st.get())
-                        on:click=move |_| trigger_revert(mid_revert_btn.clone())
+                        on:click=move |_| trigger_revert.run(mid_revert_btn.clone())
                     >
                         "Revert to Original"
                     </button>
@@ -535,7 +578,7 @@ pub fn PhotoEditor(
                                     let h_img: &web_sys::HtmlImageElement = &el;
                                     if let Some(buf) = build_preview_buffer(h_img) {
                                         base_pixels.set_value(Some(buf));
-                                        schedule_preview_render();
+                                        schedule_preview_render.run(());
                                     }
                                 }
                             }

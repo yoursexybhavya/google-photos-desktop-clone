@@ -325,42 +325,70 @@ const host = {
     const satTiles = mapConfig.satelliteTileUrl
       ? [mapConfig.satelliteTileUrl]
       : ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'];
+    const sources = {
+      apple_satellite: { type: 'raster', tiles: satTiles, tileSize: 256, maxzoom: mapConfig.satelliteMaxZoom || 19 },
+    };
+    const layers = [{ id: 'bg', type: 'background', paint: { 'background-color': '#0b141c' } }];
+    if (mapConfig.hasOfflineAssets && mapConfig.pmtilesUrl) {
+      sources.naturalearth = { type: 'vector', url: `pmtiles://${mapConfig.pmtilesUrl}` };
+      layers.push(
+        {
+          id: 'countries-fill',
+          type: 'fill',
+          source: 'naturalearth',
+          'source-layer': 'countries',
+          paint: { 'fill-color': '#183042', 'fill-opacity': mapConfig.offlineOnly ? 1 : 0.25 },
+        },
+        {
+          id: 'countries-border',
+          type: 'line',
+          source: 'naturalearth',
+          'source-layer': 'countries',
+          paint: { 'line-color': '#497396', 'line-opacity': mapConfig.offlineOnly ? 0.9 : 0.35, 'line-width': 1 },
+        }
+      );
+    }
+    layers.push({ id: 'sat', type: 'raster', source: 'apple_satellite' });
+
     const map = new maplibre.Map({
       container,
-      style: {
-        version: 8,
-        sources: {
-          apple_satellite: { type: 'raster', tiles: satTiles, tileSize: 256, maxzoom: mapConfig.satelliteMaxZoom || 19 },
-        },
-        layers: [
-          { id: 'bg', type: 'background', paint: { 'background-color': '#0b141c' } },
-          { id: 'sat', type: 'raster', source: 'apple_satellite' },
-        ],
-      },
+      style: { version: 8, sources, layers },
       center: [lon, lat],
-      zoom: hasInit ? 15 : 4,
+      zoom: hasInit ? 14 : 4,
       maxZoom: 20,
       attributionControl: false,
     });
-    const inst = { map, pin: null, markers: [], mode: 'picker', onPick };
+    const inst = { map, pin: null, markers: [], moveRaf: null, mode: 'picker', onPick };
     instances.set(id, inst);
+    map.on('load', () => {
+      try { map.resize(); } catch {}
+    });
+    setTimeout(() => {
+      try { map.resize(); } catch {}
+    }, 80);
     map.on('click', (ev) => onPick?.(ev.lngLat.lat, ev.lngLat.lng));
-    if (hasInit) host.setPickerPin(id, lat, lon, true);
+    if (hasInit) host.setPickerPin(id, lat, lon, true, false);
     return id;
   },
 
-  setPickerPin(id, lat, lon, valid) {
+  setPickerPin(id, lat, lon, valid, panTo = false) {
     const inst = instances.get(id);
     if (!inst) return;
-    if (!valid) {
+    if (!valid || !Number.isFinite(lat) || !Number.isFinite(lon)) {
       inst.pin?.remove();
       inst.pin = null;
       return;
     }
     if (!inst.pin) {
-      const el = document.createElement('div');
-      el.className = 'loc-drop-pin';
-      inst.pin = new maplibre.Marker({ element: el, draggable: true, anchor: 'bottom' })
+      const wrap = document.createElement('div');
+      wrap.className = 'loc-drop-pin-wrap';
+      const halo = document.createElement('div');
+      halo.className = 'loc-drop-pin-halo';
+      const tip = document.createElement('div');
+      tip.className = 'loc-drop-pin';
+      wrap.appendChild(halo);
+      wrap.appendChild(tip);
+      inst.pin = new maplibre.Marker({ element: wrap, draggable: true, anchor: 'bottom' })
         .setLngLat([lon, lat])
         .addTo(inst.map);
       inst.pin.on('dragend', () => {
@@ -369,6 +397,11 @@ const host = {
       });
     } else {
       inst.pin.setLngLat([lon, lat]);
+    }
+    if (panTo) {
+      try {
+        inst.map.easeTo({ center: [lon, lat], zoom: Math.max(inst.map.getZoom(), 14), duration: 320 });
+      } catch {}
     }
   },
 

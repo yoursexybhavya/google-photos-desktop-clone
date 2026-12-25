@@ -1821,11 +1821,27 @@ async fn run_wkwebview_ui_audit() {
     audit_sleep_ms(350).await;
     let info_open = doc.query_selector("[data-testid='lightbox-info-panel']").ok().flatten().is_some();
     record_shot("38_lightbox_info", None, None).await;
+    let info_loc_has_map = doc.query_selector("[data-testid='info-location-map']").ok().flatten().is_some();
+    let info_loc_has_paste = doc.query_selector("[data-testid='info-loc-paste-input']").ok().flatten().is_some();
+    let lb_no_dup_loc_btn = doc.query_selector("[data-testid='lightbox-location-btn']").ok().flatten().is_none();
+    if let Some(inp) = doc.query_selector("[data-testid='info-loc-paste-input']").ok().flatten() {
+        if let Ok(hi) = inp.clone().dyn_into::<web_sys::HtmlInputElement>() {
+            hi.set_value("27.500030, 75.172930");
+            let ev_i = web_sys::EventInit::new();
+            ev_i.set_bubbles(true);
+            if let Ok(ev) = web_sys::Event::new_with_event_init_dict("input", &ev_i) {
+                let _ = inp.dispatch_event(&ev);
+            }
+            audit_sleep_ms(220).await;
+        }
+    }
+    let info_pin_visible = doc.query_selector(".info-picker-wrap .loc-drop-pin").ok().flatten().is_some();
     record_shot("38b_lightbox_1080", Some(1080), Some(760)).await;
     audit_capture("00_restore_1440_lb", Some(1440), Some(900)).await;
     audit_sleep_ms(220).await;
-    let _ = audit_real_click(&doc, "[data-testid='lightbox-location-btn']");
-    audit_sleep_ms(300).await;
+    let _ = audit_real_click(&doc, "[data-testid='info-expand-loc-btn']");
+    audit_sleep_ms(500).await;
+    let modal_pin_visible = doc.query_selector(".loc-editor-modal .loc-drop-pin").ok().flatten().is_some();
     record_shot("39_location_editor_modal", None, None).await;
     let _ = audit_real_click(&doc, "[data-testid='location-editor-cancel']");
     audit_sleep_ms(180).await;
@@ -1932,6 +1948,18 @@ async fn run_wkwebview_ui_audit() {
     audit_sleep_ms(180).await;
     record_shot("40b_editor_1080", Some(1080), Some(760)).await;
 
+    // Exercise reverting edits & closing editor -> closing lightbox cleanly (verifies zero disposed-signal panics)
+    let _ = audit_real_click(&doc, "[data-testid='editor-revert-btn']");
+    audit_sleep_ms(350).await;
+    if doc.query_selector("[data-testid='photo-editor']").ok().flatten().is_some() {
+        let _ = audit_real_click(&doc, ".ed-done-btn");
+        audit_sleep_ms(350).await;
+    }
+    if doc.query_selector("[data-testid='lightbox-close']").ok().flatten().is_some() {
+        let _ = audit_real_click(&doc, "[data-testid='lightbox-close']");
+        audit_sleep_ms(250).await;
+    }
+
     let report = serde_json::json!({
         "steps": trace,
         "layoutChecks": layout_checks,
@@ -1953,6 +1981,11 @@ async fn run_wkwebview_ui_audit() {
             "tileClick": lb_click,
             "lbOpen": lb_open,
             "infoOpen": info_open,
+            "infoLocHasMap": info_loc_has_map,
+            "infoLocHasPaste": info_loc_has_paste,
+            "noDupLocBtn": lb_no_dup_loc_btn,
+            "infoPinVisible": info_pin_visible,
+            "modalPinVisible": modal_pin_visible,
             "editorOpen": editor_open,
             "sliderDragged": slider_dragged,
             "curveDragged": curve_dragged,

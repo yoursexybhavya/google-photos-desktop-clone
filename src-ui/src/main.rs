@@ -55,9 +55,28 @@ fn report_ui_fault(kind: &str, msg: &str) {
                     div.set_id("fotosk-runtime-fault-banner");
                     let _ = div.set_attribute(
                         "style",
-                        "position:fixed;bottom:14px;left:14px;z-index:99999;max-width:520px;background:#3a1414;color:#ffd6d6;border:1px solid #d94848;border-radius:10px;padding:10px 14px;font:12px/1.4 -apple-system,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,0.5)",
+                        "position:fixed;bottom:14px;left:14px;z-index:99999;max-width:520px;display:flex;align-items:flex-start;gap:10px;background:#3a1414;color:#ffd6d6;border:1px solid #d94848;border-radius:10px;padding:10px 14px;font:12px/1.4 -apple-system,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,0.5)",
                     );
-                    div.set_text_content(Some(&format!("FOTOSK {kind}: {msg}")));
+                    if let Ok(txt) = doc.create_element("span") {
+                        txt.set_text_content(Some(&format!("FOTOSK {kind}: {msg}")));
+                        let _ = div.append_child(&txt);
+                    }
+                    if let Ok(btn) = doc.create_element("button") {
+                        let _ = btn.set_attribute("type", "button");
+                        let _ = btn.set_attribute("aria-label", "Dismiss error");
+                        let _ = btn.set_attribute(
+                            "style",
+                            "flex:none;background:rgba(255,255,255,0.12);border:1px solid rgba(255,255,255,0.22);color:#ffd6d6;border-radius:6px;padding:1px 7px;cursor:pointer;font-size:12px;line-height:1.4",
+                        );
+                        btn.set_text_content(Some("×"));
+                        let div_c = div.clone();
+                        let close_cb = Closure::<dyn FnMut()>::new(move || {
+                            div_c.remove();
+                        });
+                        let _ = btn.add_event_listener_with_callback("click", close_cb.as_ref().unchecked_ref());
+                        close_cb.forget();
+                        let _ = div.append_child(&btn);
+                    }
                     let _ = body.append_child(&div);
                 }
             }

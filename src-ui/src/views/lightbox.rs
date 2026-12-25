@@ -11,7 +11,7 @@ use crate::models::{
 };
 use crate::tauri::{
     copy_text_clipboard, dispatch_window_event, format_bytes, format_duration,
-    format_local_datetime, tauri_call, tauri_invoke, tauri_invoke_unit,
+    format_local_datetime, tauri_call, tauri_invoke, tauri_invoke_unit, AliveGuard,
 };
 use crate::views::editor::PhotoEditor;
 
@@ -28,7 +28,7 @@ extern "C" {
     ) -> i32;
 
     #[wasm_bindgen(js_namespace = ["window", "__FOTOSK_MAP__"])]
-    fn setPickerPin(id: i32, lat: f64, lon: f64, valid: bool);
+    fn setPickerPin(id: i32, lat: f64, lon: f64, valid: bool, pan_to: bool);
 
     #[wasm_bindgen(js_namespace = ["window", "__FOTOSK_MAP__"])]
     fn destroy(id: i32);
@@ -41,17 +41,57 @@ fn has_map_host() -> bool {
         .unwrap_or(false)
 }
 
-fn parse_coordinate_pair(raw: &str) -> Option<(f64, f64)> {
+fn extract_lat_lon_prefix(segment: &str) -> Option<(f64, f64)> {
+    let mut nums = Vec::new();
+    for tok in segment.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')) {
+        if tok.is_empty() || tok == "-" || tok == "." {
+            continue;
+        }
+        if let Ok(v) = tok.parse::<f64>() {
+            nums.push(v);
+            if nums.len() == 2 {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    if nums.len() == 2 && nums[0].is_finite() && nums[1].is_finite() && nums[0].abs() <= 90.0 && nums[1].abs() <= 180.0 {
+        Some((nums[0], nums[1]))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn parse_coordinate_pair(raw: &str) -> Option<(f64, f64)> {
     let s = raw.trim();
     if s.is_empty() {
         return None;
+    }
+    if let Some(p3) = s.find("!3d") {
+        let rest = &s[p3 + 3..];
+        if let Some((la_s, tail)) = rest.split_once("!4d") {
+            let lo_s = tail.split('!').next().unwrap_or(tail);
+            if let (Ok(la), Ok(lo)) = (la_s.parse::<f64>(), lo_s.parse::<f64>()) {
+                if la.is_finite() && lo.is_finite() && la.abs() <= 90.0 && lo.abs() <= 180.0 {
+                    return Some((la, lo));
+                }
+            }
+        }
+    }
+    for marker in ["@", "q=", "query=", "ll="] {
+        if let Some(idx) = s.find(marker) {
+            if let Some(pair) = extract_lat_lon_prefix(&s[idx + marker.len()..]) {
+                return Some(pair);
+            }
+        }
     }
     // Check simple decimal "lat, lon" or "lat lon"
     let cleaned = s.replace(',', " ");
     let parts: Vec<&str> = cleaned.split_whitespace().collect();
     if parts.len() == 2 {
         if let (Ok(lat), Ok(lon)) = (parts[0].parse::<f64>(), parts[1].parse::<f64>()) {
-            if lat.abs() <= 90.0 && lon.abs() <= 180.0 {
+            if lat.is_finite() && lon.is_finite() && lat.abs() <= 90.0 && lon.abs() <= 180.0 {
                 return Some((lat, lon));
             }
         }
@@ -159,17 +199,23 @@ pub fn LocationEditorModal(
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
     let map_config = RwSignal::new(None::<MapConfig>);
+    let guard = AliveGuard::new();
 
+    let g_cfg = guard.clone();
     Effect::new(move |_| {
+        let g = g_cfg.clone();
         spawn_local(async move {
             if let Ok(cfg) = tauri_call::<MapConfig>("places_get_map_config").await {
-                map_config.set(Some(cfg));
+                if g.alive() {
+                    let _ = map_config.try_set(Some(cfg));
+                }
             }
         });
     });
 
     // Mount picker map once config & DOM ready
     let pick_cb_store = StoredValue::new_local(None::<Closure<dyn FnMut(f64, f64)>>);
+    let pan_on_pin_change = RwSignal::new(false);
     Effect::new(move |_| {
         let Some(cfg) = map_config.get() else {
             return;
@@ -186,10 +232,11 @@ pub fn LocationEditorModal(
         let start_lat = initial_lat.unwrap_or(26.5);
         let start_lon = initial_lon.unwrap_or(74.5);
         let cb = Closure::<dyn FnMut(f64, f64)>::new(move |lat: f64, lon: f64| {
-            lat_text.set(format!("{lat:.6}"));
-            lon_text.set(format!("{lon:.6}"));
-            save_source.set("manual".to_string());
-            error.set(None);
+            let _ = pan_on_pin_change.try_set(false);
+            let _ = lat_text.try_set(format!("{lat:.6}"));
+            let _ = lon_text.try_set(format!("{lon:.6}"));
+            let _ = save_source.try_set("manual".to_string());
+            let _ = error.try_set(None);
         });
         let html: &web_sys::HtmlElement = &el;
         let id = initPickerMap(
@@ -210,28 +257,31 @@ pub fn LocationEditorModal(
         };
         let la = lat_text.get().trim().parse::<f64>();
         let lo = lon_text.get().trim().parse::<f64>();
+        let pan = pan_on_pin_change.get_untracked();
         if let (Ok(lat), Ok(lon)) = (la, lo) {
             if lat.is_finite() && lon.is_finite() && lat.abs() <= 90.0 && lon.abs() <= 180.0 {
-                setPickerPin(id, lat, lon, true);
+                setPickerPin(id, lat, lon, true, pan);
                 return;
             }
         }
-        setPickerPin(id, 0.0, 0.0, false);
+        setPickerPin(id, 0.0, 0.0, false, false);
     });
 
     on_cleanup(move || {
-        if let Some(id) = map_id.get_untracked() {
+        if let Some(id) = map_id.try_get_untracked().flatten() {
             destroy(id);
         }
-        pick_cb_store.set_value(None);
+        let _ = pick_cb_store.try_set_value(None);
     });
 
+    let g_srch = guard.clone();
     Effect::new(move |_| {
         let q = search_input.get();
-        if q.trim().is_empty() {
+        if q.trim().is_empty() || parse_coordinate_pair(&q).is_some() {
             hits.set(Vec::new());
             return;
         }
+        let g = g_srch.clone();
         spawn_local(async move {
             if let Ok(list) = tauri_invoke::<_, Vec<LocationSearchHit>>(
                 "places_search_locations",
@@ -239,7 +289,9 @@ pub fn LocationEditorModal(
             )
             .await
             {
-                hits.set(list);
+                if g.alive() {
+                    let _ = hits.try_set(list);
+                }
             }
         });
     });
@@ -268,35 +320,42 @@ pub fn LocationEditorModal(
                             data-testid="loc-modal-extract-btn"
                             disabled=move || busy.get()
                             class="btn btn-sm btn-accent-ghost"
-                            on:click=move |_| {
-                                let id = mid_extract.clone();
-                                busy.set(true);
-                                extract_msg.set(None);
-                                spawn_local(async move {
-                                    match tauri_invoke::<_, ExtractLocationResult>(
-                                        "media_extract_location",
-                                        &serde_json::json!({ "mediaId": id }),
-                                    ).await {
-                                        Ok(res) if res.found => {
-                                            if let Some(c) = res.candidate {
-                                                lat_text.set(format!("{:.6}", c.lat));
-                                                lon_text.set(format!("{:.6}", c.lon));
-                                                if let Some(city) = c.city {
-                                                    place_label.set(city);
+                            on:click={
+                                let g_ext = guard.clone();
+                                move |_| {
+                                    let id = mid_extract.clone();
+                                    let _ = busy.try_set(true);
+                                    let _ = extract_msg.try_set(None);
+                                    let g = g_ext.clone();
+                                    spawn_local(async move {
+                                        let res = tauri_invoke::<_, ExtractLocationResult>(
+                                            "media_extract_location",
+                                            &serde_json::json!({ "mediaId": id }),
+                                        ).await;
+                                        if !g.alive() { return; }
+                                        let _ = busy.try_set(false);
+                                        match res {
+                                            Ok(res) if res.found => {
+                                                if let Some(c) = res.candidate {
+                                                    let _ = pan_on_pin_change.try_set(true);
+                                                    let _ = lat_text.try_set(format!("{:.6}", c.lat));
+                                                    let _ = lon_text.try_set(format!("{:.6}", c.lon));
+                                                    if let Some(city) = c.city {
+                                                        let _ = place_label.try_set(city);
+                                                    }
+                                                    let _ = save_source.try_set("extracted".to_string());
+                                                    let _ = extract_good.try_set(true);
+                                                    let _ = extract_msg.try_set(Some(c.detail));
                                                 }
-                                                save_source.set("extracted".to_string());
-                                                extract_good.set(true);
-                                                extract_msg.set(Some(c.detail));
                                             }
+                                            Ok(_) => {
+                                                let _ = extract_good.try_set(false);
+                                                let _ = extract_msg.try_set(Some("No embedded GPS, text clue, or nearby timestamped photo found.".to_string()));
+                                            }
+                                            Err(e) => { let _ = error.try_set(Some(e)); }
                                         }
-                                        Ok(_) => {
-                                            extract_good.set(false);
-                                            extract_msg.set(Some("No embedded GPS, text clue, or nearby timestamped photo found.".to_string()));
-                                        }
-                                        Err(e) => error.set(Some(e)),
-                                    }
-                                    busy.set(false);
-                                });
+                                    });
+                                }
                             }
                         >
                             <Icon name="scan" size=14 />
@@ -310,47 +369,53 @@ pub fn LocationEditorModal(
 
                 <form
                     class="loc-modal-body"
-                    on:submit=move |ev| {
-                        ev.prevent_default();
-                        let la = lat_text.get_untracked().trim().parse::<f64>();
-                        let lo = lon_text.get_untracked().trim().parse::<f64>();
-                        let (lat, lon) = match (la, lo) {
-                            (Ok(a), Ok(b)) if a.is_finite() && b.is_finite() && a.abs() <= 90.0 && b.abs() <= 180.0 => (a, b),
-                            _ => {
-                                if let Some((a, b)) = parse_coordinate_pair(&search_input.get_untracked()) {
-                                    (a, b)
-                                } else {
-                                    error.set(Some("Enter valid coordinates: Latitude [-90..90], Longitude [-180..180].".to_string()));
-                                    return;
-                                }
-                            }
-                        };
-                        let id = mid_save.clone();
-                        let lbl = place_label.get_untracked().trim().to_string();
-                        let src = save_source.get_untracked();
-                        busy.set(true);
-                        spawn_local(async move {
-                            match tauri_invoke::<_, Option<MediaDetail>>(
-                                "media_set_location",
-                                &serde_json::json!({
-                                    "mediaId": id,
-                                    "input": {
-                                        "lat": lat,
-                                        "lon": lon,
-                                        "placeLabel": if lbl.is_empty() { serde_json::Value::Null } else { serde_json::json!(lbl) },
-                                        "source": src,
+                    on:submit={
+                        let g_sv = guard.clone();
+                        move |ev| {
+                            ev.prevent_default();
+                            let la = lat_text.get_untracked().trim().parse::<f64>();
+                            let lo = lon_text.get_untracked().trim().parse::<f64>();
+                            let (lat, lon) = match (la, lo) {
+                                (Ok(a), Ok(b)) if a.is_finite() && b.is_finite() && a.abs() <= 90.0 && b.abs() <= 180.0 => (a, b),
+                                _ => {
+                                    if let Some((a, b)) = parse_coordinate_pair(&search_input.get_untracked()) {
+                                        (a, b)
+                                    } else {
+                                        error.set(Some("Enter valid coordinates: Latitude [-90..90], Longitude [-180..180].".to_string()));
+                                        return;
                                     }
-                                }),
-                            ).await {
-                                Ok(Some(updated)) => {
-                                    on_saved.run(updated);
-                                    on_close.run(());
                                 }
-                                Ok(None) => error.set(Some("Item not found.".to_string())),
-                                Err(e) => error.set(Some(e)),
-                            }
-                            busy.set(false);
-                        });
+                            };
+                            let id = mid_save.clone();
+                            let lbl = place_label.get_untracked().trim().to_string();
+                            let src = save_source.get_untracked();
+                            let _ = busy.try_set(true);
+                            let g = g_sv.clone();
+                            spawn_local(async move {
+                                let res = tauri_invoke::<_, Option<MediaDetail>>(
+                                    "media_set_location",
+                                    &serde_json::json!({
+                                        "mediaId": id,
+                                        "input": {
+                                            "lat": lat,
+                                            "lon": lon,
+                                            "placeLabel": if lbl.is_empty() { serde_json::Value::Null } else { serde_json::json!(lbl) },
+                                            "source": src,
+                                        }
+                                    }),
+                                ).await;
+                                if !g.alive() { return; }
+                                let _ = busy.try_set(false);
+                                match res {
+                                    Ok(Some(updated)) => {
+                                        on_saved.run(updated);
+                                        on_close.run(());
+                                    }
+                                    Ok(None) => { let _ = error.try_set(Some("Item not found.".to_string())); }
+                                    Err(e) => { let _ = error.try_set(Some(e)); }
+                                }
+                            });
+                        }
                     }
                 >
                     <div class="loc-search-wrap">
@@ -358,12 +423,13 @@ pub fn LocationEditorModal(
                             type="text"
                             data-testid="loc-search-input"
                             class="input"
-                            placeholder="Search city or paste coordinates (e.g. 27.50003, 75.17293 or 26°14'20\"N 73°01'27\"E)"
+                            placeholder="Search city or paste coordinates (e.g. 27.50003, 75.17293 or Google Maps link)"
                             prop:value=move || search_input.get()
                             on:input=move |ev| {
                                 let v = event_target_value(&ev);
                                 search_input.set(v.clone());
                                 if let Some((la, lo)) = parse_coordinate_pair(&v) {
+                                    pan_on_pin_change.set(true);
                                     lat_text.set(format!("{la:.6}"));
                                     lon_text.set(format!("{lo:.6}"));
                                     save_source.set("manual".to_string());
@@ -382,6 +448,7 @@ pub fn LocationEditorModal(
                                                 type="button"
                                                 class="loc-hit-item"
                                                 on:click=move |_| {
+                                                    pan_on_pin_change.set(true);
                                                     lat_text.set(format!("{:.6}", h.lat));
                                                     lon_text.set(format!("{:.6}", h.lon));
                                                     if !is_c {
@@ -415,6 +482,7 @@ pub fn LocationEditorModal(
                                 class="input tnum"
                                 prop:value=move || lat_text.get()
                                 on:input=move |ev| {
+                                    pan_on_pin_change.set(true);
                                     lat_text.set(event_target_value(&ev));
                                     save_source.set("manual".to_string());
                                 }
@@ -429,6 +497,7 @@ pub fn LocationEditorModal(
                                 class="input tnum"
                                 prop:value=move || lon_text.get()
                                 on:input=move |ev| {
+                                    pan_on_pin_change.set(true);
                                     lon_text.set(event_target_value(&ev));
                                     save_source.set("manual".to_string());
                                 }
@@ -463,19 +532,25 @@ pub fn LocationEditorModal(
                                         data-testid="loc-clear-btn"
                                         disabled=move || busy.get()
                                         class="btn btn-sm btn-danger"
-                                        on:click=move |_| {
-                                            let id2 = id.clone();
-                                            busy.set(true);
-                                            spawn_local(async move {
-                                                if let Ok(Some(u)) = tauri_invoke::<_, Option<MediaDetail>>(
-                                                    "media_clear_location",
-                                                    &serde_json::json!({ "mediaId": id2 }),
-                                                ).await {
-                                                    on_saved.run(u);
-                                                    on_close.run(());
-                                                }
-                                                busy.set(false);
-                                            });
+                                        on:click={
+                                            let g_clr = guard.clone();
+                                            move |_| {
+                                                let id2 = id.clone();
+                                                let _ = busy.try_set(true);
+                                                let g = g_clr.clone();
+                                                spawn_local(async move {
+                                                    let res = tauri_invoke::<_, Option<MediaDetail>>(
+                                                        "media_clear_location",
+                                                        &serde_json::json!({ "mediaId": id2 }),
+                                                    ).await;
+                                                    if !g.alive() { return; }
+                                                    let _ = busy.try_set(false);
+                                                    if let Ok(Some(u)) = res {
+                                                        on_saved.run(u);
+                                                        on_close.run(());
+                                                    }
+                                                });
+                                            }
                                         }
                                     >
                                         "Remove Location"
@@ -500,6 +575,7 @@ pub fn LocationEditorModal(
 pub fn InfoPanel(
     detail: MediaDetail,
     show_editor: RwSignal<bool>,
+    editor_seed: RwSignal<Option<(f64, f64, String)>>,
     #[prop(into)] on_detail_updated: Callback<MediaDetail>,
     #[prop(into)] on_open_on_map: Callback<(f64, f64, f64)>,
     #[prop(into)] on_close: Callback<()>,
@@ -519,11 +595,101 @@ pub fn InfoPanel(
     let offset_input = RwSignal::new(detail.date_offset_sec.to_string());
     let saving_meta = RwSignal::new(false);
     let meta_saved = RwSignal::new(None::<String>);
+    let guard = AliveGuard::new();
 
+    let info_map_ref = NodeRef::<leptos::html::Div>::new();
+    let info_map_id = RwSignal::new(None::<i32>);
+    let info_pick_cb = StoredValue::new_local(None::<Closure<dyn FnMut(f64, f64)>>);
+    let info_pan_pin = RwSignal::new(false);
+    let has_gps_init = detail.gps_lat.is_some() && detail.gps_lon.is_some();
+    let loc_coord_draft = RwSignal::new(match (detail.gps_lat, detail.gps_lon) {
+        (Some(la), Some(lo)) => format!("{la:.6}, {lo:.6}"),
+        _ => String::new(),
+    });
+    let loc_label_draft = RwSignal::new(detail.place_city.clone().unwrap_or_default());
+    let loc_hits = RwSignal::new(Vec::<LocationSearchHit>::new());
+    let loc_saving = RwSignal::new(false);
+    let loc_feedback = RwSignal::new(None::<String>);
+
+    let g_cfg = guard.clone();
     Effect::new(move |_| {
+        let g = g_cfg.clone();
         spawn_local(async move {
             if let Ok(cfg) = tauri_call::<MapConfig>("places_get_map_config").await {
-                map_config.set(Some(cfg));
+                if g.alive() {
+                    let _ = map_config.try_set(Some(cfg));
+                }
+            }
+        });
+    });
+
+    let init_la = detail.gps_lat;
+    let init_lo = detail.gps_lon;
+    Effect::new(move |_| {
+        let Some(cfg) = map_config.get() else { return; };
+        let Some(el) = info_map_ref.get() else { return; };
+        if !has_map_host() || info_map_id.get_untracked().is_some() {
+            return;
+        }
+        let Ok(cfg_json) = serde_json::to_string(&cfg) else { return; };
+        let s_lat = init_la.unwrap_or(26.5);
+        let s_lon = init_lo.unwrap_or(74.5);
+        let cb = Closure::<dyn FnMut(f64, f64)>::new(move |lat: f64, lon: f64| {
+            let _ = info_pan_pin.try_set(false);
+            let _ = loc_coord_draft.try_set(format!("{lat:.6}, {lon:.6}"));
+            let _ = copied.try_set(false);
+            let _ = loc_feedback.try_set(None);
+        });
+        let html: &web_sys::HtmlElement = &el;
+        let id = initPickerMap(
+            html,
+            &cfg_json,
+            s_lat,
+            s_lon,
+            has_gps_init,
+            cb.as_ref().unchecked_ref(),
+        );
+        info_pick_cb.set_value(Some(cb));
+        info_map_id.set(Some(id));
+    });
+
+    Effect::new(move |_| {
+        let Some(id) = info_map_id.get() else { return; };
+        let raw = loc_coord_draft.get();
+        let pan = info_pan_pin.get_untracked();
+        if let Some((la, lo)) = parse_coordinate_pair(&raw) {
+            setPickerPin(id, la, lo, true, pan);
+        } else {
+            setPickerPin(id, 0.0, 0.0, false, false);
+        }
+    });
+
+    on_cleanup(move || {
+        if let Some(id) = info_map_id.try_get_untracked().flatten() {
+            destroy(id);
+        }
+        let _ = info_pick_cb.try_set_value(None);
+    });
+
+    let g_loc_srch = guard.clone();
+    Effect::new(move |_| {
+        let q = loc_coord_draft.get();
+        let trimmed = q.trim().to_string();
+        if trimmed.is_empty() || parse_coordinate_pair(&trimmed).is_some() {
+            loc_hits.set(Vec::new());
+            return;
+        }
+        let g = g_loc_srch.clone();
+        spawn_local(async move {
+            if let Ok(list) = tauri_invoke::<_, Vec<LocationSearchHit>>(
+                "places_search_locations",
+                &serde_json::json!({ "query": trimmed, "limit": 6 }),
+            )
+            .await
+            {
+                if g.alive() && loc_coord_draft.try_get_untracked().map(|x| x.trim() == trimmed).unwrap_or(false) {
+                    let _ = loc_hits.try_set(list);
+                }
             }
         });
     });
@@ -572,14 +738,12 @@ pub fn InfoPanel(
         .collect::<Vec<_>>()
         .join(", ");
     let has_gps = detail.gps_lat.is_some() && detail.gps_lon.is_some();
-    let coord_text = match (detail.gps_lat, detail.gps_lon) {
-        (Some(la), Some(lo)) => format!("{la:.6}, {lo:.6}"),
-        _ => String::new(),
-    };
 
     let mid_meta = detail.media_id.clone();
     let mid_ext = detail.media_id.clone();
     let mid_apply = detail.media_id.clone();
+    let mid_loc_save = detail.media_id.clone();
+    let mid_loc_clear = detail.media_id.clone();
     let mid_copy = detail.media_id.clone();
     let mid_save = detail.media_id.clone();
     let mid_rev = detail.media_id.clone();
@@ -609,42 +773,48 @@ pub fn InfoPanel(
             <div class="info-block">
                 <form
                     class="info-edit-form"
-                    on:submit=move |ev| {
-                        ev.prevent_default();
-                        if saving_meta.get_untracked() {
-                            return;
-                        }
-                        let mut kws = keywords.get_untracked();
-                        for extra in kw_draft.get_untracked().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-                            if !kws.contains(&extra) {
-                                kws.push(extra);
+                    on:submit={
+                        let g_m = guard.clone();
+                        move |ev| {
+                            ev.prevent_default();
+                            if saving_meta.get_untracked() {
+                                return;
                             }
-                        }
-                        let next_off = offset_input.get_untracked().trim().parse::<i64>().unwrap_or(0);
-                        let t = title_input.get_untracked().trim().to_string();
-                        let c = caption_input.get_untracked().trim().to_string();
-                        let id = mid_meta.clone();
-                        saving_meta.set(true);
-                        spawn_local(async move {
-                            if let Ok(Some(updated)) = tauri_invoke::<_, Option<MediaDetail>>(
-                                "media_update_metadata",
-                                &serde_json::json!({
-                                    "mediaId": id,
-                                    "input": {
-                                        "title": if t.is_empty() { serde_json::Value::Null } else { serde_json::json!(t) },
-                                        "caption": if c.is_empty() { serde_json::Value::Null } else { serde_json::json!(c) },
-                                        "keywords": kws,
-                                        "dateOffsetSec": next_off,
-                                    }
-                                }),
-                            ).await {
-                                keywords.set(updated.keywords.clone());
-                                kw_draft.set(String::new());
-                                meta_saved.set(Some("Saved".to_string()));
-                                on_detail_updated.run(updated);
+                            let mut kws = keywords.get_untracked();
+                            for extra in kw_draft.get_untracked().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+                                if !kws.contains(&extra) {
+                                    kws.push(extra);
+                                }
                             }
-                            saving_meta.set(false);
-                        });
+                            let next_off = offset_input.get_untracked().trim().parse::<i64>().unwrap_or(0);
+                            let t = title_input.get_untracked().trim().to_string();
+                            let c = caption_input.get_untracked().trim().to_string();
+                            let id = mid_meta.clone();
+                            let g = g_m.clone();
+                            saving_meta.set(true);
+                            spawn_local(async move {
+                                let res = tauri_invoke::<_, Option<MediaDetail>>(
+                                    "media_update_metadata",
+                                    &serde_json::json!({
+                                        "mediaId": id,
+                                        "input": {
+                                            "title": if t.is_empty() { serde_json::Value::Null } else { serde_json::json!(t) },
+                                            "caption": if c.is_empty() { serde_json::Value::Null } else { serde_json::json!(c) },
+                                            "keywords": kws,
+                                            "dateOffsetSec": next_off,
+                                        }
+                                    }),
+                                ).await;
+                                if !g.alive() { return; }
+                                let _ = saving_meta.try_set(false);
+                                if let Ok(Some(updated)) = res {
+                                    let _ = keywords.try_set(updated.keywords.clone());
+                                    let _ = kw_draft.try_set(String::new());
+                                    let _ = meta_saved.try_set(Some("Saved".to_string()));
+                                    on_detail_updated.run(updated);
+                                }
+                            });
+                        }
                     }
                 >
                     <div class="ib-title">"Metadata"</div>
@@ -734,102 +904,276 @@ pub fn InfoPanel(
                                 "Open Map"
                             </button>
                         })}
-                        <button type="button" data-testid="edit-location-btn" class="info-mini-btn" on:click=move |_| show_editor.set(true)>
-                            {if has_gps { "Edit" } else { "Add" }}
+                        <button
+                            type="button"
+                            data-testid="info-expand-loc-btn"
+                            class="info-mini-btn"
+                            on:click=move |_| {
+                                let seed = parse_coordinate_pair(&loc_coord_draft.get_untracked())
+                                    .map(|(la, lo)| (la, lo, loc_label_draft.get_untracked().trim().to_string()));
+                                editor_seed.set(seed);
+                                show_editor.set(true);
+                            }
+                        >
+                            "Expand"
                         </button>
                     </div>
                 </div>
 
                 {if has_gps {
-                    let ctext = coord_text.clone();
-                    let (la, lo) = (detail.gps_lat.unwrap_or(0.0), detail.gps_lon.unwrap_or(0.0));
                     view! {
-                        <div>
-                            <div class="info-place-row">
-                                <span class="ib-row">{if place_label.is_empty() { "Custom Coordinates".to_string() } else { place_label }}</span>
-                                <span class="info-source-tag">{geo_source_badge(detail.geo_source.as_deref())}</span>
-                            </div>
-                            <div class="info-coords-row">
-                                <span data-testid="info-coords-text" class="ib-sub tnum code">{ctext.clone()}</span>
-                                <button
-                                    type="button"
-                                    data-testid="copy-coords-btn"
-                                    class="info-mini-btn"
-                                    on:click=move |_| {
-                                        let t = ctext.clone();
-                                        spawn_local(async move {
-                                            if copy_text_clipboard(&t).await {
-                                                copied.set(true);
-                                            }
-                                        });
-                                    }
-                                >
-                                    {move || if copied.get() { "Copied" } else { "Copy" }}
-                                </button>
-                            </div>
-                            <button type="button" class="info-map-btn" on:click=move |_| on_open_on_map.run((la, lo, 17.0))>
-                                <div class="info-map">
-                                    {move || map_config.get().map(|cfg| {
-                                        let (url, left, top) = mini_map_tile(la, lo, &cfg.satellite_tile_url);
-                                        view! {
-                                            <>
-                                                <img src=url alt="" class="info-map-tile" />
-                                                <span class="pin" style=format!("left:{left};top:{top}") />
-                                            </>
-                                        }
-                                    })}
-                                </div>
-                            </button>
+                        <div class="info-place-row" style="margin-top:6px">
+                            <span class="ib-row">{if place_label.is_empty() { "Custom Coordinates".to_string() } else { place_label }}</span>
+                            <span class="info-source-tag">{geo_source_badge(detail.geo_source.as_deref())}</span>
                         </div>
                     }.into_any()
                 } else {
-                    view! { <div class="ib-sub" style="margin-bottom:8px">"No location saved yet"</div> }.into_any()
+                    view! {
+                        <div class="ib-sub" style="margin:4px 0 6px">"Click map or paste Google Maps coordinates to pin location"</div>
+                    }.into_any()
                 }}
 
-                <div class="info-extract-actions">
+                <div class="loc-search-wrap">
+                    <form
+                        class="info-loc-paste-form"
+                        on:submit={
+                            let g_ls = guard.clone();
+                            let id_save = mid_loc_save.clone();
+                            move |ev| {
+                                ev.prevent_default();
+                                let raw = loc_coord_draft.get_untracked();
+                                let Some((lat, lon)) = parse_coordinate_pair(&raw) else {
+                                    loc_feedback.set(Some("Paste coordinates like 27.500030, 75.172930 or click map".to_string()));
+                                    return;
+                                };
+                                let lbl = loc_label_draft.get_untracked().trim().to_string();
+                                let id = id_save.clone();
+                                let g = g_ls.clone();
+                                let _ = loc_saving.try_set(true);
+                                let _ = loc_feedback.try_set(None);
+                                spawn_local(async move {
+                                    let res = tauri_invoke::<_, Option<MediaDetail>>(
+                                        "media_set_location",
+                                        &serde_json::json!({
+                                            "mediaId": id,
+                                            "input": {
+                                                "lat": lat,
+                                                "lon": lon,
+                                                "placeLabel": if lbl.is_empty() { serde_json::Value::Null } else { serde_json::json!(lbl) },
+                                                "source": "manual",
+                                            }
+                                        }),
+                                    ).await;
+                                    if !g.alive() { return; }
+                                    let _ = loc_saving.try_set(false);
+                                    match res {
+                                        Ok(Some(u)) => {
+                                            let _ = loc_feedback.try_set(Some("Location saved".to_string()));
+                                            on_detail_updated.run(u);
+                                        }
+                                        Ok(None) => { let _ = loc_feedback.try_set(Some("Item not found".to_string())); }
+                                        Err(e) => { let _ = loc_feedback.try_set(Some(e)); }
+                                    }
+                                });
+                            }
+                        }
+                    >
+                        <input
+                            type="text"
+                            data-testid="info-loc-paste-input"
+                            class="info-edit-input tnum"
+                            placeholder="Paste coords (27.500030, 75.172930) or city…"
+                            prop:value=move || loc_coord_draft.get()
+                            on:input=move |ev| {
+                                let v = event_target_value(&ev);
+                                if parse_coordinate_pair(&v).is_some() {
+                                    info_pan_pin.set(true);
+                                }
+                                loc_coord_draft.set(v);
+                                copied.set(false);
+                                loc_feedback.set(None);
+                            }
+                        />
+                        <button
+                            type="button"
+                            data-testid="copy-coords-btn"
+                            class="info-mini-btn"
+                            disabled=move || parse_coordinate_pair(&loc_coord_draft.get()).is_none()
+                            on:click={
+                                let g_cp = guard.clone();
+                                move |_| {
+                                    if let Some((la, lo)) = parse_coordinate_pair(&loc_coord_draft.get_untracked()) {
+                                        let formatted = format!("{la:.6}, {lo:.6}");
+                                        let g = g_cp.clone();
+                                        spawn_local(async move {
+                                            if copy_text_clipboard(&formatted).await && g.alive() {
+                                                let _ = copied.try_set(true);
+                                            }
+                                        });
+                                    }
+                                }
+                            }
+                        >
+                            {move || if copied.get() { "Copied" } else { "Copy" }}
+                        </button>
+                        <button
+                            type="submit"
+                            data-testid="info-loc-save-btn"
+                            class="info-mini-btn is-accent"
+                            disabled=move || loc_saving.get() || parse_coordinate_pair(&loc_coord_draft.get()).is_none()
+                        >
+                            {move || if loc_saving.get() { "…" } else { "Save" }}
+                        </button>
+                    </form>
+
+                    {move || {
+                        let list = loc_hits.get();
+                        (!list.is_empty()).then(|| view! {
+                            <div class="loc-hits-list">
+                                {list.into_iter().map(|h| {
+                                    let hname = h.name.clone();
+                                    let is_c = h.source == "coordinates";
+                                    view! {
+                                        <button
+                                            type="button"
+                                            class="loc-hit-item"
+                                            on:click=move |_| {
+                                                info_pan_pin.set(true);
+                                                loc_coord_draft.set(format!("{:.6}, {:.6}", h.lat, h.lon));
+                                                if !is_c {
+                                                    loc_label_draft.set(hname.clone());
+                                                }
+                                                loc_hits.set(Vec::new());
+                                            }
+                                        >
+                                            <strong>{h.name.clone()}</strong>
+                                            <span class="muted">{h.subtitle}</span>
+                                        </button>
+                                    }
+                                }).collect_view()}
+                            </div>
+                        })
+                    }}
+                </div>
+
+                {if has_map_host() {
+                    view! {
+                        <div class="info-picker-wrap">
+                            <div node_ref=info_map_ref data-testid="info-location-map" class="info-picker-map" />
+                        </div>
+                    }.into_any()
+                } else if has_gps {
+                    let (la, lo) = (detail.gps_lat.unwrap_or(0.0), detail.gps_lon.unwrap_or(0.0));
+                    view! {
+                        <button type="button" class="info-map-btn" on:click=move |_| on_open_on_map.run((la, lo, 17.0))>
+                            <div class="info-map">
+                                {move || map_config.get().map(|cfg| {
+                                    let (url, left, top) = mini_map_tile(la, lo, &cfg.satellite_tile_url);
+                                    view! {
+                                        <>
+                                            <img src=url alt="" class="info-map-tile" />
+                                            <span class="pin" style=format!("left:{left};top:{top}") />
+                                        </>
+                                    }
+                                })}
+                            </div>
+                        </button>
+                    }.into_any()
+                } else {
+                    view! { <></> }.into_any()
+                }}
+
+                {move || loc_feedback.get().map(|m| view! { <div class="ib-sub" style="margin-bottom:6px;color:var(--accent-ink)">{m}</div> })}
+
+                <div class="info-extract-actions" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                     <button
                         type="button"
                         data-testid="extract-location-btn"
                         disabled=move || extracting.get()
                         class="info-mini-btn is-accent"
-                        on:click=move |_| {
-                            let id = mid_ext.clone();
-                            extracting.set(true);
-                            extract_note.set(None);
-                            spawn_local(async move {
-                                match tauri_invoke::<_, ExtractLocationResult>(
-                                    "media_extract_location",
-                                    &serde_json::json!({ "mediaId": id }),
-                                ).await {
-                                    Ok(res) if res.found => {
-                                        if let Some(c) = res.candidate {
-                                            extract_note.set(Some(c.detail.clone()));
-                                            candidate.set(Some(c));
+                        on:click={
+                            let g_ex = guard.clone();
+                            move |_| {
+                                let id = mid_ext.clone();
+                                let _ = extracting.try_set(true);
+                                let _ = extract_note.try_set(None);
+                                let g = g_ex.clone();
+                                spawn_local(async move {
+                                    let res = tauri_invoke::<_, ExtractLocationResult>(
+                                        "media_extract_location",
+                                        &serde_json::json!({ "mediaId": id }),
+                                    ).await;
+                                    if !g.alive() { return; }
+                                    let _ = extracting.try_set(false);
+                                    match res {
+                                        Ok(res) if res.found => {
+                                            if let Some(c) = res.candidate {
+                                                let _ = info_pan_pin.try_set(true);
+                                                let _ = loc_coord_draft.try_set(format!("{:.6}, {:.6}", c.lat, c.lon));
+                                                if let Some(ref city) = c.city {
+                                                    let _ = loc_label_draft.try_set(city.clone());
+                                                }
+                                                let _ = extract_note.try_set(Some(c.detail.clone()));
+                                                let _ = candidate.try_set(Some(c));
+                                            }
                                         }
+                                        Ok(_) => {
+                                            let _ = candidate.try_set(None);
+                                            let _ = extract_note.try_set(Some("No embedded GPS, text clue, or nearby timestamped photo found.".to_string()));
+                                        }
+                                        Err(e) => { let _ = extract_note.try_set(Some(e)); }
                                     }
-                                    Ok(_) => {
-                                        candidate.set(None);
-                                        extract_note.set(Some("No embedded GPS, text clue, or nearby timestamped photo found.".to_string()));
-                                    }
-                                    Err(e) => extract_note.set(Some(e)),
-                                }
-                                extracting.set(false);
-                            });
+                                });
+                            }
                         }
                     >
                         <Icon name="scan" size=12 />
                         {move || if extracting.get() { "Extracting…" } else { "Extract Location" }}
                     </button>
+                    {has_gps.then(|| {
+                        let id_cl = mid_loc_clear.clone();
+                        let g_rm = guard.clone();
+                        view! {
+                            <button
+                                type="button"
+                                data-testid="info-loc-remove-btn"
+                                class="info-mini-btn"
+                                disabled=move || loc_saving.get()
+                                on:click=move |_| {
+                                    let id = id_cl.clone();
+                                    let _ = loc_saving.try_set(true);
+                                    let g = g_rm.clone();
+                                    spawn_local(async move {
+                                        let res = tauri_invoke::<_, Option<MediaDetail>>(
+                                            "media_clear_location",
+                                            &serde_json::json!({ "mediaId": id }),
+                                        ).await;
+                                        if !g.alive() { return; }
+                                        let _ = loc_saving.try_set(false);
+                                        if let Ok(Some(u)) = res {
+                                            let _ = loc_coord_draft.try_set(String::new());
+                                            let _ = loc_feedback.try_set(Some("Location removed".to_string()));
+                                            on_detail_updated.run(u);
+                                        }
+                                    });
+                                }
+                            >"Remove"</button>
+                        }
+                    })}
                 </div>
 
-                {move || extract_note.get().map(|note| {
+                {{
+                    let g_extract_note = guard.clone();
+                    move || extract_note.get().map(|note| {
                     let cand = candidate.get();
                     let id = mid_apply.clone();
+                    let g_ext_row = g_extract_note.clone();
                     view! {
                         <div class="info-extract-result" data-testid="extract-location-result">
                             <div class="ib-sub">{note}</div>
                             {cand.map(|c| {
                                 let id2 = id.clone();
+                                let g_ap = g_ext_row.clone();
                                 view! {
                                     <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:6px">
                                         <span class="ib-sub tnum">{format!("{:.5}, {:.5}", c.lat, c.lon)}</span>
@@ -837,22 +1181,28 @@ pub fn InfoPanel(
                                             type="button"
                                             data-testid="apply-extracted-location-btn"
                                             class="info-mini-btn is-accent"
-                                            on:click=move |_| {
-                                                let id3 = id2.clone();
-                                                let cc = c.clone();
-                                                spawn_local(async move {
-                                                    if let Ok(Some(u)) = tauri_invoke::<_, Option<MediaDetail>>(
-                                                        "media_set_location",
-                                                        &serde_json::json!({
-                                                            "mediaId": id3,
-                                                            "input": { "lat": cc.lat, "lon": cc.lon, "placeLabel": cc.city, "source": "extracted" }
-                                                        }),
-                                                    ).await {
-                                                        candidate.set(None);
-                                                        extract_note.set(Some("Saved extracted location.".to_string()));
-                                                        on_detail_updated.run(u);
-                                                    }
-                                                });
+                                            on:click={
+                                                let g_ap = g_ap.clone();
+                                                move |_| {
+                                                    let id3 = id2.clone();
+                                                    let cc = c.clone();
+                                                    let g = g_ap.clone();
+                                                    spawn_local(async move {
+                                                        let res = tauri_invoke::<_, Option<MediaDetail>>(
+                                                            "media_set_location",
+                                                            &serde_json::json!({
+                                                                "mediaId": id3,
+                                                                "input": { "lat": cc.lat, "lon": cc.lon, "placeLabel": cc.city, "source": "extracted" }
+                                                            }),
+                                                        ).await;
+                                                        if !g.alive() { return; }
+                                                        if let Ok(Some(u)) = res {
+                                                            let _ = candidate.try_set(None);
+                                                            let _ = extract_note.try_set(Some("Saved extracted location.".to_string()));
+                                                            on_detail_updated.run(u);
+                                                        }
+                                                    });
+                                                }
                                             }
                                         >"Save"</button>
                                     </div>
@@ -860,7 +1210,7 @@ pub fn InfoPanel(
                             })}
                         </div>
                     }
-                })}
+                })}}
             </div>
 
             <div class="info-block">
@@ -887,19 +1237,25 @@ pub fn InfoPanel(
                                 data-testid="info-copy-original-btn"
                                 class="info-mini-btn"
                                 disabled=move || storage_busy.get()
-                                on:click=move |_| {
-                                    let id2 = id.clone();
-                                    storage_busy.set(true);
-                                    spawn_local(async move {
-                                        if let Ok(res) = tauri_invoke::<_, CopyImageResult>("media_copy_image", &serde_json::json!({ "mediaId": id2 })).await {
-                                            storage_feedback.set(Some(if res.ok {
-                                                "Copied original image".to_string()
-                                            } else {
-                                                res.message.unwrap_or_else(|| "Copy failed".to_string())
-                                            }));
-                                        }
-                                        storage_busy.set(false);
-                                    });
+                                on:click={
+                                    let g_cp_o = guard.clone();
+                                    move |_| {
+                                        let id2 = id.clone();
+                                        storage_busy.set(true);
+                                        let g = g_cp_o.clone();
+                                        spawn_local(async move {
+                                            let res = tauri_invoke::<_, CopyImageResult>("media_copy_image", &serde_json::json!({ "mediaId": id2 })).await;
+                                            if !g.alive() { return; }
+                                            let _ = storage_busy.try_set(false);
+                                            if let Ok(res) = res {
+                                                let _ = storage_feedback.try_set(Some(if res.ok {
+                                                    "Copied original image".to_string()
+                                                } else {
+                                                    res.message.unwrap_or_else(|| "Copy failed".to_string())
+                                                }));
+                                            }
+                                        });
+                                    }
                                 }
                             >
                                 <Icon name="copy" size=12 />"Copy Original"
@@ -911,21 +1267,27 @@ pub fn InfoPanel(
                         data-testid="info-save-original-btn"
                         class="info-mini-btn is-accent"
                         disabled=move || storage_busy.get()
-                        on:click=move |_| {
-                            let id = mid_save.clone();
-                            storage_busy.set(true);
-                            spawn_local(async move {
-                                if let Ok(res) = tauri_invoke::<_, DownloadItemResult>("media_download_item", &serde_json::json!({ "mediaId": id })).await {
-                                    if !res.canceled.unwrap_or(false) {
-                                        storage_feedback.set(Some(if res.ok {
-                                            format!("Saved to {}", res.saved_path.unwrap_or_else(|| "device".to_string()))
-                                        } else {
-                                            res.message.unwrap_or_else(|| "Save failed".to_string())
-                                        }));
+                        on:click={
+                            let g_sv_o = guard.clone();
+                            move |_| {
+                                let id = mid_save.clone();
+                                storage_busy.set(true);
+                                let g = g_sv_o.clone();
+                                spawn_local(async move {
+                                    let res = tauri_invoke::<_, DownloadItemResult>("media_download_item", &serde_json::json!({ "mediaId": id })).await;
+                                    if !g.alive() { return; }
+                                    let _ = storage_busy.try_set(false);
+                                    if let Ok(res) = res {
+                                        if !res.canceled.unwrap_or(false) {
+                                            let _ = storage_feedback.try_set(Some(if res.ok {
+                                                format!("Saved to {}", res.saved_path.unwrap_or_else(|| "device".to_string()))
+                                            } else {
+                                                res.message.unwrap_or_else(|| "Save failed".to_string())
+                                            }));
+                                        }
                                     }
-                                }
-                                storage_busy.set(false);
-                            });
+                                });
+                            }
                         }
                     >
                         <Icon name="download" size=12 />"Save to Mac"
@@ -971,14 +1333,20 @@ pub fn LightboxModal(
     let media_error = RwSignal::new(None::<String>);
     let action_notice = RwSignal::new(None::<String>);
     let notice_seq = RwSignal::new(0u64);
-    let flash_notice = move |msg: String| {
-        let next_seq = notice_seq.get_untracked().wrapping_add(1);
-        notice_seq.set(next_seq);
-        action_notice.set(Some(msg));
+    let lb_guard = AliveGuard::new();
+    let g_flash = lb_guard.clone();
+    let flash_notice = Callback::new(move |msg: String| {
+        if !g_flash.alive() {
+            return;
+        }
+        let next_seq = notice_seq.try_get_untracked().unwrap_or(0).wrapping_add(1);
+        let _ = notice_seq.try_set(next_seq);
+        let _ = action_notice.try_set(Some(msg));
         if let Some(win) = web_sys::window() {
+            let g_t = g_flash.clone();
             let cb = Closure::once(move || {
-                if notice_seq.get_untracked() == next_seq {
-                    action_notice.set(None);
+                if g_t.alive() && notice_seq.try_get_untracked() == Some(next_seq) {
+                    let _ = action_notice.try_set(None);
                 }
             });
             let _ = win.set_timeout_with_callback_and_timeout_and_arguments_0(
@@ -987,9 +1355,10 @@ pub fn LightboxModal(
             );
             cb.forget();
         }
-    };
+    });
     let show_info = RwSignal::new(initial_show_info);
     let show_editor = RwSignal::new(false);
+    let editor_seed = RwSignal::new(None::<(f64, f64, String)>);
     let is_editing = RwSignal::new(false);
     let keep_editing = RwSignal::new(false);
     let show_help = RwSignal::new(false);
@@ -1011,6 +1380,7 @@ pub fn LightboxModal(
         }
         pinned_live.set(false);
         hover_live.set(false);
+        editor_seed.set(None);
         detail.set(None);
         action_notice.set(None);
         loading.set(true);
@@ -1018,18 +1388,20 @@ pub fn LightboxModal(
         media_error.set(None);
         preview_loaded.set(false);
 
+        let g_det = lb_guard.clone();
         spawn_local(async move {
-            match tauri_invoke::<_, Option<MediaDetail>>(
+            let res = tauri_invoke::<_, Option<MediaDetail>>(
                 "timeline_get_detail",
                 &serde_json::json!({ "mediaId": mid }),
             )
-            .await
-            {
-                Ok(Some(d)) => detail.set(Some(d)),
-                Ok(None) => load_error.set(Some("Media item not found.".to_string())),
-                Err(e) => load_error.set(Some(e)),
+            .await;
+            if !g_det.alive() { return; }
+            match res {
+                Ok(Some(d)) => { let _ = detail.try_set(Some(d)); }
+                Ok(None) => { let _ = load_error.try_set(Some("Media item not found.".to_string())); }
+                Err(e) => { let _ = load_error.try_set(Some(e)); }
             }
-            loading.set(false);
+            let _ = loading.try_set(false);
         });
     });
 
@@ -1164,7 +1536,7 @@ pub fn LightboxModal(
                                 spawn_local(async move {
                                     if let Ok(r) = tauri_invoke::<_, CopyImageResult>("media_copy_image", &serde_json::json!({ "mediaId": d.media_id })).await {
                                         if r.ok {
-                                            flash_notice("Copied image to clipboard".to_string());
+                                            flash_notice.run("Copied image to clipboard".to_string());
                                         }
                                     }
                                 });
@@ -1184,7 +1556,7 @@ pub fn LightboxModal(
                                 spawn_local(async move {
                                     if let Ok(r) = tauri_invoke::<_, DownloadItemResult>("media_download_item", &serde_json::json!({ "mediaId": d.media_id })).await {
                                         if r.ok {
-                                            flash_notice("Saved original file to Mac".to_string());
+                                            flash_notice.run("Saved original file to Mac".to_string());
                                         }
                                     }
                                 });
@@ -1236,7 +1608,7 @@ pub fn LightboxModal(
                                                     return;
                                                 }
                                             }
-                                            flash_notice("Added video to Edit Studio".to_string());
+                                            flash_notice.run("Added video to Edit Studio".to_string());
                                         }
                                     });
                                     return;
@@ -1270,9 +1642,9 @@ pub fn LightboxModal(
                                                     return;
                                                 }
                                             }
-                                            flash_notice("Added to Edit Studio".to_string());
+                                            flash_notice.run("Added to Edit Studio".to_string());
                                         }
-                                        Err(e) => flash_notice(format!("Studio error: {e}")),
+                                        Err(e) => flash_notice.run(format!("Studio error: {e}")),
                                     }
                                 });
                             }
@@ -1288,16 +1660,6 @@ pub fn LightboxModal(
                         on:click=move |_| show_info.update(|v| *v = !*v)
                     >
                         <Icon name="info" size=14 />"Info"
-                    </button>
-
-                    <button
-                        type="button"
-                        data-testid="lightbox-location-btn"
-                        class=move || if show_editor.get() { "lb-btn is-on" } else { "lb-btn" }
-                        disabled=move || detail.get().is_none()
-                        on:click=move |_| show_editor.set(true)
-                    >
-                        <Icon name="pin" size=14 />"Location"
                     </button>
 
                     <button
@@ -1416,6 +1778,7 @@ pub fn LightboxModal(
                     <InfoPanel
                         detail=d
                         show_editor=show_editor
+                        editor_seed=editor_seed
                         on_close=move |_| show_info.set(false)
                         on_detail_updated=move |updated| {
                             detail.set(Some(updated));
@@ -1429,19 +1792,30 @@ pub fn LightboxModal(
                     />
                 }))}
 
-                {move || show_editor.get().then(|| detail.get().map(|d| view! {
-                    <LocationEditorModal
-                        media_id=d.media_id
-                        filename=d.filename
-                        initial_lat=d.gps_lat
-                        initial_lon=d.gps_lon
-                        initial_place=d.place_city
-                        on_close=move |_| show_editor.set(false)
-                        on_saved=move |updated| {
-                            detail.set(Some(updated));
-                            on_mutated.run(());
-                        }
-                    />
+                {move || show_editor.get().then(|| detail.get().map(|d| {
+                    let seed = editor_seed.get_untracked();
+                    let init_lat = seed.as_ref().map(|s| s.0).or(d.gps_lat);
+                    let init_lon = seed.as_ref().map(|s| s.1).or(d.gps_lon);
+                    let init_place = seed
+                        .as_ref()
+                        .map(|s| s.2.clone())
+                        .filter(|s| !s.is_empty())
+                        .or(d.place_city);
+                    view! {
+                        <LocationEditorModal
+                            media_id=d.media_id
+                            filename=d.filename
+                            initial_lat=init_lat
+                            initial_lon=init_lon
+                            initial_place=init_place
+                            on_close=move |_| show_editor.set(false)
+                            on_saved=move |updated| {
+                                editor_seed.set(None);
+                                detail.set(Some(updated));
+                                on_mutated.run(());
+                            }
+                        />
+                    }
                 }))}
 
                 {move || show_help.get().then(|| view! {
@@ -1476,5 +1850,30 @@ pub fn LightboxModal(
                 />
             }))}
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_coordinate_pair;
+
+    #[test]
+    fn parses_decimal_dms_and_google_maps_urls() {
+        assert_eq!(parse_coordinate_pair("27.500030, 75.172930"), Some((27.500030, 75.172930)));
+        assert_eq!(
+            parse_coordinate_pair("https://www.google.com/maps/@26.238947,73.024309,15z"),
+            Some((26.238947, 73.024309))
+        );
+        assert_eq!(
+            parse_coordinate_pair("https://maps.google.com/?q=52.54734,13.35594"),
+            Some((52.54734, 13.35594))
+        );
+        assert_eq!(
+            parse_coordinate_pair("https://www.google.com/maps/place/x/data=!3d26.912434!4d75.787271"),
+            Some((26.912434, 75.787271))
+        );
+        let dms = parse_coordinate_pair(r#"26°14'20"N, 73°01'27"E"#).expect("dms");
+        assert!((dms.0 - 26.238889).abs() < 0.001 && (dms.1 - 73.024167).abs() < 0.001);
+        assert_eq!(parse_coordinate_pair("Jodhpur Rajasthan"), None);
     }
 }

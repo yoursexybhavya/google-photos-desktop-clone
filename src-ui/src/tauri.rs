@@ -53,6 +53,26 @@ pub async fn tauri_call_unit(cmd: &str) -> Result<(), String> {
 use std::cell::Cell;
 use std::rc::Rc;
 
+/// Lightweight reactive lifecycle guard for async `spawn_local`, animation frames, and timers.
+/// Automatically flips to `false` in `on_cleanup` so disposed components never panic on late callbacks.
+#[derive(Clone)]
+pub struct AliveGuard(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl AliveGuard {
+    pub fn new() -> Self {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let f2 = flag.clone();
+        leptos::prelude::on_cleanup(move || {
+            f2.store(false, std::sync::atomic::Ordering::Release);
+        });
+        Self(flag)
+    }
+
+    pub fn alive(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
 /// Registers a Tauri backend event listener and returns a listener-cleanup handle.
 pub struct ListenHandle {
     event: String,
