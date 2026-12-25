@@ -52,14 +52,50 @@ pub(crate) fn face_match_badge(similarity: f64) -> Option<(i32, String)> {
     Some((pct, label))
 }
 
+pub fn normalize_people_search_query(raw: &str) -> String {
+    let q = raw.trim().to_lowercase();
+    if let Some(rest) = q.strip_prefix("person:") {
+        rest.trim().to_string()
+    } else {
+        q
+    }
+}
+
+pub fn filter_people_clusters(
+    clusters: &[PersonClusterRecord],
+    raw_query: &str,
+) -> Vec<PersonClusterRecord> {
+    let q = normalize_people_search_query(raw_query);
+    if q.is_empty() {
+        return clusters.to_vec();
+    }
+    clusters
+        .iter()
+        .filter(|c| {
+            let name_match = c
+                .name
+                .as_deref()
+                .map(|n| n.to_lowercase().contains(&q))
+                .unwrap_or(false);
+            let type_match = (q == "pet" || q == "pets") && c.entity_type == "pet";
+            name_match || type_match
+        })
+        .cloned()
+        .collect()
+}
+
 #[component]
 pub fn PeopleGridView(
     #[prop(into)] on_open_lightbox: Callback<(String, Vec<String>)>,
     #[prop(into)] on_mutated: Callback<()>,
+    #[prop(optional)] search_query: Option<Signal<String>>,
+    #[prop(optional)] open_cluster_id: Option<RwSignal<Option<String>>>,
+    #[prop(optional, into)] on_clear_search: Option<Callback<()>>,
+    #[prop(optional, into)] on_search_all_photos: Option<Callback<String>>,
 ) -> impl IntoView {
     let clusters = RwSignal::new(Vec::<PersonClusterRecord>::new());
     let visible_limit = RwSignal::new(120usize);
-    let selected_id = RwSignal::new(None::<String>);
+    let selected_id = open_cluster_id.unwrap_or_else(|| RwSignal::new(None::<String>));
     let show_pets = RwSignal::new(false);
     let include_hidden = RwSignal::new(false);
     let scan_status = RwSignal::new(None::<FaceScanStatus>);
@@ -69,9 +105,11 @@ pub fn PeopleGridView(
     let resetting = RwSignal::new(false);
     let confirm_rebuild = RwSignal::new(false);
     let status_msg = RwSignal::new(None::<String>);
+    let query_sig = search_query.unwrap_or_else(|| Signal::derive(String::new));
+    let has_search_query = Memo::new(move |_| !normalize_people_search_query(&query_sig.get()).is_empty());
 
     let reload = move || {
-        let sp = show_pets.get_untracked();
+        let sp = show_pets.get_untracked() || has_search_query.get_untracked();
         let ih = include_hidden.get_untracked();
         spawn_local(async move {
             if let Ok(list) = tauri_invoke::<_, Vec<PersonClusterRecord>>(
@@ -91,7 +129,12 @@ pub fn PeopleGridView(
     Effect::new(move |_| {
         let _ = show_pets.get();
         let _ = include_hidden.get();
+        let _ = has_search_query.get();
         reload();
+    });
+
+    let filtered_clusters = Memo::new(move |_| {
+        filter_people_clusters(&clusters.get(), &query_sig.get())
     });
 
     let listener = StoredValue::new_local(tauri_listen::<FaceScanStatus>("people:scan-progress", move |st| {
@@ -107,7 +150,7 @@ pub fn PeopleGridView(
         <div class="page-scroll">
             {move || {
                 if let Some(sid) = selected_id.get() {
-                    if let Some(cluster) = clusters.get_untracked().into_iter().find(|c| c.cluster_id == sid) {
+                    if let Some(cluster) = clusters.with(|v| v.iter().find(|c| c.cluster_id == sid).cloned()) {
                         let has_other_people = clusters.with_untracked(|v| v.len() > 1);
                         return view! {
                             <PersonDetailView
@@ -313,9 +356,56 @@ pub fn PeopleGridView(
                         {move || status_msg.get().map(|m| view! { <div class="note good">{m}</div> })}
 
                         {move || {
-                            let list = clusters.get();
-                            if list.is_empty() {
+                            let q_raw = query_sig.get();
+                            let q_clean = q_raw.trim().to_string();
+                            (!q_clean.is_empty()).then(|| {
+                                let count = filtered_clusters.get().len();
+                                let q_photos = q_clean.clone();
+                                view! {
+                                    <div class="people-search-banner" data-testid="people-search-banner">
+                                        <span>{format!("{} matching “{}”", format_comma_int(count as i64), q_clean)}</span>
+                                        {on_clear_search.map(|cb| view! {
+                                            <button type="button" class="btn btn-sm" data-testid="people-clear-search-btn" on:click=move |_| cb.run(())>
+                                                "Clear filter"
+                                            </button>
+                                        })}
+                                        {on_search_all_photos.map(|cb| {
+                                            let qp = q_photos.clone();
+                                            view! {
+                                                <button type="button" class="btn btn-sm" data-testid="people-search-photos-btn" on:click=move |_| cb.run(qp.clone())>
+                                                    "Search all photos instead"
+                                                </button>
+                                            }
+                                        })}
+                                    </div>
+                                }
+                            })
+                        }}
+
+                        {move || {
+                            let all_empty = clusters.with(|v| v.is_empty());
+                            let list = filtered_clusters.get();
+                            if all_empty {
                                 view! { <div class="empty-state">"No people detected yet. Click “Smart Scan Library” above or in the sidebar."</div> }.into_any()
+                            } else if list.is_empty() {
+                                let q_raw = query_sig.get().trim().to_string();
+                                let q_photos = q_raw.clone();
+                                view! {
+                                    <div class="empty-card" data-testid="people-search-empty">
+                                        <div style="margin-bottom:10px">{format!("No people or pets match “{}”.", q_raw)}</div>
+                                        <div style="display:inline-flex;gap:8px;flex-wrap:wrap;justify-content:center">
+                                            {on_clear_search.map(|cb| view! {
+                                                <button type="button" class="btn btn-sm" on:click=move |_| cb.run(())>"Clear filter"</button>
+                                            })}
+                                            {on_search_all_photos.map(|cb| {
+                                                let qp = q_photos.clone();
+                                                view! {
+                                                    <button type="button" class="btn btn-primary btn-sm" on:click=move |_| cb.run(qp.clone())>"Search photos for this query"</button>
+                                                }
+                                            })}
+                                        </div>
+                                    </div>
+                                }.into_any()
                             } else {
                                 let total_people = list.len();
                                 let cap = visible_limit.get().min(total_people);
@@ -349,7 +439,7 @@ pub fn PeopleGridView(
                                             }).collect_view()}
                                         </div>
                                         <AutoLoadSentinel
-                                            remaining=Signal::derive(move || clusters.get().len().saturating_sub(visible_limit.get()))
+                                            remaining=Signal::derive(move || filtered_clusters.get().len().saturating_sub(visible_limit.get()))
                                             on_more=move |_| visible_limit.update(|n| *n += 180)
                                         />
                                     </>
@@ -886,5 +976,34 @@ mod tests {
         assert!(!is_suggested_match(0.499));
         assert!(is_suggested_match(0.50));
         assert!(is_suggested_match(0.88));
+    }
+
+    #[test]
+    fn filter_people_clusters_matches_names_and_person_prefix() {
+        let mk = |id: &str, name: Option<&str>, entity: &str, faces: i64| PersonClusterRecord {
+            cluster_id: id.to_string(),
+            name: name.map(str::to_string),
+            cover_face_id: None,
+            cover_face_url: None,
+            entity_type: entity.to_string(),
+            hide_mode: "none".to_string(),
+            face_count: faces,
+        };
+        let list = vec![
+            mk("c1", Some("GunGun"), "human", 623),
+            mk("c2", Some("Bhavya Jangid"), "human", 2034),
+            mk("c3", Some("Rocky"), "pet", 45),
+            mk("c4", None, "human", 100),
+        ];
+        let g = filter_people_clusters(&list, "gun");
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].cluster_id, "c1");
+        let gp = filter_people_clusters(&list, "person:bhav");
+        assert_eq!(gp.len(), 1);
+        assert_eq!(gp[0].cluster_id, "c2");
+        let pets = filter_people_clusters(&list, "pets");
+        assert_eq!(pets.len(), 1);
+        assert_eq!(pets[0].cluster_id, "c3");
+        assert_eq!(filter_people_clusters(&list, "   ").len(), 4);
     }
 }

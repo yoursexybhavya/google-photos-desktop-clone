@@ -5,8 +5,8 @@ use wasm_bindgen_futures::spawn_local;
 use crate::components::{OfflineAiInstallerCard, SelectionActionBar};
 use crate::icons::Icon;
 use crate::models::{
-    AiModelSettings, AskPhotosResult, ExploreCategoryItemsResult, ExploreSummary, SearchHit,
-    SmartScanStatus, TierAProgress,
+    AiModelSettings, AskPhotosResult, ExploreCategoryItemsResult, ExploreSummary,
+    PersonClusterRecord, SearchHit, SmartScanStatus, TierAProgress,
 };
 use crate::selection::{
     install_marquee_drag, register_grid_shortcuts, ClientRectBox, GridShortcutsBridge,
@@ -15,6 +15,7 @@ use crate::selection::{
 use crate::tauri::{
     format_comma_int, tauri_call, tauri_call_unit, tauri_invoke, tauri_invoke_unit, tauri_listen,
 };
+use crate::views::people::filter_people_clusters;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -848,8 +849,10 @@ pub fn SearchView(
     query: Signal<String>,
     #[prop(into)] on_select_query: Callback<String>,
     #[prop(into)] on_open_lightbox: Callback<(String, Vec<String>)>,
+    #[prop(optional, into)] on_open_person: Option<Callback<String>>,
 ) -> impl IntoView {
     let hits = RwSignal::new(Vec::<SearchHit>::new());
+    let people_hits = RwSignal::new(Vec::<PersonClusterRecord>::new());
     let bridge = use_context::<GridShortcutsBridge>();
     let sel = if let Some(ref b) = bridge {
         SelectionController::new_with_mode(b.active_select_mode)
@@ -866,11 +869,25 @@ pub fn SearchView(
         sel.clear();
         if q.is_empty() {
             hits.set(Vec::new());
+            people_hits.set(Vec::new());
             return;
         }
+        let q_c = q.clone();
         spawn_local(async move {
-            if let Ok(list) = tauri_invoke::<_, Vec<SearchHit>>("ai_search", &serde_json::json!({ "query": q })).await {
-                hits.set(list);
+            let clusters_res = tauri_invoke::<_, Vec<PersonClusterRecord>>(
+                "people_list_clusters",
+                &serde_json::json!({ "showPets": true, "includeHidden": false }),
+            )
+            .await;
+            if let Ok(all_people) = clusters_res {
+                if query.get_untracked().trim() == q_c {
+                    people_hits.set(filter_people_clusters(&all_people, &q_c));
+                }
+            }
+            if let Ok(list) = tauri_invoke::<_, Vec<SearchHit>>("ai_search", &serde_json::json!({ "query": q_c })).await {
+                if query.get_untracked().trim() == q_c {
+                    hits.set(list);
+                }
             }
         });
     });
@@ -917,9 +934,52 @@ pub fn SearchView(
                         }).collect_view()}
                 </div>
                 {move || {
+                    let plist = people_hits.get();
+                    (!plist.is_empty()).then(|| view! {
+                        <div class="search-people-section" data-testid="search-people-results">
+                            <div class="search-people-head">
+                                <span>{format!("People & Pets ({})", format_comma_int(plist.len() as i64))}</span>
+                                <span class="muted" style="font-size:11.5px">"Click a person or pet to open all their photos"</span>
+                            </div>
+                            <div class="people-grid search-people-grid">
+                                {plist.into_iter().take(24).map(|c| {
+                                    let cid = c.cluster_id.clone();
+                                    let name_lbl = c.name.clone().unwrap_or_else(|| if c.entity_type == "pet" { "Unnamed pet".to_string() } else { "Add a name".to_string() });
+                                    let init = name_lbl.chars().next().unwrap_or('?').to_uppercase().to_string();
+                                    view! {
+                                        <button
+                                            type="button"
+                                            class="person-card"
+                                            data-testid=format!("search-person-card-{}", cid)
+                                            on:click=move |_| {
+                                                if let Some(cb) = on_open_person {
+                                                    cb.run(cid.clone());
+                                                }
+                                            }
+                                        >
+                                            <div class="face-avatar">
+                                                {match c.cover_face_url {
+                                                    Some(u) => view! { <img src=u alt="" /> }.into_any(),
+                                                    None => view! { <span class="face-avatar-fallback">{init}</span> }.into_any(),
+                                                }}
+                                            </div>
+                                            <div class="pc-name truncate">{name_lbl}</div>
+                                            <div class="pc-sub tnum">{format!("{} faces", c.face_count)}</div>
+                                        </button>
+                                    }
+                                }).collect_view()}
+                            </div>
+                        </div>
+                    })
+                }}
+                {move || {
                     let list = hits.get();
-                    if list.is_empty() {
+                    let has_people = !people_hits.get().is_empty();
+                    if list.is_empty() && !has_people {
                         return view! { <div class="empty-card">"Try searching a place, year, person, or text inside a receipt."</div> }.into_any();
+                    }
+                    if list.is_empty() {
+                        return view! { <></> }.into_any();
                     }
                     let ids = std::rc::Rc::new(list.iter().map(|h| h.id.clone()).collect::<Vec<String>>());
                     view! {

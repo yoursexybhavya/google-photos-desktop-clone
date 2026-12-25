@@ -45,6 +45,14 @@ pub fn App() -> impl IntoView {
     let search_query = RwSignal::new(String::new());
     let search_input = RwSignal::new(String::new());
     let search_input_ref = NodeRef::<leptos::html::Input>::new();
+    let open_person_id = RwSignal::new(None::<String>);
+    let people_search_query = Signal::derive(move || {
+        if nav.get() == NavSection::People {
+            search_input.get()
+        } else {
+            String::new()
+        }
+    });
 
     let sidebar_collapsed = RwSignal::new(false);
     let content_inset = RwSignal::new(false);
@@ -342,6 +350,10 @@ pub fn App() -> impl IntoView {
 
     let navigate_to = move |section: NavSection, filt: TimelineFilter| {
         maybe_auto_lock_hidden(section, filt);
+        if section != NavSection::Search {
+            search_input.set(String::new());
+        }
+        open_person_id.set(None);
         nav.set(section);
         filter.set(filt);
         active_album_id.set(None);
@@ -434,6 +446,18 @@ pub fn App() -> impl IntoView {
 
                         NavSection::People => view! {
                             <PeopleGridView
+                                search_query=people_search_query
+                                open_cluster_id=open_person_id
+                                on_clear_search=Callback::new(move |_| {
+                                    search_input.set(String::new());
+                                    open_person_id.set(None);
+                                })
+                                on_search_all_photos=Callback::new(move |q: String| {
+                                    search_input.set(q.clone());
+                                    search_query.set(q);
+                                    open_person_id.set(None);
+                                    nav.set(NavSection::Search);
+                                })
                                 on_open_lightbox=open_lightbox
                                 on_mutated=move |_| {
                                     refresh_tick.update(|n| *n += 1);
@@ -534,6 +558,11 @@ pub fn App() -> impl IntoView {
                                     search_query.set(q);
                                 }
                                 on_open_lightbox=open_lightbox
+                                on_open_person=Callback::new(move |cid: String| {
+                                    search_input.set(String::new());
+                                    open_person_id.set(Some(cid));
+                                    nav.set(NavSection::People);
+                                })
                             />
                         }.into_any(),
                     }}
@@ -717,6 +746,10 @@ pub fn App() -> impl IntoView {
                     on:submit=move |ev| {
                         ev.prevent_default();
                         let q = search_input.get_untracked().trim().to_string();
+                        if nav.get_untracked() == NavSection::People {
+                            open_person_id.set(None);
+                            return;
+                        }
                         if !q.is_empty() {
                             search_query.set(q);
                             nav.set(NavSection::Search);
@@ -728,10 +761,16 @@ pub fn App() -> impl IntoView {
                         node_ref=search_input_ref
                         type="search"
                         data-testid="global-search-input"
-                        placeholder="Search…"
-                        aria-label="Search library"
+                        placeholder=move || if nav.get() == NavSection::People { "Search people & pets…" } else { "Search…" }
+                        aria-label=move || if nav.get() == NavSection::People { "Search people & pets" } else { "Search library" }
                         prop:value=move || search_input.get()
-                        on:input=move |ev| search_input.set(event_target_value(&ev))
+                        on:input=move |ev| {
+                            let val = event_target_value(&ev);
+                            search_input.set(val);
+                            if nav.get_untracked() == NavSection::People && open_person_id.get_untracked().is_some() {
+                                open_person_id.set(None);
+                            }
+                        }
                     />
                     <span class="fc-search__hint"><kbd class="fc-kbd">"⌘F"</kbd></span>
                 </form>
@@ -746,6 +785,10 @@ pub fn App() -> impl IntoView {
                 rail_slot=rail_slot
                 content_inset=content_inset
                 on_select=Callback::new(move |(sec, opts): (NavSection, SidebarSelectOpts)| {
+                    open_person_id.set(None);
+                    if sec != NavSection::Search {
+                        search_input.set(String::new());
+                    }
                     if let Some(f) = opts.filter {
                         navigate_to(sec, f);
                     } else {
@@ -1532,6 +1575,35 @@ async fn run_wkwebview_ui_audit() {
             });
         }
         if sel == "[data-testid='nav-people']" && people_cards > 0 {
+            let mut people_search_ok = false;
+            let mut people_search_count = 0usize;
+            if let Some(inp) = doc.query_selector("[data-testid='global-search-input']").ok().flatten() {
+                if let Ok(hi) = inp.clone().dyn_into::<web_sys::HtmlInputElement>() {
+                    hi.set_value("gun");
+                    let ev_i = web_sys::EventInit::new();
+                    ev_i.set_bubbles(true);
+                    if let Ok(ev) = web_sys::Event::new_with_event_init_dict("input", &ev_i) {
+                        let _ = inp.dispatch_event(&ev);
+                    }
+                    if let Some(frm) = doc.query_selector("form.fc-search").ok().flatten() {
+                        let sub_i = web_sys::EventInit::new();
+                        sub_i.set_bubbles(true);
+                        sub_i.set_cancelable(true);
+                        if let Ok(sub_ev) = web_sys::Event::new_with_event_init_dict("submit", &sub_i) {
+                            let _ = frm.dispatch_event(&sub_ev);
+                        }
+                    }
+                    audit_sleep_ms(250).await;
+                    people_search_count = audit_count(&doc, "[data-testid^='person-card-']");
+                    people_search_ok = doc.query_selector("[data-testid='people-grid-view']").ok().flatten().is_some()
+                        && doc.query_selector("[data-testid='search-view']").ok().flatten().is_none()
+                        && people_search_count > 0
+                        && people_search_count < people_cards;
+                    record_shot("11b_people_search", None, None).await;
+                    let _ = audit_real_click(&doc, "[data-testid='people-clear-search-btn']");
+                    audit_sleep_ms(200).await;
+                }
+            }
             let pc_click = audit_real_click(&doc, "[data-testid^='person-card-']");
             audit_sleep_ms(450).await;
             let detail_open = doc.query_selector("[data-testid='person-detail-view']").ok().flatten().is_some();
@@ -1545,6 +1617,8 @@ async fn run_wkwebview_ui_audit() {
             audit_sleep_ms(250).await;
             let grid_back = doc.query_selector("[data-testid='people-grid-view']").ok().flatten().is_some();
             person_detail = serde_json::json!({
+                "peopleSearchOk": people_search_ok,
+                "peopleSearchCount": people_search_count,
                 "cardClick": pc_click,
                 "detailOpen": detail_open,
                 "backClick": back_click,

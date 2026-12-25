@@ -6727,3 +6727,33 @@
 :root[data-theme='light'] .fc-app .studio-banner.is-err {
   color: #b91c1c;
 }
+.fc-app .people-search-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: var(--fc-r-lg);
+  border: 1px solid var(--fc-hairline-soft);
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--fc-ink-2);
+  font-size: 12.5px;
+}
+.fc-app .search-people-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.fc-app .search-people-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fc-ink);
+}
+:root[data-theme='light'] .fc-app .people-search-banner {
+  background: rgba(24, 26, 31, 0.05);
+}
