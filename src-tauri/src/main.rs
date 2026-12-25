@@ -2,7 +2,7 @@
 
 use fotosk_lib::{
     cache_manager, commands_ai, commands_cloud, commands_drives, commands_people, commands_places,
-    commands_security, commands_timeline, db, helper, media_server,
+    commands_security, commands_studio, commands_timeline, db, helper, media_server,
 };
 
 use db::{
@@ -384,6 +384,15 @@ fn main() {
             commands_security::security_set_passcode,
             commands_security::security_remove_passcode,
             commands_security::security_lock_hidden,
+            commands_studio::studio_list_items,
+            commands_studio::studio_pick_and_import,
+            commands_studio::studio_add_library_items,
+            commands_studio::studio_save_edit,
+            commands_studio::studio_save_video_edit,
+            commands_studio::studio_revert_edit,
+            commands_studio::studio_remove_items,
+            commands_studio::studio_capture_video_frame,
+            commands_studio::studio_export_item,
         ]);
 
     let app = builder

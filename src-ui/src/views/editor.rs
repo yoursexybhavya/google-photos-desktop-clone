@@ -7,7 +7,7 @@ use wasm_bindgen_futures::spawn_local;
 
 use crate::components::WindowTrafficLights;
 use crate::icons::Icon;
-use crate::models::MediaDetail;
+use crate::models::{MediaDetail, StudioItemRecord};
 use crate::tauri::{tauri_invoke, tauri_invoke_unit};
 use crate::views::editor_panels::{
     make_val_slider, ColorGradingSection, ColorMixerSection, CurvesWidget, EdSlider,
@@ -52,9 +52,11 @@ fn build_preview_buffer(html_img: &web_sys::HtmlImageElement) -> Option<(u32, u3
 pub fn PhotoEditor(
     media_id: String,
     initial_detail: MediaDetail,
+    #[prop(optional)] studio_mode: bool,
     #[prop(optional)] on_step_media: Option<Callback<i32>>,
     #[prop(into)] on_close: Callback<()>,
     #[prop(into)] on_saved: Callback<Option<MediaDetail>>,
+    #[prop(optional)] on_saved_studio: Option<Callback<Option<StudioItemRecord>>>,
 ) -> impl IntoView {
     let st = RwSignal::new(parse_saved_state(initial_detail.edit_state_json.as_deref()));
     let comparing = RwSignal::new(false);
@@ -167,29 +169,40 @@ pub fn PhotoEditor(
     };
 
     let mid_revert = media_id.clone();
-    let mid_revert_btn = media_id.clone();
-    let handle_revert = move || {
+    let trigger_revert = move |id: String| {
         if busy.get_untracked() {
             return;
         }
         busy.set(true);
-        let id = mid_revert.clone();
         spawn_local(async move {
-            match tauri_invoke::<_, Option<MediaDetail>>(
+            if studio_mode {
+                if let Ok(r) = tauri_invoke::<_, Option<StudioItemRecord>>(
+                    "studio_revert_edit",
+                    &serde_json::json!({ "studioId": id }),
+                )
+                .await
+                {
+                    st.set(default_editor_state());
+                    if let Some(cb) = on_saved_studio {
+                        cb.run(r);
+                    } else {
+                        on_saved.run(None);
+                    }
+                }
+            } else if let Ok(r) = tauri_invoke::<_, Option<MediaDetail>>(
                 "media_revert_edit",
                 &serde_json::json!({ "mediaId": id }),
             )
             .await
             {
-                Ok(reverted) => {
-                    st.set(default_editor_state());
-                    on_saved.run(reverted);
-                }
-                Err(e) => toast.set(Some((e, true))),
+                st.set(default_editor_state());
+                on_saved.run(r);
             }
             busy.set(false);
         });
     };
+    let mid_revert_btn = mid_revert.clone();
+    let handle_revert = move || trigger_revert(mid_revert.clone());
 
     let mid_done = media_id.clone();
     let had_edits = initial_detail.has_edits;
@@ -283,14 +296,32 @@ pub fn PhotoEditor(
         let id = mid_done.clone();
         busy.set(true);
         spawn_local(async move {
-            match tauri_invoke::<_, Option<MediaDetail>>(
-                "media_save_edit",
-                &serde_json::json!({ "mediaId": id, "editStateJson": state_json, "renderedDataUrl": data_url }),
-            )
-            .await
-            {
-                Ok(saved) => on_saved.run(saved),
-                Err(e) => toast.set(Some((e, true))),
+            if studio_mode {
+                match tauri_invoke::<_, Option<StudioItemRecord>>(
+                    "studio_save_edit",
+                    &serde_json::json!({ "studioId": id, "editStateJson": state_json, "renderedDataUrl": data_url }),
+                )
+                .await
+                {
+                    Ok(saved) => {
+                        if let Some(cb) = on_saved_studio {
+                            cb.run(saved);
+                        } else {
+                            on_saved.run(None);
+                        }
+                    }
+                    Err(e) => toast.set(Some((e, true))),
+                }
+            } else {
+                match tauri_invoke::<_, Option<MediaDetail>>(
+                    "media_save_edit",
+                    &serde_json::json!({ "mediaId": id, "editStateJson": state_json, "renderedDataUrl": data_url }),
+                )
+                .await
+                {
+                    Ok(saved) => on_saved.run(saved),
+                    Err(e) => toast.set(Some((e, true))),
+                }
             }
             busy.set(false);
         });
@@ -356,18 +387,7 @@ pub fn PhotoEditor(
                         class="ed-revert-btn"
                         data-testid="editor-revert-btn"
                         disabled=move || busy.get() || !any_edited(&st.get())
-                        on:click=move |_| {
-                            let id = mid_revert_btn.clone();
-                            busy.set(true);
-                            spawn_local(async move {
-                                let res = tauri_invoke::<_, Option<MediaDetail>>("media_revert_edit", &serde_json::json!({ "mediaId": id })).await;
-                                if let Ok(r) = res {
-                                    st.set(default_editor_state());
-                                    on_saved.run(r);
-                                }
-                                busy.set(false);
-                            });
-                        }
+                        on:click=move |_| trigger_revert(mid_revert_btn.clone())
                     >
                         "Revert to Original"
                     </button>
@@ -407,20 +427,25 @@ pub fn PhotoEditor(
                         <button type="button" class=move || if show_info.get() { "is-on" } else { "" } on:click=move |_| show_info.update(|v| *v = !*v)>
                             <Icon name="info" size=17 />
                         </button>
-                        <button
-                            type="button"
-                            class=move || if fav.get() { "is-on" } else { "" }
-                            on:click=move |_| {
-                                let next = !fav.get_untracked();
-                                fav.set(next);
-                                let id = mid_fav.clone();
-                                spawn_local(async move {
-                                    let _ = tauri_invoke_unit("timeline_set_favorite", &serde_json::json!({ "mediaIds": [id], "value": next })).await;
-                                });
+                        {(!studio_mode).then(|| {
+                            let mid_f = mid_fav.clone();
+                            view! {
+                                <button
+                                    type="button"
+                                    class=move || if fav.get() { "is-on" } else { "" }
+                                    on:click=move |_| {
+                                        let next = !fav.get_untracked();
+                                        fav.set(next);
+                                        let id = mid_f.clone();
+                                        spawn_local(async move {
+                                            let _ = tauri_invoke_unit("timeline_set_favorite", &serde_json::json!({ "mediaIds": [id], "value": next })).await;
+                                        });
+                                    }
+                                >
+                                    <Icon name="heart" size=16 />
+                                </button>
                             }
-                        >
-                            <Icon name="heart" size=16 />
-                        </button>
+                        })}
                         <button type="button" title="Copy edit settings" on:click=move |_| {
                             save_clipboard_settings(&st.get_untracked());
                             has_clipboard.set(true);
@@ -565,7 +590,11 @@ pub fn PhotoEditor(
                 </div>
 
                 <aside class="ed-inspector">
-                    {move || match st.get().mode {
+                    {
+                        let mode_memo = Memo::new(move |_| st.get().mode);
+                        let light_more = Memo::new(move |_| st.get().sections.get("light").map(|x| x.options_open).unwrap_or(false));
+                        let color_more = Memo::new(move |_| st.get().sections.get("color").map(|x| x.options_open).unwrap_or(false));
+                        move || match mode_memo.get() {
                         EditorMode::Adjust => view! {
                             <>
                                 <div class="ed-insp-head">
@@ -607,7 +636,7 @@ pub fn PhotoEditor(
                                     {make_val_slider(st, SliderDef { key: "shadows", label: "Shadows", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
                                     {make_val_slider(st, SliderDef { key: "whites", label: "Whites", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
                                     {make_val_slider(st, SliderDef { key: "blacks", label: "Blacks", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
-                                    {move || st.get().sections.get("light").map(|x| x.options_open).unwrap_or(false).then(|| view! {
+                                    {move || light_more.get().then(|| view! {
                                         <>
                                             {make_val_slider(st, SliderDef { key: "brilliance", label: "Brilliance", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
                                             {make_val_slider(st, SliderDef { key: "brightness", label: "Brightness", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
@@ -624,7 +653,7 @@ pub fn PhotoEditor(
                                     {make_val_slider(st, SliderDef { key: "tint", label: "Tint", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
                                     {make_val_slider(st, SliderDef { key: "vibrance", label: "Vibrance", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
                                     {make_val_slider(st, SliderDef { key: "saturation", label: "Saturation", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
-                                    {move || st.get().sections.get("color").map(|x| x.options_open).unwrap_or(false).then(|| view! {
+                                    {move || color_more.get().then(|| view! {
                                         {make_val_slider(st, SliderDef { key: "cast", label: "Color Cast", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
                                     })}
                                 </InspectorSection>

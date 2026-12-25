@@ -1,6 +1,114 @@
 use leptos::prelude::*;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
+
+struct ActiveWindowDrag {
+    p_move: Closure<dyn FnMut(web_sys::PointerEvent)>,
+    m_move: Closure<dyn FnMut(web_sys::MouseEvent)>,
+    p_up: Closure<dyn FnMut(web_sys::PointerEvent)>,
+    m_up: Closure<dyn FnMut(web_sys::MouseEvent)>,
+    p_cancel: Closure<dyn FnMut(web_sys::PointerEvent)>,
+}
+
+/// Attaches smooth window-level drag listeners (pointer + mouse fallback) cleanly without
+/// requiring fragile `setPointerCapture` across WKWebView scroll containers.
+fn install_window_drag<FMove, FEnd>(on_move: FMove, on_end: FEnd)
+where
+    FMove: FnMut(f64, f64) + 'static,
+    FEnd: FnMut() + 'static,
+{
+    let Some(win) = web_sys::window() else {
+        return;
+    };
+    let move_fn = Rc::new(RefCell::new(on_move));
+    let end_fn = Rc::new(RefCell::new(on_end));
+    let last_xy = Rc::new(Cell::new((f64::NAN, f64::NAN)));
+    let holder: Rc<RefCell<Option<ActiveWindowDrag>>> = Rc::new(RefCell::new(None));
+
+    let teardown = {
+        let holder = Rc::clone(&holder);
+        let end_fn = Rc::clone(&end_fn);
+        move || {
+            if let Some(d) = holder.borrow_mut().take() {
+                if let Some(w) = web_sys::window() {
+                    let _ = w.remove_event_listener_with_callback("pointermove", d.p_move.as_ref().unchecked_ref());
+                    let _ = w.remove_event_listener_with_callback("mousemove", d.m_move.as_ref().unchecked_ref());
+                    let _ = w.remove_event_listener_with_callback("pointerup", d.p_up.as_ref().unchecked_ref());
+                    let _ = w.remove_event_listener_with_callback("mouseup", d.m_up.as_ref().unchecked_ref());
+                    let _ = w.remove_event_listener_with_callback("pointercancel", d.p_cancel.as_ref().unchecked_ref());
+                    let drop_cb = Closure::once(move || drop(d));
+                    let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(
+                        drop_cb.as_ref().unchecked_ref(),
+                        0,
+                    );
+                    drop_cb.forget();
+                }
+            }
+            if let Ok(mut f) = end_fn.try_borrow_mut() {
+                f();
+            }
+        }
+    };
+
+    let p_move = {
+        let move_fn = Rc::clone(&move_fn);
+        let last_xy = Rc::clone(&last_xy);
+        Closure::<dyn FnMut(web_sys::PointerEvent)>::new(move |ev: web_sys::PointerEvent| {
+            let x = ev.client_x() as f64;
+            let y = ev.client_y() as f64;
+            if last_xy.get() == (x, y) {
+                return;
+            }
+            last_xy.set((x, y));
+            if let Ok(mut f) = move_fn.try_borrow_mut() {
+                f(x, y);
+            }
+        })
+    };
+    let m_move = {
+        let move_fn = Rc::clone(&move_fn);
+        let last_xy = Rc::clone(&last_xy);
+        Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |ev: web_sys::MouseEvent| {
+            let x = ev.client_x() as f64;
+            let y = ev.client_y() as f64;
+            if last_xy.get() == (x, y) {
+                return;
+            }
+            last_xy.set((x, y));
+            if let Ok(mut f) = move_fn.try_borrow_mut() {
+                f(x, y);
+            }
+        })
+    };
+    let p_up = {
+        let td = teardown.clone();
+        Closure::<dyn FnMut(web_sys::PointerEvent)>::new(move |_| td())
+    };
+    let m_up = {
+        let td = teardown.clone();
+        Closure::<dyn FnMut(web_sys::MouseEvent)>::new(move |_| td())
+    };
+    let p_cancel = {
+        let td = teardown;
+        Closure::<dyn FnMut(web_sys::PointerEvent)>::new(move |_| td())
+    };
+
+    let _ = win.add_event_listener_with_callback("pointermove", p_move.as_ref().unchecked_ref());
+    let _ = win.add_event_listener_with_callback("mousemove", m_move.as_ref().unchecked_ref());
+    let _ = win.add_event_listener_with_callback("pointerup", p_up.as_ref().unchecked_ref());
+    let _ = win.add_event_listener_with_callback("mouseup", m_up.as_ref().unchecked_ref());
+    let _ = win.add_event_listener_with_callback("pointercancel", p_cancel.as_ref().unchecked_ref());
+
+    *holder.borrow_mut() = Some(ActiveWindowDrag {
+        p_move,
+        m_move,
+        p_up,
+        m_up,
+        p_cancel,
+    });
+}
 
 use crate::icons::Icon;
 use crate::views::editor_state::{
@@ -93,26 +201,13 @@ pub fn EdSlider(
             }
             on:pointerdown=move |ev: web_sys::PointerEvent| {
                 ev.prevent_default();
-                if let Some(el) = track_ref.get() {
-                    let h: &web_sys::Element = &el;
-                    let _ = h.set_pointer_capture(ev.pointer_id());
-                }
                 dragging.set(true);
                 apply_x(ev.client_x() as f64);
+                install_window_drag(
+                    move |cx, _cy| apply_x(cx),
+                    move || dragging.set(false),
+                );
             }
-            on:pointermove=move |ev: web_sys::PointerEvent| {
-                if dragging.get() {
-                    apply_x(ev.client_x() as f64);
-                }
-            }
-            on:pointerup=move |ev: web_sys::PointerEvent| {
-                if let Some(el) = track_ref.get() {
-                    let h: &web_sys::Element = &el;
-                    let _ = h.release_pointer_capture(ev.pointer_id());
-                }
-                dragging.set(false);
-            }
-            on:pointercancel=move |_| dragging.set(false)
         >
             {(!icon_name.is_empty()).then(|| view! { <span class="ed-crop-ic"><Icon name=icon_name size=14 /></span> })}
             <div class="ed-slider-fill" style=move || {
@@ -353,7 +448,17 @@ pub fn CurvesWidget(st: RwSignal<EditorState>, src_url: Signal<String>) -> impl 
         img_el.set_src(&src);
     });
 
+    let curve_mode = Memo::new(move |_| st.get().curve_mode);
     let active_pts = move || -> Vec<CurvePoint> {
+        let s = st.get_untracked();
+        match s.curves.active.as_str() {
+            "red" => s.curves.red,
+            "green" => s.curves.green,
+            "blue" => s.curves.blue,
+            _ => s.curves.rgb,
+        }
+    };
+    let active_pts_reactive = move || -> Vec<CurvePoint> {
         let s = st.get();
         match s.curves.active.as_str() {
             "red" => s.curves.red,
@@ -373,7 +478,7 @@ pub fn CurvesWidget(st: RwSignal<EditorState>, src_url: Signal<String>) -> impl 
     };
 
     let path_d = move || -> String {
-        let pts: Vec<(f32, f32)> = active_pts().into_iter().map(|p| (p.x, p.y)).collect();
+        let pts: Vec<(f32, f32)> = active_pts_reactive().into_iter().map(|p| (p.x, p.y)).collect();
         let lut = curve_lut(&pts);
         let mut d = String::new();
         for i in 0..=64usize {
@@ -389,21 +494,47 @@ pub fn CurvesWidget(st: RwSignal<EditorState>, src_url: Signal<String>) -> impl 
         d
     };
 
+    let apply_curve_drag = move |idx: usize, client_x: f64, client_y: f64| {
+        let Some(el) = box_ref.get_untracked() else {
+            return;
+        };
+        let r = el.get_bounding_client_rect();
+        let raw_x = ((client_x - r.left()) / r.width().max(1.0)).clamp(0.0, 1.0) as f32;
+        let raw_y = (1.0 - (client_y - r.top()) / r.height().max(1.0)).clamp(0.0, 1.0) as f32;
+        let mut pts = active_pts();
+        let len = pts.len();
+        if idx >= len {
+            return;
+        }
+        let clamped_x = if idx == 0 {
+            0.0
+        } else if idx + 1 == len {
+            1.0
+        } else {
+            let lo = pts[idx - 1].x + 0.015;
+            let hi = pts[idx + 1].x - 0.015;
+            raw_x.clamp(lo, hi.max(lo))
+        };
+        pts[idx].x = clamped_x;
+        pts[idx].y = raw_y;
+        set_pts(pts);
+    };
+
     view! {
         <div class="ed-subtabs">
             <button
                 type="button"
-                class=move || if st.get().curve_mode == "point" { "is-active" } else { "" }
+                class=move || if curve_mode.get() == "point" { "is-active" } else { "" }
                 on:click=move |_| st.update(|s| s.curve_mode = "point".to_string())
             >"Point Curve"</button>
             <button
                 type="button"
-                class=move || if st.get().curve_mode == "parametric" { "is-active" } else { "" }
+                class=move || if curve_mode.get() == "parametric" { "is-active" } else { "" }
                 on:click=move |_| st.update(|s| s.curve_mode = "parametric".to_string())
             >"Parametric"</button>
         </div>
 
-        {move || if st.get().curve_mode == "parametric" {
+        {move || if curve_mode.get() == "parametric" {
             view! {
                 <div style="display:flex;flex-direction:column;gap:6px">
                     {make_val_slider(st, SliderDef { key: "parametricHighlights", label: "Highlights", min: -100.0, max: 100.0, step: 1.0, bipolar: true }, "default")}
@@ -445,42 +576,35 @@ pub fn CurvesWidget(st: RwSignal<EditorState>, src_url: Signal<String>) -> impl 
                         node_ref=box_ref
                         class="ed-histogram"
                         on:pointerdown=move |ev: web_sys::PointerEvent| {
+                            ev.prevent_default();
                             let Some(el) = box_ref.get() else { return; };
                             let r = el.get_bounding_client_rect();
                             let x = ((ev.client_x() as f64 - r.left()) / r.width().max(1.0)).clamp(0.0, 1.0) as f32;
                             let y = (1.0 - (ev.client_y() as f64 - r.top()) / r.height().max(1.0)).clamp(0.0, 1.0) as f32;
                             let mut pts = active_pts();
-                            if let Some(hit) = pts.iter().position(|p| (p.x - x).abs() < 0.06 && (p.y - y).abs() < 0.07) {
-                                drag_idx.set(Some(hit));
-                                let h: &web_sys::Element = &el;
-                                let _ = h.set_pointer_capture(ev.pointer_id());
-                            } else if !pts.iter().any(|p| (p.x - x).abs() < 0.04) {
-                                pts.push(CurvePoint { x: x.clamp(0.03, 0.97), y: y.clamp(0.03, 0.97) });
+                            let active_idx = if let Some(hit) = pts.iter().position(|p| (p.x - x).abs() < 0.07 && (p.y - y).abs() < 0.09) {
+                                hit
+                            } else {
+                                let clamped_x = x.clamp(0.02, 0.98);
+                                pts.push(CurvePoint { x: clamped_x, y });
                                 pts.sort_by(|a, b| a.x.total_cmp(&b.x));
+                                let pos = pts.iter().position(|p| (p.x - clamped_x).abs() < 1e-4 && (p.y - y).abs() < 1e-4).unwrap_or(1);
                                 set_pts(pts);
-                            }
+                                pos
+                            };
+                            drag_idx.set(Some(active_idx));
+                            install_window_drag(
+                                move |cx, cy| apply_curve_drag(active_idx, cx, cy),
+                                move || drag_idx.set(None),
+                            );
                         }
-                        on:pointermove=move |ev: web_sys::PointerEvent| {
-                            let Some(idx) = drag_idx.get() else { return; };
-                            let Some(el) = box_ref.get() else { return; };
-                            let r = el.get_bounding_client_rect();
-                            let x = ((ev.client_x() as f64 - r.left()) / r.width().max(1.0)).clamp(0.0, 1.0) as f32;
-                            let y = (1.0 - (ev.client_y() as f64 - r.top()) / r.height().max(1.0)).clamp(0.0, 1.0) as f32;
-                            let mut pts = active_pts();
-                            if let Some(slot) = pts.get_mut(idx) {
-                                slot.x = x;
-                                slot.y = y;
-                                set_pts(pts);
-                            }
-                        }
-                        on:pointerup=move |_| drag_idx.set(None)
                         on:dblclick=move |_| set_pts(vec![CurvePoint { x: 0.0, y: 0.0 }, CurvePoint { x: 1.0, y: 1.0 }])
                     >
                         <canvas node_ref=hist_canvas_ref aria-hidden="true" />
                         <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
                             <line class="ed-curve-diag" x1="0" y1="100" x2="100" y2="0" />
                             <path class="ed-curve-line" d=path_d />
-                            {move || active_pts().into_iter().map(|p| view! {
+                            {move || active_pts_reactive().into_iter().map(|p| view! {
                                 <circle
                                     class="ed-curve-pt"
                                     cx=format!("{:.2}", p.x * 100.0)
@@ -630,6 +754,8 @@ pub fn ColorGradingSection(st: RwSignal<EditorState>) -> impl IntoView {
 
 #[component]
 pub fn MaskingSection(st: RwSignal<EditorState>) -> impl IntoView {
+    let sel_mask = Memo::new(move |_| st.get().selected_mask);
+    let mask_count = Memo::new(move |_| st.get().masks.len());
     view! {
         <div class="ed-mask-actions">
             <button
@@ -688,38 +814,44 @@ pub fn MaskingSection(st: RwSignal<EditorState>) -> impl IntoView {
             }).collect_view()}
         </div>
 
-        {move || st.get().selected_mask.and_then(|mi| {
-            st.get().masks.get(mi).cloned().map(|m| view! {
-                <div class="ed-mask-sliders">
-                    <EdSlider
-                        def=SliderDef { key: "mExp", label: "Exposure", min: -100.0, max: 100.0, step: 1.0, bipolar: true }
-                        value=Signal::derive(move || st.get().masks.get(mi).map(|x| x.exposure as f64).unwrap_or(0.0))
-                        on_change=move |v| st.update(|s| if let Some(mm) = s.masks.get_mut(mi) { mm.exposure = v as f32; })
-                    />
-                    <EdSlider
-                        def=SliderDef { key: "mCon", label: "Contrast", min: -100.0, max: 100.0, step: 1.0, bipolar: true }
-                        value=Signal::derive(move || st.get().masks.get(mi).map(|x| x.contrast as f64).unwrap_or(0.0))
-                        on_change=move |v| st.update(|s| if let Some(mm) = s.masks.get_mut(mi) { mm.contrast = v as f32; })
-                    />
-                    <EdSlider
-                        def=SliderDef { key: "mClar", label: "Clarity", min: -100.0, max: 100.0, step: 1.0, bipolar: true }
-                        value=Signal::derive(move || st.get().masks.get(mi).map(|x| x.clarity as f64).unwrap_or(0.0))
-                        on_change=move |v| st.update(|s| if let Some(mm) = s.masks.get_mut(mi) { mm.clarity = v as f32; })
-                    />
-                    <EdSlider
-                        def=SliderDef { key: "mSat", label: "Saturation", min: -100.0, max: 100.0, step: 1.0, bipolar: true }
-                        value=Signal::derive(move || st.get().masks.get(mi).map(|x| x.saturation as f64).unwrap_or(0.0))
-                        on_change=move |v| st.update(|s| if let Some(mm) = s.masks.get_mut(mi) { mm.saturation = v as f32; })
-                    />
-                    <EdSlider
-                        def=SliderDef { key: "mFeather", label: "Feather", min: 5.0, max: 100.0, step: 1.0, bipolar: false }
-                        value=Signal::derive(move || st.get().masks.get(mi).map(|x| x.feather as f64).unwrap_or(50.0))
-                        on_change=move |v| st.update(|s| if let Some(mm) = s.masks.get_mut(mi) { mm.feather = v as f32; })
-                    />
-                    <div class="ed-caption-mini">{format!("{} · Center ({:.0}%, {:.0}%)", m.name, m.x1 * 100.0, m.y1 * 100.0)}</div>
-                </div>
+        {move || {
+            let _cnt = mask_count.get();
+            sel_mask.get().and_then(|mi| {
+                st.get_untracked().masks.get(mi).map(|m| {
+                    let m_name = m.name.clone();
+                    view! {
+                        <div class="ed-mask-sliders">
+                            <EdSlider
+                                def=SliderDef { key: "mExp", label: "Exposure", min: -100.0, max: 100.0, step: 1.0, bipolar: true }
+                                value=Signal::derive(move || st.get().masks.get(mi).map(|x| x.exposure as f64).unwrap_or(0.0))
+                                on_change=move |v| st.update(|s| if let Some(mm) = s.masks.get_mut(mi) { mm.exposure = v as f32; })
+                            />
+                            <EdSlider
+                                def=SliderDef { key: "mCon", label: "Contrast", min: -100.0, max: 100.0, step: 1.0, bipolar: true }
+                                value=Signal::derive(move || st.get().masks.get(mi).map(|x| x.contrast as f64).unwrap_or(0.0))
+                                on_change=move |v| st.update(|s| if let Some(mm) = s.masks.get_mut(mi) { mm.contrast = v as f32; })
+                            />
+                            <EdSlider
+                                def=SliderDef { key: "mClar", label: "Clarity", min: -100.0, max: 100.0, step: 1.0, bipolar: true }
+                                value=Signal::derive(move || st.get().masks.get(mi).map(|x| x.clarity as f64).unwrap_or(0.0))
+                                on_change=move |v| st.update(|s| if let Some(mm) = s.masks.get_mut(mi) { mm.clarity = v as f32; })
+                            />
+                            <EdSlider
+                                def=SliderDef { key: "mSat", label: "Saturation", min: -100.0, max: 100.0, step: 1.0, bipolar: true }
+                                value=Signal::derive(move || st.get().masks.get(mi).map(|x| x.saturation as f64).unwrap_or(0.0))
+                                on_change=move |v| st.update(|s| if let Some(mm) = s.masks.get_mut(mi) { mm.saturation = v as f32; })
+                            />
+                            <EdSlider
+                                def=SliderDef { key: "mFeather", label: "Feather", min: 5.0, max: 100.0, step: 1.0, bipolar: false }
+                                value=Signal::derive(move || st.get().masks.get(mi).map(|x| x.feather as f64).unwrap_or(50.0))
+                                on_change=move |v| st.update(|s| if let Some(mm) = s.masks.get_mut(mi) { mm.feather = v as f32; })
+                            />
+                            <div class="ed-caption-mini">{move || st.get().masks.get(mi).map(|mm| format!("{} · Center ({:.0}%, {:.0}%)", mm.name, mm.x1 * 100.0, mm.y1 * 100.0)).unwrap_or_else(|| m_name.clone())}</div>
+                        </div>
+                    }
+                })
             })
-        })}
+        }}
     }
 }
 

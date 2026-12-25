@@ -729,6 +729,23 @@ pub fn SelectionActionBar(
                         }>
                             <Icon name="play" size=14 />"Slideshow"
                         </button>
+                        <button type="button" data-testid="selection-studio-btn" title="Add to Edit Studio" disabled=move || busy.get() on:click=move |_| {
+                            let ids: Vec<String> = sel.selected_ids.get_untracked().into_iter().collect();
+                            if ids.is_empty() { return; }
+                            busy.set(true);
+                            spawn_local(async move {
+                                match tauri_invoke::<_, Vec<crate::models::StudioItemRecord>>(
+                                    "studio_add_library_items",
+                                    &serde_json::json!({ "mediaIds": ids }),
+                                ).await {
+                                    Ok(added) => action_toast.set(Some(format!("Added {} item(s) to Edit Studio", added.len()))),
+                                    Err(e) => action_toast.set(Some(format!("Studio add failed: {e}"))),
+                                }
+                                busy.set(false);
+                            });
+                        }>
+                            <Icon name="sliders" size=14 />"Studio"
+                        </button>
                         {on_remove_from_album.map(|cb| view! {
                             <button type="button" on:click=move |_| {
                                 let ids: Vec<String> = sel.selected_ids.get_untracked().into_iter().collect();
@@ -944,6 +961,70 @@ pub fn SlideshowModal(
                     None => view! { <div class="muted">"Loading slide…"</div> }.into_any(),
                 }}
             </div>
+        </div>
+    }
+}
+
+/// Automatically advances grid pagination when scrolled within 650px of the bottom.
+#[component]
+pub fn AutoLoadSentinel(
+    remaining: Signal<usize>,
+    #[prop(into)] on_more: Callback<()>,
+) -> impl IntoView {
+    let sentinel_ref = NodeRef::<leptos::html::Div>::new();
+    let observer_hold = StoredValue::new_local(None::<(
+        web_sys::IntersectionObserver,
+        Closure<dyn FnMut(js_sys::Array, web_sys::IntersectionObserver)>,
+    )>);
+
+    Effect::new(move |_| {
+        let rem = remaining.get();
+        let el_opt = sentinel_ref.get();
+        observer_hold.update_value(|slot| {
+            if let Some((obs, _)) = slot.take() {
+                obs.disconnect();
+            }
+        });
+        if rem == 0 {
+            return;
+        }
+        let Some(el) = el_opt else {
+            return;
+        };
+        let cb = Closure::<dyn FnMut(js_sys::Array, web_sys::IntersectionObserver)>::new(
+            move |entries: js_sys::Array, _obs: web_sys::IntersectionObserver| {
+                let hit = entries.iter().any(|item| {
+                    item.dyn_into::<web_sys::IntersectionObserverEntry>()
+                        .map(|e| e.is_intersecting())
+                        .unwrap_or(false)
+                });
+                if hit {
+                    on_more.run(());
+                }
+            },
+        );
+        let init = web_sys::IntersectionObserverInit::new();
+        init.set_root_margin("650px 0px");
+        if let Ok(obs) = web_sys::IntersectionObserver::new_with_options(cb.as_ref().unchecked_ref(), &init) {
+            let target: &web_sys::Element = &el;
+            obs.observe(target);
+            observer_hold.set_value(Some((obs, cb)));
+        }
+    });
+
+    on_cleanup(move || {
+        observer_hold.update_value(|slot| {
+            if let Some((obs, _)) = slot.take() {
+                obs.disconnect();
+            }
+        });
+    });
+
+    view! {
+        <div node_ref=sentinel_ref class="auto-load-sentinel" aria-hidden="true" style="min-height:24px;display:flex;justify-content:center;align-items:center;padding:8px 0">
+            {move || (remaining.get() > 0).then(|| view! {
+                <span class="muted tnum" style="font-size:11.5px">"Loading more items…"</span>
+            })}
         </div>
     }
 }

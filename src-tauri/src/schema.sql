@@ -233,3 +233,22 @@ CREATE TABLE IF NOT EXISTS app_preferences (
     value_json      TEXT NOT NULL,
     updated_at      INTEGER NOT NULL
 );
+
+-- 10. Dedicated Edit Studio Workspace (Photos & Videos explicitly imported by user)
+CREATE TABLE IF NOT EXISTS studio_items (
+    studio_id               TEXT PRIMARY KEY,
+    source_media_id         TEXT,
+    source_path             TEXT,
+    filename                TEXT NOT NULL,
+    extension               TEXT NOT NULL,
+    sniffed_mime            TEXT NOT NULL,
+    media_type              TEXT NOT NULL CHECK (media_type IN ('photo', 'video', 'raw', 'gif')),
+    size_bytes              INTEGER NOT NULL DEFAULT 0,
+    width                   INTEGER NOT NULL DEFAULT 1600,
+    height                  INTEGER NOT NULL DEFAULT 1200,
+    duration_ms             INTEGER,
+    edit_adjustments_json   TEXT,
+    edited_preview_path     TEXT,
+    last_edited_at          INTEGER,
+    added_at                INTEGER NOT NULL
+);

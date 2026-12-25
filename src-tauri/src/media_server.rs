@@ -97,6 +97,20 @@ pub fn media_url(port: u16, token: &str, media_id: &str, tier: &str, unedited: b
     url
 }
 
+pub fn studio_media_url(port: u16, token: &str, studio_id: &str, tier: &str, unedited: bool, version: Option<i64>) -> String {
+    let mut url = format!(
+        "http://127.0.0.1:{port}/studio-media/{}?tier={tier}&token={token}",
+        urlencoding::encode(studio_id)
+    );
+    if unedited {
+        url.push_str("&unedited=1");
+    }
+    if let Some(v) = version {
+        url.push_str(&format!("&v={v}"));
+    }
+    url
+}
+
 pub fn face_url(port: u16, token: &str, face_id: &str) -> String {
     format!(
         "http://127.0.0.1:{port}/faces/{}?token={token}",
@@ -169,6 +183,7 @@ pub async fn start_media_server(
         .route("/health", get(health_handler))
         .route("/diag", axum::routing::post(diag_handler))
         .route("/media/:id", get(media_handler))
+        .route("/studio-media/:id", get(studio_media_handler))
         .route("/faces/:face_id", get(face_handler))
         .route("/assets/*path", get(asset_handler))
         .route("/maptile/:layer/:z/:x/:y", get(maptile_handler))
@@ -317,6 +332,89 @@ fn stream_file_response(headers: &HeaderMap, file_path: &Path, mime_type: &str, 
         .header(header::CACHE_CONTROL, cache_control)
         .body(Body::from(bytes))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+async fn studio_media_handler(
+    State(state): State<MediaServerState>,
+    AxumPath(studio_id): AxumPath<String>,
+    Query(q): Query<MediaQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if !check_token(&state, &headers, q.token.as_deref()) {
+        return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+    }
+    let tier = q.tier.as_deref().unwrap_or("grid");
+    let unedited = q.unedited.as_deref() == Some("1");
+    let lookup = open_readonly_library_db(&state.app_support_dir).ok().and_then(|conn| {
+        conn.query_row(
+            "SELECT source_path, media_type, sniffed_mime, edited_preview_path FROM studio_items WHERE studio_id = ?1",
+            [&studio_id],
+            |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?)),
+        )
+        .ok()
+    });
+    let Some((src_path, media_type, sniffed_mime, edited_preview)) = lookup else {
+        return (StatusCode::NOT_FOUND, "studio_item_not_found").into_response();
+    };
+    if !unedited && tier != "original" {
+        if let Some(ep) = edited_preview {
+            let p = PathBuf::from(ep);
+            if p.exists() {
+                return stream_file_response(&headers, &p, "image/jpeg", "private, no-cache");
+            }
+        }
+    }
+    let Some(sp) = src_path else {
+        return (StatusCode::NOT_FOUND, "source_missing").into_response();
+    };
+    let src = PathBuf::from(sp);
+    if !src.exists() {
+        return (StatusCode::NOT_FOUND, "source_missing").into_response();
+    }
+    if tier == "original" {
+        return stream_file_response(&headers, &src, &sniffed_mime, "private, max-age=3600");
+    }
+    let cache_id = format!("st_{studio_id}");
+    let out_path = thumb_cache_path(&state.app_support_dir, &cache_id, tier);
+    if out_path.exists() {
+        return stream_file_response(&headers, &out_path, "image/jpeg", "private, max-age=86400");
+    }
+    if let Some(p) = out_path.parent() {
+        std::fs::create_dir_all(p).ok();
+    }
+    let max_edge = if tier == "grid" { 420 } else { 1800 };
+    let quality = if tier == "grid" { 0.80 } else { 0.88 };
+    if media_type != "video" && fotosk_core::supports_fast_rust_thumb(&src.to_string_lossy(), Some(&sniffed_mime)) {
+        let src_s = src.to_string_lossy().to_string();
+        let dst_s = out_path.to_string_lossy().to_string();
+        if tokio::task::spawn_blocking(move || fotosk_core::generate_fast_thumbnail(&src_s, &dst_s, max_edge, (quality * 100.0) as u8, 1))
+            .await
+            .map(|r| r.is_ok())
+            .unwrap_or(false)
+            && out_path.exists()
+        {
+            return stream_file_response(&headers, &out_path, "image/jpeg", "private, max-age=86400");
+        }
+    }
+    let _ = state
+        .helper
+        .call(
+            "thumb",
+            json!({
+                "sourcePath": src.to_string_lossy(),
+                "outputPath": out_path.to_string_lossy(),
+                "maxEdgePx": max_edge,
+                "quality": quality,
+                "mediaType": media_type,
+                "orientation": 1,
+                "sniffedMime": sniffed_mime
+            }),
+        )
+        .await;
+    if out_path.exists() {
+        return stream_file_response(&headers, &out_path, "image/jpeg", "private, max-age=86400");
+    }
+    (StatusCode::INTERNAL_SERVER_ERROR, "studio_thumb_failed").into_response()
 }
 
 async fn face_handler(

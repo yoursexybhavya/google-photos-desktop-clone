@@ -51,6 +51,7 @@ pub use thumb::{
     supports_fast_rust_thumb, FastThumbResult,
 };
 pub use vectors::{
-    cosine_sim_slice, search_top_k_f32_bytes, search_top_k_filtered_f32_bytes, VectorScore,
+    cosine_sim_normalized, cosine_sim_slice, search_top_k_f32_bytes,
+    search_top_k_filtered_f32_bytes, VectorScore,
 };
 pub use walk::{classify_media_type, is_excluded_rel_path, sniff_mime, walk_watch_root, WalkedMediaEntry};

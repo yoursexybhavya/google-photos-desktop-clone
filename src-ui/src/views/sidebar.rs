@@ -213,6 +213,17 @@ pub fn AppleSidebar(
                             <span class="fc-nav__label">"Albums"</span>
                         </button>
 
+                        <button
+                            type="button"
+                            data-testid="nav-studio"
+                            class=move || if section.get() == NavSection::Studio { "fc-nav is-current" } else { "fc-nav" }
+                            on:click=move |_| go_sec(NavSection::Studio, false)
+                            title="Isolated Edit Studio (Photos & Videos)"
+                        >
+                            <span class="fc-nav__icon"><Icon name="sliders" size=15 /></span>
+                            <span class="fc-nav__label">"Edit Studio"</span>
+                        </button>
+
                         <div class="fc-rail__group">
                             <button
                                 type="button"

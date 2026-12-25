@@ -9,4 +9,5 @@ pub mod lightbox;
 pub mod people;
 pub mod places;
 pub mod sidebar;
+pub mod studio;
 pub mod timeline;

@@ -8,6 +8,7 @@ pub enum NavSection {
     Places,
     People,
     Albums,
+    Studio,
     Utilities,
     Drives,
     Bugs,
@@ -23,6 +24,7 @@ impl NavSection {
             Self::Places => "places",
             Self::People => "people",
             Self::Albums => "albums",
+            Self::Studio => "studio",
             Self::Utilities => "utilities",
             Self::Drives => "drives",
             Self::Bugs => "bugs",
@@ -1118,4 +1120,59 @@ pub struct CloudInstallProgress {
     pub stage: String,
     pub percent: i64,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioItemRecord {
+    pub studio_id: String,
+    pub source_media_id: Option<String>,
+    pub source_path: Option<String>,
+    pub filename: String,
+    pub extension: String,
+    pub sniffed_mime: String,
+    pub media_type: String,
+    pub size_bytes: i64,
+    pub width: i64,
+    pub height: i64,
+    pub duration_ms: Option<i64>,
+    pub has_edits: bool,
+    pub edit_state_json: Option<String>,
+    pub last_edited_at: Option<i64>,
+    pub added_at: i64,
+    pub thumb_url: String,
+    pub preview_url: String,
+    pub unedited_preview_url: Option<String>,
+    pub original_url: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioVideoEditParams {
+    #[serde(default)]
+    pub trim_start_sec: f64,
+    #[serde(default)]
+    pub trim_end_sec: f64,
+    #[serde(default)]
+    pub rotation: i32,
+    #[serde(default)]
+    pub flip_h: bool,
+    #[serde(default)]
+    pub flip_v: bool,
+    #[serde(default)]
+    pub mute_audio: bool,
+    #[serde(default)]
+    pub exposure: f64,
+    #[serde(default)]
+    pub contrast: f64,
+    #[serde(default)]
+    pub saturation: f64,
+    #[serde(default)]
+    pub warmth: f64,
+    #[serde(default)]
+    pub fade: f64,
+    #[serde(default)]
+    pub vignette: f64,
+    #[serde(default)]
+    pub look_name: String,
 }

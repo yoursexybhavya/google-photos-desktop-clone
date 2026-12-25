@@ -275,9 +275,9 @@ pub fn cluster_large_faces_centroid(
 
     // 3. Assign remaining faces sorted by highest quality score
     let seed_guard = if threshold <= 0.52 {
-        0.38
+        0.43
     } else {
-        (threshold - 0.1).max(0.46)
+        (threshold - 0.08).max(0.49)
     };
 
     let mut remaining: Vec<usize> = (0..faces.len()).filter(|&i| !assigned[i]).collect();
@@ -376,11 +376,11 @@ pub fn cluster_large_faces_centroid(
 
     // 4. Merge strictly compatible centroids
     let merge_thresh = if threshold <= 0.52 {
-        0.57
+        0.60
     } else {
-        (threshold + 0.06).max(0.64)
+        (threshold + 0.08).max(0.66)
     };
-    let merge_seed_guard = if threshold <= 0.52 { 0.44 } else { 0.56 };
+    let merge_seed_guard = if threshold <= 0.52 { 0.48 } else { 0.58 };
 
     groups.retain(|g| !g.face_indices.is_empty());
     groups.sort_by(|a, b| b.face_indices.len().cmp(&a.face_indices.len()));

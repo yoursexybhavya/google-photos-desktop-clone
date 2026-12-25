@@ -4,7 +4,7 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
-use crate::components::SelectionActionBar;
+use crate::components::{AutoLoadSentinel, SelectionActionBar};
 use crate::icons::Icon;
 use crate::models::{
     FaceScanStatus, MergeCandidateRecord, PersonClusterRecord, PersonFaceSample, SmartScanStatus,
@@ -17,10 +17,21 @@ use crate::selection::{
 use crate::tauri::{format_comma_int, tauri_call, tauri_invoke, tauri_invoke_unit, tauri_listen};
 use crate::wasm_dsp::pack_justified_rows;
 
-const SUGGESTED_MATCH_THRESHOLD: f64 = 0.45;
+const SUGGESTED_MATCH_THRESHOLD: f64 = 0.50;
+const MIN_CANDIDATE_SIMILARITY: f64 = 0.36;
 
 pub(crate) fn is_suggested_match(similarity: f64) -> bool {
     similarity >= SUGGESTED_MATCH_THRESHOLD
+}
+
+pub(crate) fn face_match_tier(similarity: f64) -> &'static str {
+    if similarity >= SUGGESTED_MATCH_THRESHOLD {
+        "strong"
+    } else if similarity >= MIN_CANDIDATE_SIMILARITY {
+        "possible"
+    } else {
+        "low"
+    }
 }
 
 pub(crate) fn face_match_badge(similarity: f64) -> Option<(i32, String)> {
@@ -31,7 +42,14 @@ pub(crate) fn face_match_badge(similarity: f64) -> Option<(i32, String)> {
     if pct <= 0 {
         return None;
     }
-    Some((pct, format!("{pct}% match")))
+    let label = if similarity >= SUGGESTED_MATCH_THRESHOLD {
+        format!("{pct}% match")
+    } else if similarity >= MIN_CANDIDATE_SIMILARITY {
+        format!("{pct}% possible")
+    } else {
+        format!("{pct}% low")
+    };
+    Some((pct, label))
 }
 
 #[component]
@@ -330,17 +348,10 @@ pub fn PeopleGridView(
                                                 }
                                             }).collect_view()}
                                         </div>
-                                        {(cap < total_people).then(|| view! {
-                                            <div style="display:flex;justify-content:center;padding:8px 0">
-                                                <button
-                                                    type="button"
-                                                    class="btn btn-sm"
-                                                    on:click=move |_| visible_limit.update(|n| *n += 180)
-                                                >
-                                                    {format!("Show More People ({cap} / {total_people})")}
-                                                </button>
-                                            </div>
-                                        })}
+                                        <AutoLoadSentinel
+                                            remaining=Signal::derive(move || clusters.get().len().saturating_sub(visible_limit.get()))
+                                            on_more=move |_| visible_limit.update(|n| *n += 180)
+                                        />
                                     </>
                                 }.into_any()
                             }
@@ -652,25 +663,26 @@ fn PersonDetailView(
                                 }
                             }).collect_view()}
                         </div>
-                        {(lim < total_items).then(|| view! {
-                            <div style="display:flex;justify-content:center;padding:8px 0">
-                                <button
-                                    type="button"
-                                    class="btn btn-sm"
-                                    on:click=move |_| visible_limit.update(|n| *n += 120)
-                                >{format!("Show more photos ({} remaining)", format_comma_int((total_items - lim) as i64))}</button>
-                            </div>
-                        })}
+                        <AutoLoadSentinel
+                            remaining=Signal::derive(move || total_items.saturating_sub(visible_limit.get()))
+                            on_more=move |_| visible_limit.update(|n| *n += 160)
+                        />
                     </div>
                 }.into_any()
             }}
 
             {move || merge_picker_open.get().then(|| {
-                let q = merge_search.get().to_lowercase();
+                let q = merge_search.get().trim().to_lowercase();
                 let list: Vec<MergeCandidateRecord> = merge_candidates
                     .get()
                     .into_iter()
-                    .filter(|c| q.is_empty() || c.name.as_deref().unwrap_or("unnamed").to_lowercase().contains(&q))
+                    .filter(|c| {
+                        if q.is_empty() {
+                            c.similarity >= MIN_CANDIDATE_SIMILARITY
+                        } else {
+                            c.name.as_deref().unwrap_or("unnamed").to_lowercase().contains(&q)
+                        }
+                    })
                     .take(120)
                     .collect();
                 let suggested_ids: Vec<String> = list
@@ -747,13 +759,22 @@ fn PersonDetailView(
                                 </span>
                             </div>
                             <div class="mp-grid">
-                                {list.into_iter().map(|c| {
+                                {if list.is_empty() {
+                                    view! {
+                                        <div class="muted" style="grid-column:1/-1;padding:18px;text-align:center;font-size:12.5px">
+                                            "No close face matches (>= 36% similarity) found. Type a person's name above to search manually."
+                                        </div>
+                                    }.into_any()
+                                } else {
+                                    list.into_iter().map(|c| {
                                     let cid_t = c.cluster_id.clone();
                                     let cid_c = c.cluster_id.clone();
                                     let cid_s = c.cluster_id.clone();
                                     let is_sel = move || selected_merge_ids.get().contains(&cid_c);
                                     let suggested = is_suggested_match(c.similarity);
+                                    let tier = face_match_tier(c.similarity);
                                     let badge = face_match_badge(c.similarity).map(|(_, text)| text);
+                                    let badge_cls = format!("mp-badge is-{tier} tnum");
                                     view! {
                                         <button
                                             type="button"
@@ -777,11 +798,12 @@ fn PersonDetailView(
                                             <div class="mp-name truncate">{c.name.unwrap_or_else(|| "Unnamed".to_string())}</div>
                                             <div class="mp-meta tnum">{format!("{} faces", c.face_count)}</div>
                                             {badge.map(|b| view! {
-                                                <span class="mp-badge tnum" data-testid=format!("merge-match-pct-{}", c.cluster_id)>{b}</span>
+                                                <span class=badge_cls data-testid=format!("merge-match-pct-{}", c.cluster_id)>{b}</span>
                                             })}
                                         </button>
                                     }
-                                }).collect_view()}
+                                }).collect_view().into_any()
+                                }}
                             </div>
                             <div class="modal-foot">
                                 <button type="button" class="btn btn-ghost" on:click=move |_| merge_picker_open.set(false)>"Cancel"</button>
@@ -852,6 +874,8 @@ mod tests {
     #[test]
     fn face_match_badge_formats_valid_similarity_and_ignores_zero() {
         assert_eq!(face_match_badge(0.916), Some((92, "92% match".to_string())));
+        assert_eq!(face_match_badge(0.42), Some((42, "42% possible".to_string())));
+        assert_eq!(face_match_badge(0.28), Some((28, "28% low".to_string())));
         assert_eq!(face_match_badge(1.04), Some((100, "100% match".to_string())));
         assert_eq!(face_match_badge(0.0), None);
         assert_eq!(face_match_badge(-0.15), None);
@@ -859,8 +883,8 @@ mod tests {
 
     #[test]
     fn is_suggested_match_uses_expected_threshold() {
-        assert!(!is_suggested_match(0.449));
-        assert!(is_suggested_match(0.45));
+        assert!(!is_suggested_match(0.499));
+        assert!(is_suggested_match(0.50));
         assert!(is_suggested_match(0.88));
     }
 }

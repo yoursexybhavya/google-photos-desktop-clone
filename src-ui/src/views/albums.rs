@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use wasm_bindgen_futures::spawn_local;
 
-use crate::components::SelectionActionBar;
+use crate::components::{AutoLoadSentinel, SelectionActionBar};
 use crate::icons::Icon;
 use crate::models::{
     AlbumRecord, AlbumsOverview, ExportResult, FolderAlbumRecord, SmartCollectionCounts,
@@ -570,15 +570,10 @@ pub fn FolderAlbumDetailView(
                                 }
                             }).collect_view()}
                         </div>
-                        {(lim < total_items).then(|| view! {
-                            <div style="display:flex;justify-content:center;padding:8px 0">
-                                <button
-                                    type="button"
-                                    class="btn btn-sm"
-                                    on:click=move |_| visible_limit.update(|n| *n += 120)
-                                >{format!("Show more ({} remaining)", format_comma_int((total_items - lim) as i64))}</button>
-                            </div>
-                        })}
+                        <AutoLoadSentinel
+                            remaining=Signal::derive(move || total_items.saturating_sub(visible_limit.get()))
+                            on_more=move |_| visible_limit.update(|n| *n += 160)
+                        />
                     </div>
                 }.into_any()
             }}
@@ -877,15 +872,10 @@ pub fn AlbumDetailView(
                                 }
                             }).collect_view()}
                         </div>
-                        {(lim < total_items).then(|| view! {
-                            <div style="display:flex;justify-content:center;padding:8px 0">
-                                <button
-                                    type="button"
-                                    class="btn btn-sm"
-                                    on:click=move |_| visible_limit.update(|n| *n += 120)
-                                >{format!("Show more ({} remaining)", format_comma_int((total_items - lim) as i64))}</button>
-                            </div>
-                        })}
+                        <AutoLoadSentinel
+                            remaining=Signal::derive(move || total_items.saturating_sub(visible_limit.get()))
+                            on_more=move |_| visible_limit.update(|n| *n += 160)
+                        />
                     </div>
                 }.into_any()
             }}

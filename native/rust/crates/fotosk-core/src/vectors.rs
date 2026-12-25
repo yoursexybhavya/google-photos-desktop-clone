@@ -31,6 +31,31 @@ pub fn cosine_sim_slice(a: &[f32], b: &[f32]) -> f32 {
     sum
 }
 
+/// True L2-normalized cosine similarity `dot(a, b) / (||a|| * ||b||)`, safe against unnormalized centroids.
+#[inline]
+pub fn cosine_sim_normalized(a: &[f32], b: &[f32]) -> f32 {
+    let n = a.len().min(b.len());
+    if n == 0 {
+        return 0.0;
+    }
+    let mut dot = 0.0f32;
+    let mut na = 0.0f32;
+    let mut nb = 0.0f32;
+    for i in 0..n {
+        let av = a[i];
+        let bv = b[i];
+        dot += av * bv;
+        na += av * av;
+        nb += bv * bv;
+    }
+    let denom = (na * nb).sqrt();
+    if denom > 1e-8 {
+        (dot / denom).clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 /// Computes top-K cosine similarity hits across a contiguous f32 byte matrix `[N x dim]` in parallel.
 pub fn search_top_k_f32_bytes(query: &[f32], packed_matrix_bytes: &[u8], top_k: usize) -> Vec<VectorScore> {
     search_top_k_filtered_f32_bytes(query, packed_matrix_bytes, top_k, f32::NEG_INFINITY, 0.0)

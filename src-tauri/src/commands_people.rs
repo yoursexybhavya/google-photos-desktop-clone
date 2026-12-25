@@ -26,34 +26,74 @@ fn f32_vec_to_blob(v: &[f32]) -> Vec<u8> {
     out
 }
 
-fn compute_normalized_centroid(vecs: &[Vec<f32>]) -> Option<Vec<f32>> {
-    if vecs.is_empty() {
-        return None;
+fn normalize_vec_in_place(v: &mut [f32]) {
+    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if norm > 1e-8 {
+        for x in v {
+            *x /= norm;
+        }
     }
-    let dim = vecs[0].len();
+}
+
+/// Quality-weighted & outlier-guarded centroid calculation so low-quality side profiles
+/// or occasional false manual merges cannot drift a cluster's identity centroid toward strangers.
+pub fn compute_weighted_centroid(items: &[(f64, Vec<f32>)]) -> Option<Vec<f32>> {
+    let valid: Vec<&(f64, Vec<f32>)> = items.iter().filter(|(_, v)| !v.is_empty()).collect();
+    let dim = valid.first()?.1.len();
+    let core: Vec<&&(f64, Vec<f32>)> = valid.iter().filter(|(q, _)| *q >= 0.38).collect();
+    let core_centroid = if core.len() >= 2 {
+        let mut s = vec![0.0f32; dim];
+        for (q, v) in &core {
+            if v.len() == dim {
+                let w = (*q as f32).clamp(0.25, 1.0);
+                for (acc, &x) in s.iter_mut().zip(v.iter()) {
+                    *acc += x * w;
+                }
+            }
+        }
+        normalize_vec_in_place(&mut s);
+        Some(s)
+    } else {
+        None
+    };
+
     let mut sum = vec![0.0f32; dim];
-    for v in vecs {
-        if v.len() == dim {
-            for (s, x) in sum.iter_mut().zip(v.iter()) {
-                *s += x;
+    let mut used = 0usize;
+    for (q, v) in &valid {
+        if v.len() != dim {
+            continue;
+        }
+        if let Some(ref cc) = core_centroid {
+            if fotosk_core::cosine_sim_normalized(cc, v) < 0.32 {
+                continue;
+            }
+        }
+        let w = (*q as f32).clamp(0.20, 1.0);
+        for (acc, &x) in sum.iter_mut().zip(v.iter()) {
+            *acc += x * w;
+        }
+        used += 1;
+    }
+    if used == 0 {
+        for (q, v) in &valid {
+            if v.len() == dim {
+                let w = (*q as f32).clamp(0.20, 1.0);
+                for (acc, &x) in sum.iter_mut().zip(v.iter()) {
+                    *acc += x * w;
+                }
             }
         }
     }
-    let norm: f32 = sum.iter().map(|x| x * x).sum::<f32>().sqrt();
-    if norm > 0.0 {
-        for s in &mut sum {
-            *s /= norm;
-        }
-    }
+    normalize_vec_in_place(&mut sum);
     Some(sum)
 }
 
 fn get_threshold(conn: &Connection) -> f32 {
     let mode = crate::db::load_ai_settings(conn).face_sensitivity;
     match mode.as_str() {
-        "strict" => 0.48,
-        "inclusive" => 0.36,
-        _ => 0.42,
+        "strict" => 0.56,
+        "inclusive" => 0.41,
+        _ => 0.48,
     }
 }
 
@@ -73,8 +113,11 @@ pub fn sync_cluster_metadata(conn: &Connection, cluster_id: &str) {
         return;
     }
     let cover_face_id = faces[0].0.clone();
-    let vecs: Vec<Vec<f32>> = faces.iter().map(|(_, _, b)| blob_to_f32_vec(b)).collect();
-    let centroid = compute_normalized_centroid(&vecs).unwrap_or_default();
+    let weighted_vecs: Vec<(f64, Vec<f32>)> = faces
+        .iter()
+        .map(|(_, q, b)| (*q, blob_to_f32_vec(b)))
+        .collect();
+    let centroid = compute_weighted_centroid(&weighted_vecs).unwrap_or_default();
     let now = Utc::now().timestamp_millis();
     let _ = conn.execute(
         "UPDATE person_clusters SET cover_face_id = ?1, face_count = ?2, centroid_blob = ?3, updated_at = ?4 WHERE cluster_id = ?5",
@@ -181,9 +224,9 @@ pub fn recluster_all_conn(conn: &Connection) -> (i64, i64) {
     let groups = fotosk_core::cluster_large_faces_centroid(&inputs, &[], &[], threshold);
     let now = Utc::now().timestamp_millis();
 
-    let face_vecs: std::collections::HashMap<&str, &Vec<f32>> = inputs
+    let face_vecs: std::collections::HashMap<&str, (f64, &Vec<f32>)> = inputs
         .iter()
-        .map(|f| (f.face_id.as_str(), &f.embedding))
+        .map(|f| (f.face_id.as_str(), (f.quality_score as f64, &f.embedding)))
         .collect();
 
     let mut assigned = 0i64;
@@ -221,12 +264,12 @@ pub fn recluster_all_conn(conn: &Connection) -> (i64, i64) {
                 .get(&cid)
                 .cloned()
                 .unwrap_or_else(|| (None, "none".to_string()));
-            let vecs: Vec<Vec<f32>> = g
+            let vecs: Vec<(f64, Vec<f32>)> = g
                 .face_ids
                 .iter()
-                .filter_map(|id| face_vecs.get(id.as_str()).map(|v| (*v).clone()))
+                .filter_map(|id| face_vecs.get(id.as_str()).map(|(q, v)| (*q, (*v).clone())))
                 .collect();
-            let centroid = compute_normalized_centroid(&vecs).unwrap_or_default();
+            let centroid = compute_weighted_centroid(&vecs).unwrap_or_default();
             let _ = ins_cluster.execute(params![
                 &cid,
                 cname,
@@ -361,7 +404,7 @@ pub async fn people_get_merge_candidates(
                 let blob: Option<Vec<u8>> = r.get(6)?;
                 let sim = if let (false, Some(b)) = (target_vec.is_empty(), blob) {
                     let v = blob_to_f32_vec(&b);
-                    fotosk_core::cosine_sim_slice(&target_vec, &v) as f64
+                    (fotosk_core::cosine_sim_normalized(&target_vec, &v) as f64).clamp(0.0, 1.0)
                 } else {
                     0.0
                 };
@@ -1015,13 +1058,35 @@ pub async fn drives_warm_offline_cache(
             }
         }
         running.store(false, Ordering::Relaxed);
-        if let Some(app_s) = app_bg.try_state::<AppState>() {
-            if let Ok(mut cur) = app_s.offline_cache_stats.lock() {
-                cur.warming = false;
-                let _ = app_bg.emit("drives:cache-progress", cur.clone());
+            if let Some(app_s) = app_bg.try_state::<AppState>() {
+                if let Ok(mut cur) = app_s.offline_cache_stats.lock() {
+                    cur.warming = false;
+                    let _ = app_bg.emit("drives:cache-progress", cur.clone());
+                }
             }
-        }
-    });
+        });
 
     drives_get_cache_stats(state, root_id).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weighted_centroid_ignores_low_similarity_outlier() {
+        let mut person = vec![0.0f32; 8];
+        person[0] = 1.0;
+        let mut outlier = vec![0.0f32; 8];
+        outlier[1] = 1.0; // orthogonal wrong person (sim = 0.0)
+        let cent = compute_weighted_centroid(&[
+            (0.85, person.clone()),
+            (0.75, person.clone()),
+            (0.90, person.clone()),
+            (0.25, outlier),
+        ])
+        .expect("centroid");
+        assert!(cent[0] > 0.99, "core face similarity preserved cleanly: {cent:?}");
+        assert!(cent[1].abs() < 1e-4, "wrong-person outlier excluded from centroid: {cent:?}");
+    }
 }

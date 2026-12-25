@@ -88,9 +88,11 @@ npm run package:rust-mac  # Package pure-Rust release/mac-arm64/FOTOSK.app
 cargo check --manifest-path native/rust/crates/fotosk-win-helper/Cargo.toml --target x86_64-pc-windows-gnu
 cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-gnu
 
-# Live macOS Smoke & 49-Shot WKWebView UI Audit
+# Live macOS Smoke & 52-Shot WKWebView UI Audit
 npm run smoke
 GPHOTOS_UI_AUDIT=1 /Applications/FOTOSK.app/Contents/MacOS/FOTOSK
 ```
+
+- **Phase 5 Highlights:** Outlier-guarded weighted face centroids (`cosine_sim_normalized` + tiered match badges), automatic `IntersectionObserver` infinite scroll replacing manual `"Show more"` buttons, auto-dismissing clipboard notices, leak-free window-captured slider & tone curve dragging, and a dedicated **Edit Studio** workspace (`studio_items`, `PhotoEditor` + `ffmpeg` Video Studio Editor).
 
 Detailed technical specs and release changelogs live in [`REVERSE_ENGINEERING_SPEC.md`](./REVERSE_ENGINEERING_SPEC.md), [`IMPLEMENTATION_PLAN.md`](./IMPLEMENTATION_PLAN.md), and [`docs/ROADMAP.md`](./docs/ROADMAP.md).

@@ -963,12 +963,31 @@ pub fn LightboxModal(
     #[prop(into)] on_navigate: Callback<i32>,
     #[prop(into)] on_mutated: Callback<()>,
     #[prop(into)] on_open_on_map: Callback<(f64, f64, f64)>,
+    #[prop(optional)] on_open_studio: Option<Callback<String>>,
 ) -> impl IntoView {
     let detail = RwSignal::new(None::<MediaDetail>);
     let loading = RwSignal::new(true);
     let load_error = RwSignal::new(None::<String>);
     let media_error = RwSignal::new(None::<String>);
     let action_notice = RwSignal::new(None::<String>);
+    let notice_seq = RwSignal::new(0u64);
+    let flash_notice = move |msg: String| {
+        let next_seq = notice_seq.get_untracked().wrapping_add(1);
+        notice_seq.set(next_seq);
+        action_notice.set(Some(msg));
+        if let Some(win) = web_sys::window() {
+            let cb = Closure::once(move || {
+                if notice_seq.get_untracked() == next_seq {
+                    action_notice.set(None);
+                }
+            });
+            let _ = win.set_timeout_with_callback_and_timeout_and_arguments_0(
+                cb.as_ref().unchecked_ref(),
+                2200,
+            );
+            cb.forget();
+        }
+    };
     let show_info = RwSignal::new(initial_show_info);
     let show_editor = RwSignal::new(false);
     let is_editing = RwSignal::new(false);
@@ -993,6 +1012,7 @@ pub fn LightboxModal(
         pinned_live.set(false);
         hover_live.set(false);
         detail.set(None);
+        action_notice.set(None);
         loading.set(true);
         load_error.set(None);
         media_error.set(None);
@@ -1144,7 +1164,7 @@ pub fn LightboxModal(
                                 spawn_local(async move {
                                     if let Ok(r) = tauri_invoke::<_, CopyImageResult>("media_copy_image", &serde_json::json!({ "mediaId": d.media_id })).await {
                                         if r.ok {
-                                            action_notice.set(Some("Copied image to clipboard".to_string()));
+                                            flash_notice("Copied image to clipboard".to_string());
                                         }
                                     }
                                 });
@@ -1164,7 +1184,7 @@ pub fn LightboxModal(
                                 spawn_local(async move {
                                     if let Ok(r) = tauri_invoke::<_, DownloadItemResult>("media_download_item", &serde_json::json!({ "mediaId": d.media_id })).await {
                                         if r.ok {
-                                            action_notice.set(Some("Saved original file to Mac".to_string()));
+                                            flash_notice("Saved original file to Mac".to_string());
                                         }
                                     }
                                 });
@@ -1199,11 +1219,66 @@ pub fn LightboxModal(
                         type="button"
                         data-testid="lightbox-edit-btn"
                         class=move || if detail.get().map(|d| d.has_edits).unwrap_or(false) { "lb-btn is-on" } else { "lb-btn" }
-                        disabled=move || detail.get().map(|d| d.media_type == "video").unwrap_or(true)
-                        on:click=move |_| is_editing.set(true)
+                        disabled=move || detail.get().is_none()
+                        on:click=move |_| {
+                            action_notice.set(None);
+                            if let Some(d) = detail.get_untracked() {
+                                if d.media_type == "video" {
+                                    let mid = d.media_id.clone();
+                                    spawn_local(async move {
+                                        if let Ok(added) = tauri_invoke::<_, Vec<crate::models::StudioItemRecord>>(
+                                            "studio_add_library_items",
+                                            &serde_json::json!({ "mediaIds": [mid] }),
+                                        ).await {
+                                            if let Some(rec) = added.into_iter().next() {
+                                                if let Some(cb) = on_open_studio {
+                                                    cb.run(rec.studio_id);
+                                                    return;
+                                                }
+                                            }
+                                            flash_notice("Added video to Edit Studio".to_string());
+                                        }
+                                    });
+                                    return;
+                                }
+                            }
+                            is_editing.set(true);
+                        }
                     >
                         <Icon name="edit" size=14 />
                         {move || if detail.get().map(|d| d.has_edits).unwrap_or(false) { "Edited" } else { "Edit" }}
+                    </button>
+
+                    <button
+                        type="button"
+                        data-testid="lightbox-studio-btn"
+                        class="lb-btn"
+                        title="Open in Edit Studio"
+                        disabled=move || detail.get().is_none()
+                        on:click=move |_| {
+                            if let Some(d) = detail.get_untracked() {
+                                let mid = d.media_id.clone();
+                                spawn_local(async move {
+                                    match tauri_invoke::<_, Vec<crate::models::StudioItemRecord>>(
+                                        "studio_add_library_items",
+                                        &serde_json::json!({ "mediaIds": [mid] }),
+                                    ).await {
+                                        Ok(added) => {
+                                            if let Some(rec) = added.into_iter().next() {
+                                                if let Some(cb) = on_open_studio {
+                                                    cb.run(rec.studio_id);
+                                                    return;
+                                                }
+                                            }
+                                            flash_notice("Added to Edit Studio".to_string());
+                                        }
+                                        Err(e) => flash_notice(format!("Studio error: {e}")),
+                                    }
+                                });
+                            }
+                        }
+                    >
+                        <Icon name="sliders" size=14 />"Studio"
                     </button>
 
                     <button

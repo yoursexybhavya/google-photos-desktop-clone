@@ -1,7 +1,7 @@
 # FOTOSK — Master Phased Plan, Feature Inventory & User Preferences
 
-> **Current Status:** **ALL 4 PHASES COMPLETED & VERIFIED (`main`)**  
-> **Active Codebase Baseline:** Commit `da97793` (`v0.5.0`) -> `1e4d965` (Phase 1) -> `6b941ce` (Phase 2) -> `4c6292e` (Phase 3) -> Phase 4 (`rclone` Multi-Cloud & Online Drives).  
+> **Current Status:** **ALL 5 PHASES COMPLETED & VERIFIED (`main`)**  
+> **Active Codebase Baseline:** Commit `da97793` (`v0.5.0`) -> `1e4d965` (Phase 1) -> `6b941ce` (Phase 2) -> `4c6292e` (Phase 3) -> `7b5e9f5` (Phase 4) -> Phase 5 (Face Accuracy, Fluid Scroll, Slider/Curve Drag & Isolated Edit Studio).  
 > **Previous Completed History:** Original Phases 0–9 (`IMPLEMENTATION_PLAN.md` & `docs/checkpoints/`) plus Pure-Rust & Smoked Crystal upgrades are recorded below and in persistent `claude-mem` observations (`#90`–`#203`).
 
 ---
@@ -73,3 +73,11 @@
 
 ### Phase 4 — Multi-Cloud & Online Drives Settings (`rclone`-Backed in Rust) ✅ COMPLETED
 *Delivered (`src-tauri/src/commands_cloud.rs`, `media_server.rs`, `src-ui/src/views/drives.rs`, `sidebar.rs`, `components/mod.rs`): Managed isolated `rclone` sidecar + one-click installer, 9 simultaneous providers (`Google Drive`, `Microsoft OneDrive`, `Dropbox`, `Google Photos`, `Amazon S3 / R2 / B2`, `Nextcloud / WebDAV`, `MEGA`, `pCloud`, `Box`), non-blocking `lsjson` & quota sync into SQLite `volumes`/`media_items`, on-demand `rclone://` SSD caching & streaming in `media_server.rs`, Pause/Resume/Remove controls, Smoked Crystal Cloud Drives panel, and simultaneous Windows (`x86_64-pc-windows-gnu` with `CREATE_NO_WINDOW`) parity.*
+
+### Phase 5 — Face Accuracy, Infinite Scroll Fluidity, Slider Drag Fix & Dedicated Edit Studio ✅ COMPLETED
+*Delivered across Rust core/backend (`vectors.rs`, `cluster.rs`, `commands_people.rs`, `commands_studio.rs`, `media_server.rs`, `schema.sql`, `db.rs`) and Leptos UI (`studio.rs`, `editor.rs`, `editor_panels.rs`, `people.rs`, `albums.rs`, `drives.rs`, `lightbox.rs`, `sidebar.rs`, `components/mod.rs`, `app.rs`, `smoked-crystal.css`):*
+1. **Face Match Accuracy & Outlier Guard:** Added `cosine_sim_normalized`, quality/outlier-resistant `compute_weighted_centroid` (filtering low-similarity outlier faces), tightened clustering thresholds (`cluster.rs` & `commands_people.rs`), tiered `match` / `possible` merge badges (`>= 50%` emerald, `36–49%` amber), and filtered false `<= 35%` matches out of default merge suggestions.
+2. **Fluid Infinite Scroll Pagination:** Replaced all 5 manual `"Show more photos"` buttons (`People`, `Person Detail`, `Album Detail`, `Folder Album`, `Duplicates`) with reusable `<AutoLoadSentinel>` powered by `IntersectionObserver` (`rootMargin: 650px`).
+3. **Auto-Dismiss Clipboard & Save Notices:** Added sequenced timer auto-dismiss (`2.2s`) and route/Edit-entry clearing in `LightboxModal`.
+4. **Live Drag Fix for Sliders & Tone Curve:** Fixed DOM remounting caused by un-memoized `st.get()` discriminators inside `editor.rs` / `editor_panels.rs` and added leak-free window-captured drag (`install_window_drag`) across `EdSlider` and `CurvesWidget`.
+5. **Isolated `Edit Studio` Workspace (`NavSection::Studio`):** Dedicated Lightroom/Snapseed-inspired workspace backed by `studio_items` + `/studio-media/:id` streaming where users explicitly import photos/RAW/videos from Device (`rfd`) or add selected Library items. Supports full non-destructive `<PhotoEditor>` editing plus a native `ffmpeg`-backed `<VideoStudioEditor>` (live preview Exposure/Contrast/Saturation/Warmth/Fade/Vignette + Looks, Trim Start/End, Rotate/Flip, Mute Audio, Capture Frame to Studio, and H.264 MP4 export on macOS & Windows with `CREATE_NO_WINDOW`).

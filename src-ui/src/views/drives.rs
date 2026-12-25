@@ -2,6 +2,7 @@ use leptos::prelude::*;
 use serde::Deserialize;
 use wasm_bindgen_futures::spawn_local;
 
+use crate::components::AutoLoadSentinel;
 use crate::icons::Icon;
 use crate::models::{
     CloudInstallProgress, CloudStatusSnapshot, CloudSyncSummary, ConnectedDeviceRecord,
@@ -1218,18 +1219,10 @@ pub fn DuplicatesView(
                                 }
                             }).collect_view()}
                             </div>
-                            {(cap < total_groups).then(|| view! {
-                                <div style="display:flex;justify-content:center;padding:8px 0 20px">
-                                    <button
-                                        type="button"
-                                        data-testid="dupes-show-more-btn"
-                                        class="btn btn-sm"
-                                        on:click=move |_| visible_limit.update(|n| *n += 80)
-                                    >
-                                        {format!("Show More Stacks ({} / {})", format_comma_int(cap as i64), format_comma_int(total_groups as i64))}
-                                    </button>
-                                </div>
-                            })}
+                            <AutoLoadSentinel
+                                remaining=Signal::derive(move || total_groups.saturating_sub(visible_limit.get()))
+                                on_more=move |_| visible_limit.update(|n| *n += 120)
+                            />
                         </>
                     }.into_any()
                 }}

@@ -25,6 +25,7 @@ use crate::views::lightbox::LightboxModal;
 use crate::views::people::PeopleGridView;
 use crate::views::places::PlacesMapView;
 use crate::views::sidebar::{AppleSidebar, SidebarSelectOpts};
+use crate::views::studio::StudioView;
 use crate::views::timeline::TimelineView;
 
 #[component]
@@ -65,6 +66,7 @@ pub fn App() -> impl IntoView {
     provide_context(drives_sub_tab);
     let hidden_lock = RwSignal::new(HiddenLockStatus::default());
     provide_context(hidden_lock);
+    let studio_open_id = RwSignal::new(None::<String>);
     let slideshow_ids = RwSignal::new(None::<Vec<String>>);
     let grid_select_mode = RwSignal::new(false);
     let grid_bridge = GridShortcutsBridge::new(grid_select_mode);
@@ -362,6 +364,7 @@ pub fn App() -> impl IntoView {
                     "Albums".to_string()
                 }
             }
+            NavSection::Studio => "Edit Studio".to_string(),
             NavSection::Utilities => if show_dupes.get() { "Duplicates".to_string() } else { "Utilities".to_string() },
             NavSection::Drives => "Drives & Devices".to_string(),
             NavSection::Bugs => "Bug Reports".to_string(),
@@ -484,6 +487,10 @@ pub fn App() -> impl IntoView {
                                 }.into_any()
                             }
                         }
+
+                        NavSection::Studio => view! {
+                            <StudioView open_studio_id=studio_open_id />
+                        }.into_any(),
 
                         NavSection::Utilities => {
                             if show_dupes.get() {
@@ -963,6 +970,11 @@ pub fn App() -> impl IntoView {
                             map_focus.set(Some(MapJumpTarget { lat, lon, zoom: Some(z) }));
                             nav.set(NavSection::Places);
                         }
+                        on_open_studio=Callback::new(move |sid: String| {
+                            lightbox_id.set(None);
+                            studio_open_id.set(Some(sid));
+                            nav.set(NavSection::Studio);
+                        })
                     />
                 }
             })}
@@ -1415,7 +1427,7 @@ async fn run_wkwebview_ui_audit() {
     let _ = audit_real_click(&doc, "[data-testid='nav-utilities-toggle']");
     audit_sleep_ms(220).await;
 
-    let steps: [(&str, &str, i32); 21] = [
+    let steps: [(&str, &str, i32); 22] = [
         ("24_duplicates", "[data-testid='nav-utility-duplicates']", 1200),
         ("11_people_grid", "[data-testid='nav-people']", 800),
         ("07_explore_categories", "[data-testid='nav-explore']", 600),
@@ -1423,6 +1435,7 @@ async fn run_wkwebview_ui_audit() {
         ("10_explore_ai_models", "[data-testid='explore-tab-ai']", 650),
         ("15_places_satellite", "[data-testid='nav-places']", 1000),
         ("18_albums", "[data-testid='nav-albums']", 600),
+        ("27b_studio", "[data-testid='nav-studio']", 600),
         ("20_videos", "[data-testid='nav-media-videos']", 550),
         ("21_portrait", "[data-testid='nav-media-portrait']", 550),
         ("22_screenshots", "[data-testid='nav-media-screenshots']", 550),
@@ -1479,6 +1492,16 @@ async fn run_wkwebview_ui_audit() {
                 audit_sleep_ms(250).await;
             }
         }
+        if sel == "[data-testid='nav-studio']" {
+            record_shot("27c_studio_1080", Some(1080), Some(760)).await;
+            audit_capture("00_restore_1440_studio", Some(1440), Some(900)).await;
+            audit_sleep_ms(200).await;
+            let _ = audit_real_click(&doc, "[data-testid='studio-add-library-btn']");
+            audit_sleep_ms(350).await;
+            record_shot("27d_studio_picker", None, None).await;
+            let _ = audit_real_click(&doc, "[data-testid='studio-library-picker'] .btn-ghost");
+            audit_sleep_ms(180).await;
+        }
         if sel == "[data-testid='nav-drives']" {
             record_shot("28b_drives_1080", Some(1080), Some(760)).await;
             audit_capture("00_restore_1440_drives", Some(1440), Some(900)).await;
@@ -1493,15 +1516,17 @@ async fn run_wkwebview_ui_audit() {
             let set_top_click = audit_real_click(&doc, "[data-testid^='dup-set-top-']:not(.is-keeper)");
             audit_sleep_ms(300).await;
             let cards_after_top_pick = audit_count(&doc, ".dup-card");
-            let sm_click = audit_real_click(&doc, "[data-testid='dupes-show-more-btn']");
-            audit_sleep_ms(250).await;
+            if let Ok(Some(sent)) = doc.query_selector(".auto-load-sentinel") {
+                let _ = sent.scroll_into_view();
+            }
+            audit_sleep_ms(350).await;
             let after_sm = audit_count(&doc, ".dup-card");
             dup_show_more = serde_json::json!({
                 "setTopPickClick": set_top_click,
                 "cardsBeforeTopPick": dup_cards,
                 "cardsAfterTopPick": cards_after_top_pick,
                 "setTopPickNonDestructive": cards_after_top_pick == dup_cards,
-                "click": sm_click,
+                "autoLoadedMore": after_sm > cards_after_top_pick,
                 "beforeCount": dup_cards,
                 "afterCount": after_sm,
             });
@@ -1716,6 +1741,93 @@ async fn run_wkwebview_ui_audit() {
     audit_sleep_ms(500).await;
     let editor_open = doc.query_selector("[data-testid='photo-editor'], .ed-root").ok().flatten().is_some();
     record_shot("40_photo_editor", None, None).await;
+
+    // Interactive verify: dragging an Adjustment slider AND dragging a Tone Curve point continuously
+    let mut slider_dragged = false;
+    let mut curve_dragged = false;
+    if let Some(sl) = doc.query_selector(".ed-slider").ok().flatten() {
+        let before_val = sl
+            .query_selector(".ed-slider-value")
+            .ok()
+            .flatten()
+            .and_then(|v| v.text_content())
+            .unwrap_or_default();
+        let r = sl.get_bounding_client_rect();
+        let md = web_sys::PointerEventInit::new();
+        md.set_bubbles(true); md.set_cancelable(true); md.set_button(0);
+        md.set_client_x((r.left() + r.width() * 0.5) as i32);
+        md.set_client_y((r.top() + r.height() * 0.5) as i32);
+        if let Ok(pe) = web_sys::PointerEvent::new_with_event_init_dict("pointerdown", &md) {
+            let _ = sl.dispatch_event(&pe);
+        }
+        if let Some(win) = web_sys::window() {
+            let mm = web_sys::PointerEventInit::new();
+            mm.set_bubbles(true); mm.set_cancelable(true); mm.set_button(0);
+            mm.set_client_x((r.left() + r.width() * 0.78) as i32);
+            mm.set_client_y((r.top() + r.height() * 0.5) as i32);
+            if let Ok(pe) = web_sys::PointerEvent::new_with_event_init_dict("pointermove", &mm) {
+                let _ = win.dispatch_event(&pe);
+            }
+            let mu = web_sys::PointerEventInit::new();
+            mu.set_bubbles(true); mu.set_cancelable(true); mu.set_button(0);
+            mu.set_client_x((r.left() + r.width() * 0.78) as i32);
+            mu.set_client_y((r.top() + r.height() * 0.5) as i32);
+            if let Ok(pe) = web_sys::PointerEvent::new_with_event_init_dict("pointerup", &mu) {
+                let _ = win.dispatch_event(&pe);
+            }
+        }
+        audit_sleep_ms(120).await;
+        let after_val = doc
+            .query_selector(".ed-slider .ed-slider-value")
+            .ok()
+            .flatten()
+            .and_then(|v| v.text_content())
+            .unwrap_or_default();
+        slider_dragged = !after_val.is_empty() && after_val != before_val;
+    }
+    let _ = audit_real_click(&doc, ".ed-section[data-section='curves'] .ed-sec-head");
+    audit_sleep_ms(160).await;
+    if let Some(hist) = doc.query_selector(".ed-histogram").ok().flatten() {
+        let before_pts = hist
+            .query_selector("svg path, svg polyline")
+            .ok()
+            .flatten()
+            .and_then(|e| e.get_attribute("d"))
+            .unwrap_or_default();
+        let r = hist.get_bounding_client_rect();
+        let md = web_sys::PointerEventInit::new();
+        md.set_bubbles(true); md.set_cancelable(true); md.set_button(0);
+        md.set_client_x((r.left() + r.width() * 0.45) as i32);
+        md.set_client_y((r.top() + r.height() * 0.55) as i32);
+        if let Ok(pe) = web_sys::PointerEvent::new_with_event_init_dict("pointerdown", &md) {
+            let _ = hist.dispatch_event(&pe);
+        }
+        if let Some(win) = web_sys::window() {
+            let mm = web_sys::PointerEventInit::new();
+            mm.set_bubbles(true); mm.set_cancelable(true); mm.set_button(0);
+            mm.set_client_x((r.left() + r.width() * 0.5) as i32);
+            mm.set_client_y((r.top() + r.height() * 0.25) as i32);
+            if let Ok(pe) = web_sys::PointerEvent::new_with_event_init_dict("pointermove", &mm) {
+                let _ = win.dispatch_event(&pe);
+            }
+            let mu = web_sys::PointerEventInit::new();
+            mu.set_bubbles(true); mu.set_cancelable(true); mu.set_button(0);
+            mu.set_client_x((r.left() + r.width() * 0.5) as i32);
+            mu.set_client_y((r.top() + r.height() * 0.25) as i32);
+            if let Ok(pe) = web_sys::PointerEvent::new_with_event_init_dict("pointerup", &mu) {
+                let _ = win.dispatch_event(&pe);
+            }
+        }
+        audit_sleep_ms(120).await;
+        let after_pts = doc
+            .query_selector(".ed-histogram svg path, .ed-histogram svg polyline")
+            .ok()
+            .flatten()
+            .and_then(|e| e.get_attribute("d"))
+            .unwrap_or_default();
+        curve_dragged = !after_pts.is_empty() && after_pts != before_pts;
+    }
+
     let _ = audit_real_click(&doc, "[data-testid='editor-mode-filters']");
     audit_sleep_ms(220).await;
     let _ = audit_real_click(&doc, "[data-testid='editor-filter-golden-glow']");
@@ -1750,6 +1862,8 @@ async fn run_wkwebview_ui_audit() {
             "lbOpen": lb_open,
             "infoOpen": info_open,
             "editorOpen": editor_open,
+            "sliderDragged": slider_dragged,
+            "curveDragged": curve_dragged,
         },
         "finalFault": audit_text(&doc, "#fotosk-runtime-fault-banner"),
     });
