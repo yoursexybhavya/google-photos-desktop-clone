@@ -127,11 +127,18 @@ pub fn PeopleGridView(
     }));
     on_cleanup(move || listener.update_value(|v| *v = None));
 
+    let active_detail_key = Memo::new(move |_| {
+        let sid = selected_id.get()?;
+        clusters
+            .with(|v| v.iter().any(|c| c.cluster_id == sid))
+            .then_some(sid)
+    });
+
     view! {
         <div class="page-scroll">
             {move || {
-                if let Some(sid) = selected_id.get() {
-                    if let Some(cluster) = clusters.with(|v| v.iter().find(|c| c.cluster_id == sid).cloned()) {
+                if let Some(sid) = active_detail_key.get() {
+                    if let Some(cluster) = clusters.with_untracked(|v| v.iter().find(|c| c.cluster_id == sid).cloned()) {
                         let has_other_people = clusters.with_untracked(|v| v.len() > 1);
                         return view! {
                             <PersonDetailView
