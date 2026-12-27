@@ -19,6 +19,14 @@ fn has_tauri() -> bool {
     !ti.is_undefined() && !ti.is_null()
 }
 
+/// Returns true when the WebView navigator identifies macOS.
+pub fn is_macos() -> bool {
+    web_sys::window()
+        .and_then(|w| w.navigator().platform().ok())
+        .map(|p| p.contains("Mac"))
+        .unwrap_or(true)
+}
+
 pub async fn tauri_invoke<A: Serialize, R: DeserializeOwned>(cmd: &str, args: &A) -> Result<R, String> {
     if !has_tauri() {
         return Err(format!("Tauri runtime unavailable for {cmd}"));

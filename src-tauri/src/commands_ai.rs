@@ -1886,19 +1886,23 @@ pub fn ai_offline_status(state: State<'_, AppState>) -> OfflineAiStatus {
         Vec::new()
     };
     let daemon_running = bin.is_some() && !installed_models.is_empty();
-    let models_dir = state.app_support_dir.join("models");
-    let onnx_faces_installed = models_dir.join("det_10g.onnx").is_file()
-        && models_dir.join("w600k_r50.onnx").is_file();
+    let res = state.resources_dir.as_deref();
+    let onnx_faces_installed = resolve_model_path(&state.app_support_dir, res, "det_10g").is_file()
+        && resolve_model_path(&state.app_support_dir, res, "w600k_r50").is_file();
 
     let mut presets = Vec::new();
     if cfg!(not(target_os = "macos")) {
         presets.push(OfflineAiModelPreset {
             id: "win_vision_onnx".to_string(),
             label: "Pure-Rust Face & Vision ONNX (SCRFD + ArcFace)".to_string(),
-            summary: "Downloads on-demand on first launch for offline face detection & matching".to_string(),
-            download_label: "~190 MB".to_string(),
+            summary: if onnx_faces_installed {
+                "Bundled & ready offline for SCRFD + ArcFace face grouping".to_string()
+            } else {
+                "Downloads on-demand on first launch for offline face detection & matching".to_string()
+            },
+            download_label: if onnx_faces_installed { "Bundled".to_string() } else { "~190 MB".to_string() },
             min_ram_gb: 8,
-            recommended: true,
+            recommended: !onnx_faces_installed,
             installed: onnx_faces_installed,
         });
     }
@@ -2024,7 +2028,7 @@ pub async fn app_check_updates(state: State<'_, AppState>) -> Result<UpdateStatu
         .build()
         .map_err(|e| e.to_string())?;
     let fetched = client
-        .get("https://fotosk-app.vercel.app/api/latest")
+        .get("https://fotosk.vercel.app/api/latest")
         .send()
         .await
         .ok();
@@ -2033,12 +2037,23 @@ pub async fn app_check_updates(state: State<'_, AppState>) -> Result<UpdateStatu
             if let Some(ver) = v.get("version").and_then(|x| x.as_str()) {
                 let mut g = state.update_status.lock().map_err(|e| e.to_string())?;
                 g.latest_version = Some(ver.trim_start_matches('v').to_string());
-                g.release_notes = v.get("notes").and_then(|x| x.as_str()).map(String::from);
-                g.download_url = v
-                    .get("macUrl")
-                    .or_else(|| v.get("downloadUrl"))
+                g.release_notes = v
+                    .get("body")
+                    .or_else(|| v.get("notes"))
                     .and_then(|x| x.as_str())
                     .map(String::from);
+                g.download_url = if cfg!(target_os = "windows") {
+                    v.get("winUrl")
+                        .or_else(|| v.get("winPortableUrl"))
+                        .or_else(|| v.get("downloadUrl"))
+                        .and_then(|x| x.as_str())
+                        .map(String::from)
+                } else {
+                    v.get("macUrl")
+                        .or_else(|| v.get("downloadUrl"))
+                        .and_then(|x| x.as_str())
+                        .map(String::from)
+                };
                 g.state = if g.latest_version.as_deref() == Some(g.current_version.as_str()) {
                     "up_to_date".to_string()
                 } else {
@@ -2056,7 +2071,7 @@ pub fn app_install_update() -> bool {
     false
 }
 
-const BUG_API_BASE: &str = "https://fotosk-app.vercel.app";
+const BUG_API_BASE: &str = "https://fotosk.vercel.app";
 
 #[tauri::command]
 pub async fn bugs_list(query: Option<String>, status: Option<String>) -> Result<Value, String> {

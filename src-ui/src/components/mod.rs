@@ -217,11 +217,18 @@ pub fn OfflineAiInstallerCard(
 
     view! {
         {move || match status.get() {
-            None => view! {
-                <div class="ai-installer-card" data-testid="offline-ai-installer">
-                    <div class="muted" style="font-size:12.5px">"Checking your Mac hardware for offline AI fit…"</div>
-                </div>
-            }.into_any(),
+            None => {
+                let hw_msg = if crate::tauri::is_macos() {
+                    "Checking your Mac hardware for offline AI fit…"
+                } else {
+                    "Checking your Windows PC hardware for offline AI fit…"
+                };
+                view! {
+                    <div class="ai-installer-card" data-testid="offline-ai-installer">
+                        <div class="muted" style="font-size:12.5px">{hw_msg}</div>
+                    </div>
+                }.into_any()
+            }
             Some(s) => {
                 let any_inst = !s.installed_models.is_empty();
                 let chip = if any_inst {
@@ -229,7 +236,13 @@ pub fn OfflineAiInstallerCard(
                 } else {
                     "Optional · 0 Cloud Cost".to_string()
                 };
-                let arch_lbl = if s.is_apple_silicon { "Apple Silicon" } else { "Mac" };
+                let arch_lbl = if s.is_apple_silicon {
+                    "Apple Silicon"
+                } else if s.platform == "windows" {
+                    "Windows PC"
+                } else {
+                    "Mac"
+                };
                 let disk_txt = if s.free_disk_gb > 0.0 {
                     format!(" · {:.0} GB free", s.free_disk_gb)
                 } else {
@@ -350,6 +363,8 @@ pub fn SetupGuideModal(
     let adding = RwSignal::new(false);
     let added_note = RwSignal::new(None::<String>);
 
+    let dev_noun = if crate::tauri::is_macos() { "your Mac" } else { "your PC" };
+    let sys_adj = if crate::tauri::is_macos() { "Mac" } else { "Windows" };
     let finish = move || {
         spawn_local(async move {
             let _ = tauri_invoke_unit("app_set_onboarding", &serde_json::json!({ "completed": true })).await;
@@ -395,7 +410,7 @@ pub fn SetupGuideModal(
                     <div>
                         <h2>"FOTOSK First-Run Setup"</h2>
                         <div class="muted" style="font-size:12px;margin-top:2px">
-                            {move || format!("Step {} of 3 · Everything stays local and private on your Mac", step.get())}
+                            {move || format!("Step {} of 3 · Everything stays local and private on {dev_noun}", step.get())}
                         </div>
                     </div>
                     <button type="button" class="btn btn-sm btn-ghost" on:click=move |_| finish()>"Skip"</button>
@@ -431,7 +446,7 @@ pub fn SetupGuideModal(
                             <div class="setup-callout">
                                 <strong>"Strict Read-Only Promise"</strong>
                                 <p class="muted" style="margin:4px 0 0;font-size:12.8px;line-height:1.5">
-                                    "FOTOSK never moves, renames, or alters files inside your Mac folders or external hard drives. Thumbnails and face groups are cached safely on your Mac SSD so you can still browse when drives are unplugged."
+                                    {format!("FOTOSK never moves, renames, or alters files inside your {sys_adj} folders or external hard drives. Thumbnails and face groups are cached safely on your local SSD so you can still browse when drives are unplugged.")}
                                 </p>
                             </div>
                             <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px">

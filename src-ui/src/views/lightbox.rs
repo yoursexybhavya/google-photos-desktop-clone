@@ -1290,7 +1290,7 @@ pub fn InfoPanel(
                             }
                         }
                     >
-                        <Icon name="download" size=12 />"Save to Mac"
+                        <Icon name="download" size=12 />{if crate::tauri::is_macos() { "Save to Mac" } else { "Save to PC" }}
                     </button>
                     {(detail.presence_state == "online").then(|| {
                         let id = mid_rev.clone();
@@ -1306,7 +1306,7 @@ pub fn InfoPanel(
                                     });
                                 }
                             >
-                                <Icon name="folder" size=12 />"Reveal in Finder"
+                                <Icon name="folder" size=12 />{if crate::tauri::is_macos() { "Reveal in Finder" } else { "Reveal in Explorer" }}
                             </button>
                         }
                     })}
@@ -1556,7 +1556,11 @@ pub fn LightboxModal(
                                 spawn_local(async move {
                                     if let Ok(r) = tauri_invoke::<_, DownloadItemResult>("media_download_item", &serde_json::json!({ "mediaId": d.media_id })).await {
                                         if r.ok {
-                                            flash_notice.run("Saved original file to Mac".to_string());
+                                            flash_notice.run(if crate::tauri::is_macos() {
+                                                "Saved original file to Mac".to_string()
+                                            } else {
+                                                "Saved original file to PC".to_string()
+                                            });
                                         }
                                     }
                                 });

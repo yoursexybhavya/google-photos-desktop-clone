@@ -703,3 +703,32 @@ fn cloud_remote_ingestion_indexes_media_and_toggles_presence() {
     assert_eq!(count_off, 2);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn vectors_db_falls_back_cleanly_without_vec0_extension() {
+    let dir = temp_test_dir("vectors_fallback");
+    let vconn = fotosk_lib::db::open_vectors_db(&dir, None).expect("open_vectors_db");
+    let mut vec = vec![0.0f32; 512];
+    vec[0] = 1.0;
+    let mut bytes = Vec::with_capacity(512 * 4);
+    for f in &vec {
+        bytes.extend_from_slice(&f.to_le_bytes());
+    }
+    vconn
+        .execute(
+            "INSERT OR REPLACE INTO vec_media (media_rowid, embedding) VALUES (?1, ?2)",
+            rusqlite::params![42i64, bytes],
+        )
+        .expect("insert into fallback vec_media");
+
+    let mut stmt = vconn.prepare("SELECT media_rowid, embedding FROM vec_media").unwrap();
+    let rows: Vec<(i64, Vec<u8>)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, 42);
+    assert_eq!(rows[0].1.len(), 512 * 4);
+    let _ = fs::remove_dir_all(&dir);
+}

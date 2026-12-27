@@ -3,15 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>FOTOSK — Local-First Photo Library for Mac Drives</title>
+    <title>FOTOSK — Pure-Rust Local Photo Library for macOS &amp; Windows</title>
     <meta
       name="description"
-      content="FOTOSK turns external hard drives and local macOS folders into a native, private photo and video library with a 3D satellite globe, offline face clustering, and semantic search."
+      content="FOTOSK turns external hard drives and local macOS or Windows folders into a fast pure-Rust photo and video library with a 3D satellite globe, offline face clustering, and semantic search."
     />
-    <meta property="og:title" content="FOTOSK — Local-First Desktop Photo Library" />
+    <meta property="og:title" content="FOTOSK — Local-First Pure-Rust Desktop Photo Library" />
     <meta
       property="og:description"
-      content="Zero cloud uploads. Built for external drives, Apple Silicon CoreML face & OCR indexing, and interactive 3D Places. Download v0.1.1 for macOS."
+      content="Zero cloud uploads. Built in pure Rust for macOS & Windows external drives, offline face & CLIP search, and interactive 3D Places."
     />
     <meta property="og:image" content="/assets/screen-library.jpg" />
     <link rel="icon" type="image/png" href="/assets/fotosk-icon.png" />
@@ -69,8 +69,8 @@
           </div>
           <h1>Your drives. Your faces. Never uploaded.</h1>
           <p class="hero-lead">
-            FOTOSK indexes external hard drives and local macOS folders in place—combining a native timeline,
-            offline CoreML face clustering, Vision OCR search, and a 3D satellite globe without touching your original files.
+            FOTOSK indexes external hard drives and local macOS or Windows folders in place—combining a pure-Rust timeline,
+            offline face clustering, OCR &amp; CLIP search, Lightroom-grade photo editing, and a 3D satellite globe without touching your original files.
           </p>
           <div class="hero-cta-group">
             <a
@@ -88,9 +88,15 @@
               <span class="btn-meta num" id="hero-mac-meta">Apple Silicon · 651 MB</span>
             </a>
 
-            <a class="btn btn-surface btn-lg" href="#windows-card">
-              <span>Windows</span>
-              <span class="status-pill pill-soon">Coming Soon</span>
+            <a class="btn btn-surface btn-lg" id="hero-win-btn" href="#windows-card">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="currentColor"
+                  d="M3 5.5 10.6 4.4v7.1H3V5.5Zm0 13 7.6 1.1v-7H3v5.9Zm8.7-14.2L21 3v8.5h-9.3V4.3Zm0 15.4L21 21v-8.4h-9.3v7.1Z"
+                />
+              </svg>
+              <span id="hero-win-label">Download for Windows</span>
+              <span class="status-pill pill-soon" id="hero-win-meta">Checking…</span>
             </a>
 
             <a
@@ -305,43 +311,84 @@
             <div class="platform-head">
               <div class="platform-title-wrap">
                 <h3>Windows</h3>
-                <span class="platform-sub">Windows 10 / 11 (x64) · NSIS Installer</span>
+                <span class="platform-sub">Windows 10 / 11 (x64) · Pure Rust Installer &amp; Portable</span>
               </div>
-              <span class="status-pill pill-soon" id="win-pill">Coming Soon</span>
+              <span class="status-pill pill-soon" id="win-pill">Checking Release…</span>
             </div>
 
-            <p class="win-body">
-              The Windows desktop build (Python/ONNX vision worker and native x64 installer) is currently in development and has not shipped yet. Follow releases on the public GitHub repository to get notified when <code>FOTOSK-Setup.exe</code> publishes.
+            <p class="win-body" id="win-desc">
+              Full 1:1 pure-Rust feature parity (`fotosk.exe` + `fotosk-win-helper.exe`) with bundled offline ONNX vision models (SCRFD, ArcFace, MobileCLIP-S2), FFmpeg video studio, WPD/MTP phone import, Windows Hello vault lock, and USB drive watcher.
             </p>
 
             <div class="platform-stats num">
               <div>
                 <span class="stat-label">Package</span>
-                <strong>FOTOSK-Setup.exe</strong>
+                <strong id="win-pkg-name">FOTOSK_0.5.0_x64-setup.exe</strong>
               </div>
               <div>
-                <span class="stat-label">Status</span>
-                <strong>Coming Soon</strong>
+                <span class="stat-label">Archive Size</span>
+                <strong id="win-size">Pending CI</strong>
               </div>
               <div>
-                <span class="stat-label">Runtime</span>
-                <strong>Electron + ONNX</strong>
+                <span class="stat-label">Bundled</span>
+                <strong>Rust Helper + ONNX + FFmpeg</strong>
               </div>
             </div>
 
             <div class="platform-actions">
-              <button type="button" class="btn btn-surface btn-lg" disabled aria-disabled="true">
-                Windows Build Coming Soon
+              <a
+                class="btn btn-primary btn-lg"
+                id="win-download-btn"
+                href="https://github.com/yoursexybhavya/google-photos-desktop-clone/releases"
+                hidden
+              >
+                Download Setup (.exe)
+              </a>
+              <a
+                class="btn btn-surface"
+                id="win-msi-btn"
+                href="https://github.com/yoursexybhavya/google-photos-desktop-clone/releases"
+                hidden
+              >
+                MSI Installer
+              </a>
+              <a
+                class="btn btn-surface"
+                id="win-portable-btn"
+                href="https://github.com/yoursexybhavya/google-photos-desktop-clone/releases"
+                hidden
+              >
+                Portable (.zip)
+              </a>
+              <button type="button" class="btn btn-surface btn-lg" id="win-soon-btn" disabled aria-disabled="true">
+                Checking GitHub Release
+              </button>
+              <button type="button" class="btn btn-surface" id="copy-win-sha-btn" hidden>
+                Copy SHA-256
               </button>
               <a
                 class="btn btn-quiet btn-lg"
+                id="win-releases-link"
                 href="https://github.com/yoursexybhavya/google-photos-desktop-clone/releases"
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                Watch Releases on GitHub
+                View Releases
               </a>
             </div>
+
+            <div class="checksum-box" id="win-sha-box" hidden>
+              <span class="checksum-label">SHA-256</span>
+              <code class="num" id="win-sha-value">Pending CI build</code>
+            </div>
+
+            <details class="install-note">
+              <summary>First-launch install guide (open-source Windows x64 build)</summary>
+              <ol>
+                <li>Run <code>FOTOSK_0.5.0_x64-setup.exe</code> (or extract <code>FOTOSK-Portable-win-x64.zip</code> anywhere without installing).</li>
+                <li>If Windows Defender SmartScreen warns on first launch for unsigned open-source software, click <strong>More info</strong> &rarr; <strong>Run anyway</strong>.</li>
+              </ol>
+            </details>
           </article>
         </div>
       </section>
@@ -486,7 +533,7 @@
                 class="field-input"
                 rows="4"
                 required
-                placeholder="Steps to reproduce, macOS version, and expected vs actual behavior…"
+                placeholder="Steps to reproduce, macOS or Windows version, and expected vs actual behavior…"
               ></textarea>
             </label>
 

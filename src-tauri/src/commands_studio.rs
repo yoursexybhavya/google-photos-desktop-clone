@@ -34,6 +34,15 @@ pub fn find_ffmpeg_binary(resources_dir: Option<&Path>) -> PathBuf {
             return p;
         }
     }
+    if let Ok(curr) = std::env::current_exe() {
+        if let Some(dir) = curr.parent() {
+            for p in [dir.join("bin").join(exe), dir.join(exe)] {
+                if p.is_file() {
+                    return p;
+                }
+            }
+        }
+    }
     #[cfg(not(windows))]
     for cand in ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"] {
         let p = PathBuf::from(cand);

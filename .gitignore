@@ -3,6 +3,7 @@
 /dist-electron/
 /release/
 /release-win/
+/build/
 /native/macos/.build/
 /native/windows/worker/.venv/
 /models/

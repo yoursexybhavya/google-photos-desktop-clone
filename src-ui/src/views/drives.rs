@@ -877,6 +877,7 @@ pub fn DrivesView(#[prop(into)] on_mutated: Callback<()>) -> impl IntoView {
                                                         let mp_open = mp.clone();
                                                         let mp_copy = mp.clone();
                                                         let lbl = format!("Copy to {dname}");
+                                                        let open_lbl = if crate::tauri::is_macos() { "Open in Finder" } else { "Open in Explorer" };
                                                         view! {
                                                             <div class="dc-actions">
                                                                 <button
@@ -903,7 +904,7 @@ pub fn DrivesView(#[prop(into)] on_mutated: Callback<()>) -> impl IntoView {
                                                                 <button type="button" class="btn btn-sm" on:click=move |_| {
                                                                     let p = mp_open.clone();
                                                                     spawn_local(async move { let _ = tauri_invoke_unit("drives_open_path", &serde_json::json!({ "targetPath": p })).await; });
-                                                                }>"Open in Finder"</button>
+                                                                }>{open_lbl}</button>
                                                             </div>
                                                         }
                                                     })}

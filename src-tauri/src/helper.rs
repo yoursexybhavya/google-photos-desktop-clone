@@ -107,6 +107,9 @@ impl HelperClient {
         })?;
 
         let mut cmd = Command::new(&bin);
+        if let Some(ref res) = self.resources_dir {
+            cmd.env("GPHOTOS_RESOURCES_DIR", res);
+        }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());

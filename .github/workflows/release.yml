@@ -10,7 +10,18 @@ permissions:
   contents: write
 
 jobs:
+  prepare-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: "FOTOSK ${{ github.ref_name }}"
+          generate_release_notes: true
+
   build-macos:
+    needs: prepare-release
+    if: always() && (needs.prepare-release.result == 'success' || needs.prepare-release.result == 'skipped')
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -24,7 +35,18 @@ jobs:
         with:
           node-version: '22'
       - uses: astral-sh/setup-uv@v5
-      - run: cargo test --manifest-path src-tauri/Cargo.toml && cargo test --release --manifest-path native/rust/Cargo.toml
+      - name: Install macOS FFmpeg if absent & node tools
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            brew install ffmpeg
+          fi
+          npm ci --ignore-scripts
+      - name: Verify pure-Rust macOS crates
+        run: |
+          cargo check --target wasm32-unknown-unknown --manifest-path src-ui/Cargo.toml
+          cargo test --manifest-path src-tauri/Cargo.toml
+          cargo test --release --manifest-path native/rust/Cargo.toml
+          cargo test --manifest-path src-ui/Cargo.toml
       - name: Stage CoreML models, geo assets & package pure-Rust FOTOSK.app
         run: |
           DATA_DIR="$HOME/Library/Application Support/GooglePhotosClone"
@@ -39,6 +61,8 @@ jobs:
           generate_release_notes: true
 
   build-windows:
+    needs: prepare-release
+    if: always() && (needs.prepare-release.result == 'success' || needs.prepare-release.result == 'skipped')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -47,12 +71,15 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: taiki-e/install-action@v2
         with:
-          tool: trunk,tauri-cli
+          tool: trunk,cargo-binstall
       - uses: astral-sh/setup-uv@v5
+      - name: Install Tauri CLI
+        shell: pwsh
+        run: cargo binstall -y tauri-cli --locked
       - name: Verify pure-Rust Windows crates
         shell: pwsh
         run: |
-          cargo test --release --manifest-path native/rust/Cargo.toml -p fotosk-core -p fotosk-win-helper
+          cargo test --release --manifest-path native/rust/Cargo.toml -p fotosk-core -p fotosk-dsp -p fotosk-win-helper
           cargo test --manifest-path src-tauri/Cargo.toml --no-run
       - name: Package pure-Rust Windows installers & portable archive
         shell: pwsh

@@ -2,7 +2,10 @@
   "bundle": {
     "targets": ["nsis", "msi"],
     "resources": {
-      "target/win-resources/": ""
+      "target/win-resources/bin": "bin",
+      "target/win-resources/assets": "assets",
+      "target/win-resources/models": "models",
+      "target/win-resources/gazetteer.sqlite": "gazetteer.sqlite"
     }
   }
 }

@@ -4,7 +4,7 @@ const FALLBACK_RELEASE = {
   tag_name: 'v0.1.1',
   name: 'FOTOSK v0.1.1',
   published_at: '2026-12-15T01:14:38Z',
-  body: 'FOTOSK Desktop v0.1.1 (macOS Apple Silicon). Windows installer coming soon.',
+  body: 'FOTOSK Desktop v0.1.1 (macOS Apple Silicon). Windows v0.5.0 installer releasing via GitHub Actions.',
   html_url: `https://github.com/${GITHUB_REPO}/releases/tag/v0.1.1`,
   repoUrl: `https://github.com/${GITHUB_REPO}`,
   macUrl: `https://github.com/${GITHUB_REPO}/releases/download/v0.1.1/FOTOSK-mac-arm64.zip`,
@@ -12,6 +12,13 @@ const FALLBACK_RELEASE = {
   macSizeBytes: 683261168,
   winUrl: null,
   winSha256: null,
+  winSizeBytes: null,
+  winMsiUrl: null,
+  winMsiSha256: null,
+  winMsiSizeBytes: null,
+  winPortableUrl: null,
+  winPortableSha256: null,
+  winPortableSizeBytes: null,
   winStatus: 'coming_soon',
 };
 
@@ -39,8 +46,22 @@ module.exports = async function handler(_req, res) {
     if (resp.ok) {
       const gh = await resp.json();
       const assets = Array.isArray(gh.assets) ? gh.assets : [];
-      const macAsset = assets.find((a) => String(a.name || '').toLowerCase().endsWith('.zip'));
-      const winAsset = assets.find((a) => String(a.name || '').toLowerCase().endsWith('.exe'));
+      const macAsset =
+        assets.find((a) => String(a.name || '').toLowerCase().includes('mac') && String(a.name || '').toLowerCase().endsWith('.zip')) ||
+        assets.find((a) => {
+          const n = String(a.name || '').toLowerCase();
+          return n.endsWith('.zip') && !n.includes('portable') && !n.includes('win');
+        });
+      const winAsset =
+        assets.find((a) => {
+          const n = String(a.name || '').toLowerCase();
+          return n.endsWith('.exe') && n.includes('setup');
+        }) || assets.find((a) => String(a.name || '').toLowerCase().endsWith('.exe'));
+      const winMsiAsset = assets.find((a) => String(a.name || '').toLowerCase().endsWith('.msi'));
+      const winPortableAsset = assets.find((a) => {
+        const n = String(a.name || '').toLowerCase();
+        return n.endsWith('.zip') && (n.includes('portable') || n.includes('win'));
+      });
       const tag = String(gh.tag_name || FALLBACK_RELEASE.tag_name);
       const version = tag.replace(/^v/i, '');
       const extractSha = (asset) => {
@@ -71,7 +92,14 @@ module.exports = async function handler(_req, res) {
         macSizeBytes: macAsset?.size ?? (version === FALLBACK_RELEASE.version ? FALLBACK_RELEASE.macSizeBytes : null),
         winUrl: winAsset?.browser_download_url || null,
         winSha256: extractSha(winAsset),
-        winStatus: winAsset ? 'available' : 'coming_soon',
+        winSizeBytes: winAsset?.size ?? null,
+        winMsiUrl: winMsiAsset?.browser_download_url || null,
+        winMsiSha256: extractSha(winMsiAsset),
+        winMsiSizeBytes: winMsiAsset?.size ?? null,
+        winPortableUrl: winPortableAsset?.browser_download_url || null,
+        winPortableSha256: extractSha(winPortableAsset),
+        winPortableSizeBytes: winPortableAsset?.size ?? null,
+        winStatus: winAsset || winPortableAsset || winMsiAsset ? 'available' : 'coming_soon',
         source: 'github_live',
       };
     }

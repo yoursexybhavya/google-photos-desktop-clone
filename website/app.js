@@ -161,6 +161,7 @@ function attachCopy(btnId, textProvider) {
 }
 
 attachCopy('copy-sha-btn', () => document.getElementById('mac-sha-value')?.textContent?.trim() || '');
+attachCopy('copy-win-sha-btn', () => document.getElementById('win-sha-value')?.textContent?.trim() || '');
 attachCopy('copy-xattr-btn', () => 'xattr -cr /Applications/FOTOSK.app');
 attachCopy('copy-endpoint-btn', () => `${window.location.origin}/api/latest.json`);
 
@@ -202,6 +203,74 @@ async function loadServerManifest() {
     if (data.macSha256) {
       const shaEl = document.getElementById('mac-sha-value');
       if (shaEl) shaEl.textContent = data.macSha256;
+    }
+
+    const winPill = document.getElementById('win-pill');
+    const heroWinBtn = document.getElementById('hero-win-btn');
+    const heroWinMeta = document.getElementById('hero-win-meta');
+    const winBtn = document.getElementById('win-download-btn');
+    const winMsiBtn = document.getElementById('win-msi-btn');
+    const winPortableBtn = document.getElementById('win-portable-btn');
+    const winSoonBtn = document.getElementById('win-soon-btn');
+    const winSizeEl = document.getElementById('win-size');
+    const winPkgEl = document.getElementById('win-pkg-name');
+    const winShaBox = document.getElementById('win-sha-box');
+    const winShaVal = document.getElementById('win-sha-value');
+    const winCopySha = document.getElementById('copy-win-sha-btn');
+
+    if (data.winUrl || data.winPortableUrl) {
+      const primaryWinUrl = data.winUrl || data.winPortableUrl;
+      const primaryBytes = data.winUrl ? data.winSizeBytes : data.winPortableSizeBytes;
+      const primarySha = data.winUrl ? data.winSha256 : data.winPortableSha256;
+      const filename = String(primaryWinUrl).split('/').pop() || 'FOTOSK-Setup.exe';
+
+      if (heroWinBtn) {
+        heroWinBtn.href = primaryWinUrl;
+      }
+      if (heroWinMeta) {
+        const mbTxt =
+          typeof primaryBytes === 'number' && primaryBytes > 0
+            ? `Win x64 · ${Math.round(primaryBytes / (1024 * 1024))} MB`
+            : `Win x64 · v${data.version}`;
+        heroWinMeta.textContent = mbTxt;
+        heroWinMeta.className = 'status-pill pill-live';
+      }
+      if (winPill) {
+        winPill.textContent = `v${data.version} Available`;
+        winPill.className = 'status-pill pill-live';
+      }
+      if (winBtn) {
+        winBtn.href = primaryWinUrl;
+        winBtn.hidden = false;
+        winBtn.textContent = `Download ${filename}`;
+        if (winPkgEl) winPkgEl.textContent = filename;
+      }
+      if (winMsiBtn && data.winMsiUrl) {
+        winMsiBtn.href = data.winMsiUrl;
+        winMsiBtn.hidden = false;
+      }
+      if (winPortableBtn && data.winPortableUrl) {
+        winPortableBtn.href = data.winPortableUrl;
+        winPortableBtn.hidden = false;
+      }
+      if (winSoonBtn) winSoonBtn.hidden = true;
+      if (winSizeEl && typeof primaryBytes === 'number' && primaryBytes > 0) {
+        winSizeEl.textContent = `${(primaryBytes / (1024 * 1024)).toFixed(1)} MB`;
+      } else if (winSizeEl) {
+        winSizeEl.textContent = 'Installer Ready';
+      }
+      if (primarySha && winShaBox && winShaVal) {
+        winShaVal.textContent = primarySha;
+        winShaBox.hidden = false;
+        if (winCopySha) winCopySha.hidden = false;
+      }
+    } else if (winPill) {
+      winPill.textContent = 'Awaiting Release';
+      winPill.className = 'status-pill pill-soon';
+      if (heroWinMeta) {
+        heroWinMeta.textContent = 'Awaiting Build';
+        heroWinMeta.className = 'status-pill pill-soon';
+      }
     }
   } catch (err) {
     if (badge) {

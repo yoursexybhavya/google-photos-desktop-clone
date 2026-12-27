@@ -525,6 +525,12 @@ fn find_models_dir(hint: Option<&str>) -> Option<PathBuf> {
     if let Ok(res) = std::env::var("GPHOTOS_RESOURCES_DIR") {
         cands.push(Path::new(&res).join("models"));
     }
+    if let Ok(curr) = std::env::current_exe() {
+        if let Some(dir) = curr.parent() {
+            cands.push(dir.join("models"));
+            cands.push(dir.join("../models"));
+        }
+    }
     if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
         cands.push(Path::new(&local_app).join("FOTOSK").join("models"));
         cands.push(Path::new(&local_app).join("GooglePhotosClone").join("models"));

@@ -212,13 +212,17 @@ pub fn find_vec0_dylib(resources_dir: Option<&Path>) -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("vec0.dylib"));
+            candidates.push(dir.join("vec0.dll"));
+            candidates.push(dir.join("bin/vec0.dll"));
             candidates.push(dir.join("../Resources/bin/vec0.dylib"));
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
         candidates.push(cwd.join("node_modules/sqlite-vec-darwin-arm64/vec0.dylib"));
         candidates.push(cwd.join("node_modules/sqlite-vec-darwin-x64/vec0.dylib"));
+        candidates.push(cwd.join("node_modules/sqlite-vec-win32-x64/vec0.dll"));
         candidates.push(cwd.join("native/rust/bin/vec0.dylib"));
+        candidates.push(cwd.join("native/rust/bin/vec0.dll"));
     }
     candidates.into_iter().find(|p| p.exists())
 }
@@ -227,20 +231,31 @@ pub fn open_vectors_db(app_support_dir: &Path, resources_dir: Option<&Path>) -> 
     let vec_path = app_support_dir.join("vectors.sqlite");
     let conn = Connection::open(&vec_path).ok()?;
     let _ = configure_pragmas(&conn);
+    let mut vec0_ready = false;
     if let Some(ext) = find_vec0_dylib(resources_dir) {
         unsafe {
             let _ = conn.load_extension_enable();
             let res = conn.load_extension(&ext, None);
             let _ = conn.load_extension_disable();
             if res.is_ok() {
-                let _ = conn.execute_batch(
-                    "CREATE VIRTUAL TABLE IF NOT EXISTS vec_media USING vec0(
-                        media_rowid INTEGER PRIMARY KEY,
-                        embedding float[512] distance_metric=cosine
-                    );",
-                );
+                vec0_ready = conn
+                    .execute_batch(
+                        "CREATE VIRTUAL TABLE IF NOT EXISTS vec_media USING vec0(
+                            media_rowid INTEGER PRIMARY KEY,
+                            embedding float[512] distance_metric=cosine
+                        );",
+                    )
+                    .is_ok();
             }
         }
+    }
+    if !vec0_ready {
+        let _ = conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS vec_media (
+                media_rowid INTEGER PRIMARY KEY,
+                embedding BLOB NOT NULL
+            );",
+        );
     }
     Some(conn)
 }
