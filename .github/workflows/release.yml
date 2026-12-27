@@ -74,10 +74,16 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: trunk,cargo-binstall
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - uses: astral-sh/setup-uv@v5
-      - name: Install Tauri CLI
+      - name: Install Node frontend assets & Tauri CLI
         shell: pwsh
-        run: cargo binstall -y tauri-cli --locked
+        run: |
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
+          cargo binstall -y tauri-cli --locked
       - name: Verify pure-Rust Windows crates
         shell: pwsh
         run: |

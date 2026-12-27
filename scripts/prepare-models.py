@@ -3,12 +3,12 @@
 # requires-python = ">=3.11,<3.13"
 # dependencies = [
 #   "coremltools>=8.0; sys_platform == 'darwin'",
-#   "onnx>=1.16",
-#   "onnxscript>=0.2; sys_platform == 'win32'",
+#   "onnx>=1.16,<1.18",
+#   "onnxscript>=0.1,<0.3; sys_platform == 'win32'",
 #   "onnx2torch>=1.5; sys_platform == 'darwin'",
 #   "open_clip_torch>=2.29",
-#   "torch>=2.3",
-#   "numpy>=1.26",
+#   "torch>=2.4,<2.7",
+#   "numpy>=1.26,<2.3",
 # ]
 # ///
 """
@@ -191,9 +191,12 @@ def prepare_mobileclip_s2(models_dir: Path, fmt: str) -> dict[str, object]:
         if need_coreml:
             import coremltools as ct
 
-            vis_ep = torch.export.export(vis_wrapper, (ex_img,)).run_decompositions({})
+            if hasattr(torch.backends, "mha"):
+                torch.backends.mha.set_fastpath_enabled(False)
+            with torch.no_grad():
+                vis_traced = torch.jit.trace(vis_wrapper, ex_img)
             vis_ct = ct.convert(
-                vis_ep,
+                vis_traced,
                 inputs=[ct.TensorType(name="image", shape=(1, 3, 256, 256), dtype=np.float32)],
                 convert_to="mlprogram",
                 compute_precision=ct.precision.FLOAT32,
@@ -201,9 +204,10 @@ def prepare_mobileclip_s2(models_dir: Path, fmt: str) -> dict[str, object]:
             vis_ct.save(str(vis_pkg))
             subprocess.run(["xcrun", "coremlcompiler", "compile", str(vis_pkg), str(models_dir)], check=True)
 
-            txt_ep = torch.export.export(txt_wrapper, (ex_tok,)).run_decompositions({})
+            with torch.no_grad():
+                txt_traced = torch.jit.trace(txt_wrapper, ex_tok)
             txt_ct = ct.convert(
-                txt_ep,
+                txt_traced,
                 inputs=[ct.TensorType(name="tokens", shape=(1, 77), dtype=np.int32)],
                 convert_to="mlprogram",
                 compute_precision=ct.precision.FLOAT32,
