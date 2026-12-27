@@ -65,7 +65,7 @@
             <img src="/assets/fotosk-icon.png" alt="" width="20" height="20" />
             <span>Open-Source Desktop Release</span>
             <span class="sep" aria-hidden="true">/</span>
-            <span class="num" id="hero-version">v0.1.1</span>
+            <span class="num" id="hero-version">v0.5.0</span>
           </div>
           <h1>Your drives. Your faces. Never uploaded.</h1>
           <p class="hero-lead">
@@ -76,7 +76,7 @@
             <a
               class="btn btn-primary btn-lg"
               id="hero-mac-btn"
-              href="https://github.com/yoursexybhavya/google-photos-desktop-clone/releases/download/v0.1.1/FOTOSK-mac-arm64.zip"
+              href="https://github.com/yoursexybhavya/google-photos-desktop-clone/releases/download/v0.5.0/FOTOSK-mac-arm64.zip"
             >
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
                 <path
@@ -85,10 +85,14 @@
                 />
               </svg>
               <span>Download for macOS</span>
-              <span class="btn-meta num" id="hero-mac-meta">Apple Silicon · 651 MB</span>
+              <span class="btn-meta num" id="hero-mac-meta">Apple Silicon · 534 MB</span>
             </a>
 
-            <a class="btn btn-surface btn-lg" id="hero-win-btn" href="#windows-card">
+            <a
+              class="btn btn-surface btn-lg"
+              id="hero-win-btn"
+              href="https://github.com/yoursexybhavya/google-photos-desktop-clone/releases/download/v0.5.0/FOTOSK_0.5.0_x64-setup.exe"
+            >
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
                 <path
                   fill="currentColor"
@@ -96,7 +100,7 @@
                 />
               </svg>
               <span id="hero-win-label">Download for Windows</span>
-              <span class="status-pill pill-soon" id="hero-win-meta">Checking…</span>
+              <span class="status-pill pill-live" id="hero-win-meta">Win x64 · 637 MB</span>
             </a>
 
             <a
@@ -258,7 +262,7 @@
                 <h3>macOS</h3>
                 <span class="platform-sub">Apple Silicon (M1 / M2 / M3 / M4) · macOS 13+</span>
               </div>
-              <span class="status-pill pill-live" id="mac-pill">v0.1.1 Available</span>
+              <span class="status-pill pill-live" id="mac-pill">v0.5.0 Available</span>
             </div>
 
             <div class="platform-stats num">
@@ -268,7 +272,7 @@
               </div>
               <div>
                 <span class="stat-label">Archive Size</span>
-                <strong id="mac-size">651.6 MB</strong>
+                <strong id="mac-size">533.6 MB</strong>
               </div>
               <div>
                 <span class="stat-label">Bundled</span>
@@ -280,7 +284,7 @@
               <a
                 class="btn btn-primary btn-lg"
                 id="mac-download-btn"
-                href="https://github.com/yoursexybhavya/google-photos-desktop-clone/releases/download/v0.1.1/FOTOSK-mac-arm64.zip"
+                href="https://github.com/yoursexybhavya/google-photos-desktop-clone/releases/download/v0.5.0/FOTOSK-mac-arm64.zip"
               >
                 Download FOTOSK-mac-arm64.zip
               </a>
@@ -291,7 +295,7 @@
 
             <div class="checksum-box">
               <span class="checksum-label">SHA-256</span>
-              <code class="num" id="mac-sha-value">d73f8c8edfacd851831bb342590132d922843e82da8496264747ab142f875234</code>
+              <code class="num" id="mac-sha-value">440bba0e82711376816d22fa79dc63e832b5eb275b3abb4e5672360b7a1548f2</code>
             </div>
 
             <details class="install-note">
@@ -313,11 +317,11 @@
                 <h3>Windows</h3>
                 <span class="platform-sub">Windows 10 / 11 (x64) · Pure Rust Installer &amp; Portable</span>
               </div>
-              <span class="status-pill pill-soon" id="win-pill">Checking Release…</span>
+              <span class="status-pill pill-live" id="win-pill">v0.5.0 Available</span>
             </div>
 
             <p class="win-body" id="win-desc">
-              Full 1:1 pure-Rust feature parity (`fotosk.exe` + `fotosk-win-helper.exe`) with bundled offline ONNX vision models (SCRFD, ArcFace, MobileCLIP-S2), FFmpeg video studio, WPD/MTP phone import, Windows Hello vault lock, and USB drive watcher.
+              Full 1:1 pure-Rust feature parity (<code>fotosk.exe</code> + <code>fotosk-win-helper.exe</code>) with bundled offline ONNX vision models (SCRFD, ArcFace, MobileCLIP-S2), FFmpeg video studio, WPD/MTP phone import, Windows Hello vault lock, and USB drive watcher.
             </p>
 
             <div class="platform-stats num">
@@ -327,7 +331,7 @@
               </div>
               <div>
                 <span class="stat-label">Archive Size</span>
-                <strong id="win-size">Pending CI</strong>
+                <strong id="win-size">636.8 MB</strong>
               </div>
               <div>
                 <span class="stat-label">Bundled</span>
@@ -339,31 +343,28 @@
               <a
                 class="btn btn-primary btn-lg"
                 id="win-download-btn"
-                href="https://github.com/yoursexybhavya/google-photos-desktop-clone/releases"
-                hidden
+                href="https://github.com/yoursexybhavya/google-photos-desktop-clone/releases/download/v0.5.0/FOTOSK_0.5.0_x64-setup.exe"
               >
-                Download Setup (.exe)
+                Download FOTOSK_0.5.0_x64-setup.exe
               </a>
               <a
                 class="btn btn-surface"
                 id="win-msi-btn"
-                href="https://github.com/yoursexybhavya/google-photos-desktop-clone/releases"
-                hidden
+                href="https://github.com/yoursexybhavya/google-photos-desktop-clone/releases/download/v0.5.0/FOTOSK_0.5.0_x64_en-US.msi"
               >
                 MSI Installer
               </a>
               <a
                 class="btn btn-surface"
                 id="win-portable-btn"
-                href="https://github.com/yoursexybhavya/google-photos-desktop-clone/releases"
-                hidden
+                href="https://github.com/yoursexybhavya/google-photos-desktop-clone/releases/download/v0.5.0/FOTOSK-Portable-win-x64.zip"
               >
                 Portable (.zip)
               </a>
-              <button type="button" class="btn btn-surface btn-lg" id="win-soon-btn" disabled aria-disabled="true">
+              <button type="button" class="btn btn-surface btn-lg" id="win-soon-btn" hidden disabled aria-disabled="true">
                 Checking GitHub Release
               </button>
-              <button type="button" class="btn btn-surface" id="copy-win-sha-btn" hidden>
+              <button type="button" class="btn btn-surface" id="copy-win-sha-btn">
                 Copy SHA-256
               </button>
               <a
@@ -377,9 +378,9 @@
               </a>
             </div>
 
-            <div class="checksum-box" id="win-sha-box" hidden>
+            <div class="checksum-box" id="win-sha-box">
               <span class="checksum-label">SHA-256</span>
-              <code class="num" id="win-sha-value">Pending CI build</code>
+              <code class="num" id="win-sha-value">4b59e885a3ecf27452206c90ac3b1866b6753836230fa8d57073b96295a216d8</code>
             </div>
 
             <details class="install-note">
