@@ -21,6 +21,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html {
   scroll-behavior: smooth;
 }
@@ -643,12 +647,16 @@ h1 {
 
 .platform-stats {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  padding: 14px;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 0.72fr) minmax(0, 1.15fr);
+  gap: 16px;
+  padding: 14px 16px;
   border-radius: var(--radius-md);
   background: var(--surface-elevated);
   border: 1px solid var(--hairline);
+}
+
+.platform-stats > div {
+  min-width: 0;
 }
 
 .stat-label {
@@ -659,8 +667,11 @@ h1 {
 }
 
 .platform-stats strong {
-  font-size: 0.84rem;
-  white-space: nowrap;
+  display: block;
+  font-size: 0.83rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .platform-actions {
@@ -1333,6 +1344,7 @@ textarea.field-input {
 }
 
 @media (max-width: 960px) {
+  .platform-stats,
   .support-panel,
   .web-tier-grid {
     grid-template-columns: 1fr;
