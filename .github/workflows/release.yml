@@ -43,6 +43,8 @@ jobs:
           npm ci --ignore-scripts
       - name: Verify pure-Rust macOS crates
         run: |
+          trunk build --config src-ui/Trunk.toml --release
+          python3 scripts/postprocess-trunk.py
           cargo check --target wasm32-unknown-unknown --manifest-path src-ui/Cargo.toml
           cargo test --manifest-path src-tauri/Cargo.toml
           cargo test --release --manifest-path native/rust/Cargo.toml
@@ -79,6 +81,10 @@ jobs:
       - name: Verify pure-Rust Windows crates
         shell: pwsh
         run: |
+          trunk build --config src-ui/Trunk.toml --release
+          if ($LASTEXITCODE -ne 0) { throw "trunk build failed" }
+          uv run --no-project --python 3.12 scripts/postprocess-trunk.py
+          if ($LASTEXITCODE -ne 0) { throw "postprocess-trunk failed" }
           cargo test --release --manifest-path native/rust/Cargo.toml -p fotosk-core -p fotosk-dsp -p fotosk-win-helper
           cargo test --manifest-path src-tauri/Cargo.toml --no-run
       - name: Package pure-Rust Windows installers & portable archive
