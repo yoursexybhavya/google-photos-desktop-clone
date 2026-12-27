@@ -1,6 +1,9 @@
 /node_modules
 /release
 /release-win
+/build
+/src-tauri
+/src-ui
 /models
 /assets
 /cache
@@ -11,6 +14,11 @@
 /tests
 /scripts
 /resources
+/docs
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+*.dmg
+*.exe
+*.msi
+*.zip
