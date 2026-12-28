@@ -865,6 +865,29 @@ h1 {
   }
 }
 
+@media (max-width: 520px) {
+  .container {
+    width: calc(100% - 28px);
+  }
+  .topbar-inner {
+    height: 58px;
+    gap: 8px;
+  }
+  .brand {
+    gap: 7px;
+    font-size: 0.96rem;
+  }
+  .nav-actions {
+    gap: 6px;
+  }
+  .nav-actions .btn {
+    padding: 7px 11px;
+    font-size: 0.78rem;
+    gap: 5px;
+    white-space: nowrap;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;

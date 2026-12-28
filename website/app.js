@@ -165,11 +165,17 @@ attachCopy('copy-win-sha-btn', () => document.getElementById('win-sha-value')?.t
 attachCopy('copy-xattr-btn', () => 'xattr -cr /Applications/FOTOSK.app');
 attachCopy('copy-endpoint-btn', () => `${window.location.origin}/api/latest.json`);
 
-// Live Vercel update server probe
+// Live update server probe
 async function loadServerManifest() {
   const badge = document.getElementById('server-status-badge');
   const pre = document.getElementById('server-json-output');
+  const heading = document.getElementById('server-heading');
   const endpointEl = document.getElementById('endpoint-url');
+  if (heading) {
+    heading.textContent = window.location.hostname.includes('vercel')
+      ? 'Live Vercel Auto-Update Server'
+      : 'Live Embarko Auto-Update Server';
+  }
   if (endpointEl) endpointEl.textContent = `${window.location.origin}/api/latest.json`;
 
   try {

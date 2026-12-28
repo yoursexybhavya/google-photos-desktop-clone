@@ -251,7 +251,7 @@
         <div class="section-head">
           <h2>Download FOTOSK Desktop</h2>
           <p>
-            Signed &amp; checksummed directly from our public GitHub Releases and monitored by the Vercel auto-update server.
+            Signed &amp; checksummed directly from our public GitHub Releases and monitored by our live auto-update server.
           </p>
         </div>
 
@@ -572,14 +572,14 @@
         <div class="server-panel">
           <div class="server-meta">
             <div class="server-heading-row">
-              <h2>Live Vercel Auto-Update Server</h2>
+              <h2 id="server-heading">Live Embarko Auto-Update Server</h2>
               <span class="status-pill pill-live" id="server-status-badge">Checking…</span>
             </div>
-            <p>
-              FOTOSK Desktop queries this Vercel serverless endpoint automatically to verify new versions and SHA-256 digests without polling or tracking users.
+            <p id="server-desc">
+              FOTOSK Desktop queries this live server endpoint automatically to verify new versions and SHA-256 digests without polling or tracking users.
             </p>
             <div class="endpoint-bar">
-              <code id="endpoint-url">https://fotosk.vercel.app/api/latest.json</code>
+              <code id="endpoint-url">https://fotosk.embarko.app/api/latest.json</code>
               <button type="button" class="btn-mini" id="copy-endpoint-btn">Copy URL</button>
               <button type="button" class="btn-mini" id="refresh-endpoint-btn">Ping Live</button>
             </div>
