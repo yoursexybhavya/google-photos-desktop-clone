@@ -69,6 +69,47 @@ pub fn build_timeline_where_sql(view_filter: &str, sub_filter: Option<&str>) -> 
     }
 }
 
+pub fn build_date_filter_sql(
+    ts_col: &str,
+    tz_expr: &str,
+    year_filter: Option<&str>,
+    month_filter: Option<&str>,
+) -> String {
+    let mut clauses = Vec::new();
+    let ym_expr = format!("strftime('%Y-%m', ({ts_col} + {tz_expr} * 1000) / 1000.0, 'unixepoch')");
+    if let Some(y) = year_filter.map(str::trim).filter(|s| s.len() == 4 && s.chars().all(|c| c.is_ascii_digit())) {
+        clauses.push(format!("{ts_col} IS NOT NULL AND substr({ym_expr}, 1, 4) = '{y}'"));
+    }
+    if let Some(m) = month_filter.map(str::trim).filter(|s| s.len() == 2 && s.chars().all(|c| c.is_ascii_digit())) {
+        if (1..=12).contains(&m.parse::<u8>().unwrap_or(0)) {
+            clauses.push(format!("{ts_col} IS NOT NULL AND substr({ym_expr}, 6, 2) = '{m}'"));
+        }
+    }
+    if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" AND {}", clauses.join(" AND "))
+    }
+}
+
+pub fn build_timeline_where_with_date_sql(
+    view_filter: &str,
+    sub_filter: Option<&str>,
+    year_filter: Option<&str>,
+    month_filter: Option<&str>,
+) -> String {
+    let base = build_timeline_where_sql(view_filter, sub_filter);
+    let rec_col = get_recency_ts_col(view_filter);
+    let ts_col = rec_col.unwrap_or("m.capture_ts_utc");
+    let tz_expr = if rec_col.is_some() {
+        local_offset_sec().to_string()
+    } else {
+        "(CASE WHEN m.tz_offset_sec BETWEEN -50400 AND 50400 THEN m.tz_offset_sec ELSE 0 END)".to_string()
+    };
+    let date_sql = build_date_filter_sql(ts_col, &tz_expr, year_filter, month_filter);
+    format!("{base}{date_sql}")
+}
+
 pub fn build_timeline_order_sql(sort_mode: Option<&str>, ts_col: &str) -> String {
     match sort_mode.unwrap_or("newest") {
         "oldest" => format!("{ts_col} ASC, m.media_id ASC"),
@@ -154,12 +195,11 @@ pub fn rebuild_fts_row(conn: &Connection, media_id: &str) {
 }
 
 #[tauri::command]
-pub async fn timeline_get_buckets(
+pub async fn timeline_get_available_years(
     state: State<'_, AppState>,
     view_filter: Option<String>,
     sub_filter: Option<String>,
-    sort_mode: Option<String>,
-) -> Result<Vec<TimelineBucket>, String> {
+) -> Result<Vec<String>, String> {
     if view_filter.as_deref() == Some("archive") && !state.is_hidden_unlocked() {
         return Ok(Vec::new());
     }
@@ -167,6 +207,56 @@ pub async fn timeline_get_buckets(
     tokio::task::spawn_blocking(move || {
         let filter = view_filter.as_deref().unwrap_or("library");
         let where_sql = build_timeline_where_sql(filter, sub_filter.as_deref());
+        let rec_col = get_recency_ts_col(filter);
+        let ts_col = rec_col.unwrap_or("m.capture_ts_utc");
+        let tz_expr = if rec_col.is_some() {
+            local_offset_sec().to_string()
+        } else {
+            "(CASE WHEN m.tz_offset_sec BETWEEN -50400 AND 50400 THEN m.tz_offset_sec ELSE 0 END)".to_string()
+        };
+        let conn = open_readonly_library_db(&app_support).map_err(|e| e.to_string())?;
+        let sql = format!(
+            "SELECT DISTINCT strftime('%Y', ({ts_col} + {tz_expr} * 1000) / 1000.0, 'unixepoch') AS yr
+             FROM media_items m
+             WHERE {where_sql} AND {ts_col} IS NOT NULL AND {ts_col} BETWEEN ?1 AND ?2
+             ORDER BY yr DESC"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![MIN_VALID_TS_MS, MAX_VALID_TS_MS], |r| r.get::<_, Option<String>>(0))
+            .map_err(|e| e.to_string())?;
+        let years: Vec<String> = rows
+            .flatten()
+            .flatten()
+            .filter(|y| y.len() == 4 && y.chars().all(|c| c.is_ascii_digit()))
+            .collect();
+        Ok(years)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn timeline_get_buckets(
+    state: State<'_, AppState>,
+    view_filter: Option<String>,
+    sub_filter: Option<String>,
+    sort_mode: Option<String>,
+    year_filter: Option<String>,
+    month_filter: Option<String>,
+) -> Result<Vec<TimelineBucket>, String> {
+    if view_filter.as_deref() == Some("archive") && !state.is_hidden_unlocked() {
+        return Ok(Vec::new());
+    }
+    let app_support = state.app_support_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let filter = view_filter.as_deref().unwrap_or("library");
+        let where_sql = build_timeline_where_with_date_sql(
+            filter,
+            sub_filter.as_deref(),
+            year_filter.as_deref(),
+            month_filter.as_deref(),
+        );
         let sort_str = sort_mode.as_deref().unwrap_or("newest");
         let conn = open_readonly_library_db(&app_support).map_err(|e| e.to_string())?;
         let mut buckets = Vec::new();
@@ -301,6 +391,8 @@ pub async fn timeline_get_level_summaries(
     level: String,
     view_filter: Option<String>,
     sub_filter: Option<String>,
+    year_filter: Option<String>,
+    month_filter: Option<String>,
 ) -> Result<Vec<TimelineLevelSummary>, String> {
     if view_filter.as_deref() == Some("archive") && !state.is_hidden_unlocked() {
         return Ok(Vec::new());
@@ -310,7 +402,12 @@ pub async fn timeline_get_level_summaries(
     let port = state.media_port;
     tokio::task::spawn_blocking(move || {
         let filter = view_filter.as_deref().unwrap_or("library");
-        let where_sql = build_timeline_where_sql(filter, sub_filter.as_deref());
+        let where_sql = build_timeline_where_with_date_sql(
+            filter,
+            sub_filter.as_deref(),
+            year_filter.as_deref(),
+            month_filter.as_deref(),
+        );
         let rec_col = get_recency_ts_col(filter);
         let ts_col = rec_col.unwrap_or("m.capture_ts_utc");
         let tz_expr = if rec_col.is_some() {
@@ -450,6 +547,8 @@ pub async fn timeline_get_range(
     view_filter: Option<String>,
     sub_filter: Option<String>,
     sort_mode: Option<String>,
+    year_filter: Option<String>,
+    month_filter: Option<String>,
 ) -> Result<Vec<TimelineItemDescriptor>, String> {
     if view_filter.as_deref() == Some("archive") && !state.is_hidden_unlocked() {
         return Ok(Vec::new());
@@ -459,7 +558,12 @@ pub async fn timeline_get_range(
     let tok = state.media_token.clone();
     tokio::task::spawn_blocking(move || {
         let filter = view_filter.as_deref().unwrap_or("library");
-        let where_sql = build_timeline_where_sql(filter, sub_filter.as_deref());
+        let where_sql = build_timeline_where_with_date_sql(
+            filter,
+            sub_filter.as_deref(),
+            year_filter.as_deref(),
+            month_filter.as_deref(),
+        );
         let safe_limit = limit.clamp(1, 2000);
         let safe_offset = offset.max(0);
         let conn = open_readonly_library_db(&app_support).map_err(|e| e.to_string())?;
@@ -802,7 +906,14 @@ pub fn media_save_edit(
     {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         conn.execute(
-            "UPDATE media_items SET edit_adjustments_json = ?1, edited_preview_path = ?2, last_edited_at = ?3 WHERE media_id = ?4",
+            "UPDATE media_items
+             SET edit_adjustments_json = ?1,
+                 edited_preview_path = ?2,
+                 last_edited_at = ?3,
+                 capture_ts_utc = COALESCE(capture_ts_utc, ?3),
+                 date_source = CASE WHEN capture_ts_utc IS NULL THEN 'edited' ELSE date_source END,
+                 date_confidence = CASE WHEN capture_ts_utc IS NULL THEN 0.65 ELSE date_confidence END
+             WHERE media_id = ?4",
             params![edit_state_json, preview_path.to_string_lossy().to_string(), now, &media_id],
         )
         .map_err(|e| e.to_string())?;
@@ -1348,7 +1459,14 @@ pub fn quick_rotate_conn(
     let state_str = serde_json::to_string(&state_val).unwrap_or_else(|_| "{}".to_string());
     let now = Utc::now().timestamp_millis();
     conn.execute(
-        "UPDATE media_items SET edit_adjustments_json = ?1, edited_preview_path = ?2, last_edited_at = ?3 WHERE media_id = ?4",
+        "UPDATE media_items
+         SET edit_adjustments_json = ?1,
+             edited_preview_path = ?2,
+             last_edited_at = ?3,
+             capture_ts_utc = COALESCE(capture_ts_utc, ?3),
+             date_source = CASE WHEN capture_ts_utc IS NULL THEN 'edited' ELSE date_source END,
+             date_confidence = CASE WHEN capture_ts_utc IS NULL THEN 0.65 ELSE date_confidence END
+         WHERE media_id = ?4",
         params![state_str, edit_path.to_string_lossy().to_string(), now, media_id],
     )
     .map_err(|e| e.to_string())?;

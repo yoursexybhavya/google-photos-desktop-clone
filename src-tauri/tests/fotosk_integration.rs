@@ -732,3 +732,165 @@ fn vectors_db_falls_back_cleanly_without_vec0_extension() {
     assert_eq!(rows[0].1.len(), 512 * 4);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn backfill_undated_items_uses_filename_edited_or_filesystem_dates() {
+    let dir = temp_test_dir("backfill_undated");
+    let conn = open_library_db(&dir).expect("open_library_db");
+    conn.execute(
+        "INSERT INTO volumes (volume_id, display_name, fs_type, is_external, is_read_only, last_mount_path, is_online, last_seen_at)
+         VALUES ('v1', 'Photos', 'ntfs', 1, 0, '/tmp', 1, 1000)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO watch_roots (root_id, volume_id, relative_root_path, label) VALUES ('r1', 'v1', '', 'Root')",
+        [],
+    )
+    .unwrap();
+
+    // 1. WhatsApp dated filename, no EXIF
+    conn.execute(
+        "INSERT INTO media_items (
+            media_id, volume_id, root_id, relative_path, filename, extension, sniffed_mime,
+            media_type, size_bytes, fs_mtime_ns, fs_birthtime_ns, partial_hash_xxh3, width, height, aspect_ratio,
+            capture_ts_utc, date_source, date_confidence, is_trashed, is_hidden_companion, presence_state, indexed_at
+         ) VALUES ('u1', 'v1', 'r1', 'WhatsApp/IMG-20190921-WA0080.jpg', 'IMG-20190921-WA0080.jpg', '.jpg', 'image/jpeg',
+                   'photo', 100, 1770000000000000000, NULL, 'h1', 100, 100, 1.0,
+                   NULL, 'undated', 0.0, 0, 0, 'online', 1770000000000)",
+        [],
+    )
+    .unwrap();
+
+    // 2. macOS Screenshot filename, no EXIF
+    conn.execute(
+        "INSERT INTO media_items (
+            media_id, volume_id, root_id, relative_path, filename, extension, sniffed_mime,
+            media_type, size_bytes, fs_mtime_ns, fs_birthtime_ns, partial_hash_xxh3, width, height, aspect_ratio,
+            capture_ts_utc, date_source, date_confidence, is_trashed, is_hidden_companion, presence_state, indexed_at
+         ) VALUES ('u2', 'v1', 'r1', 'Screenshots/Screenshot 2026-08-15 at 14.22.10.png', 'Screenshot 2026-08-15 at 14.22.10.png', '.png', 'image/png',
+                   'photo', 200, 1790000000000000000, NULL, 'h2', 100, 100, 1.0,
+                   NULL, 'undated', 0.0, 0, 0, 'online', 1790000000000)",
+        [],
+    )
+    .unwrap();
+
+    // 3. Undated AI PNG relying on earliest of fs_birthtime_ns / fs_mtime_ns
+    conn.execute(
+        "INSERT INTO media_items (
+            media_id, volume_id, root_id, relative_path, filename, extension, sniffed_mime,
+            media_type, size_bytes, fs_mtime_ns, fs_birthtime_ns, partial_hash_xxh3, width, height, aspect_ratio,
+            capture_ts_utc, date_source, date_confidence, is_trashed, is_hidden_companion, presence_state, indexed_at
+         ) VALUES ('u3', 'v1', 'r1', 'Exports/IMG_9359.PNG', 'IMG_9359.PNG', '.PNG', 'image/png',
+                   'photo', 300, 1770000000000000000, 1768478400000000000, 'h3', 100, 100, 1.0,
+                   NULL, 'undated', 0.0, 0, 0, 'online', 1775000000000)",
+        [],
+    )
+    .unwrap();
+
+    // 4. Edited item with last_edited_at and zero fs_mtime_ns
+    conn.execute(
+        "INSERT INTO media_items (
+            media_id, volume_id, root_id, relative_path, filename, extension, sniffed_mime,
+            media_type, size_bytes, fs_mtime_ns, fs_birthtime_ns, partial_hash_xxh3, width, height, aspect_ratio,
+            capture_ts_utc, date_source, date_confidence, last_edited_at, is_trashed, is_hidden_companion, presence_state, indexed_at
+         ) VALUES ('u4', 'v1', 'r1', 'AI/ai_edit_output.webp', 'ai_edit_output.webp', '.webp', 'image/webp',
+                   'photo', 400, 0, NULL, 'h4', 100, 100, 1.0,
+                   NULL, 'undated', 0.0, 1769000000000, 0, 0, 'online', 1775000000000)",
+        [],
+    )
+    .unwrap();
+
+    let updated = fotosk_lib::db::backfill_undated_media_dates(&conn).expect("backfill");
+    assert_eq!(updated, 4);
+
+    let remaining_null: i64 = conn
+        .query_row("SELECT COUNT(*) FROM media_items WHERE capture_ts_utc IS NULL", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(remaining_null, 0);
+
+    let (ts1, src1): (i64, String) = conn
+        .query_row("SELECT capture_ts_utc, date_source FROM media_items WHERE media_id = 'u1'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(src1, "filename");
+    assert!(ts1 >= 1_569_024_000_000 && ts1 < 1_569_110_400_000, "unexpected WA ts={ts1}");
+
+    let (ts2, src2): (i64, String) = conn
+        .query_row("SELECT capture_ts_utc, date_source FROM media_items WHERE media_id = 'u2'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(src2, "filename");
+    assert!(ts2 > 1_786_700_000_000 && ts2 < 1_786_850_000_000, "unexpected screenshot ts={ts2}");
+
+    let (ts3, src3): (i64, String) = conn
+        .query_row("SELECT capture_ts_utc, date_source FROM media_items WHERE media_id = 'u3'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(src3, "fs_mtime");
+    assert_eq!(ts3, 1_768_478_400_000);
+
+    let (ts4, src4): (i64, String) = conn
+        .query_row("SELECT capture_ts_utc, date_source FROM media_items WHERE media_id = 'u4'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(src4, "edited");
+    assert_eq!(ts4, 1_769_000_000_000);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn timeline_year_month_filter_applies_to_photos_and_videos() {
+    let dir = temp_test_dir("year_month_filter");
+    let conn = open_library_db(&dir).expect("open_library_db");
+    conn.execute(
+        "INSERT INTO volumes (volume_id, display_name, fs_type, is_external, is_read_only, last_mount_path, is_online, last_seen_at)
+         VALUES ('v1', 'Photos', 'ntfs', 1, 0, '/tmp', 1, 1000)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO watch_roots (root_id, volume_id, relative_root_path, label) VALUES ('r1', 'v1', '', 'Root')",
+        [],
+    )
+    .unwrap();
+
+    // 2026-01-10T12:00:00Z = 1768046400000
+    // 2026-01-15T12:00:00Z = 1768478400000
+    // 2026-02-05T12:00:00Z = 1770292800000
+    // 2025-01-20T12:00:00Z = 1737374400000
+    let items = [
+        ("m1", "photo", 1_768_046_400_000i64),
+        ("m2", "video", 1_768_478_400_000i64),
+        ("m3", "photo", 1_770_292_800_000i64),
+        ("m4", "video", 1_737_374_400_000i64),
+    ];
+    for (id, mt, ts) in items {
+        conn.execute(
+            "INSERT INTO media_items (
+                media_id, volume_id, root_id, relative_path, filename, extension, sniffed_mime,
+                media_type, size_bytes, fs_mtime_ns, partial_hash_xxh3, width, height, aspect_ratio,
+                capture_ts_utc, tz_offset_sec, date_source, date_confidence, is_trashed, is_hidden_companion, presence_state, indexed_at
+             ) VALUES (?1, 'v1', 'r1', ?2, ?2, '.jpg', 'image/jpeg', ?3, 100, 1, ?1, 10, 10, 1.0, ?4, 0, 'exif', 1.0, 0, 0, 'online', 1000)",
+            rusqlite::params![id, format!("{id}.dat"), mt, ts],
+        )
+        .unwrap();
+    }
+
+    let count_with = |sub: &str, yr: Option<&str>, mo: Option<&str>| -> i64 {
+        let w = fotosk_lib::commands_timeline::build_timeline_where_with_date_sql(
+            "library",
+            Some(sub),
+            yr,
+            mo,
+        );
+        let sql = format!("SELECT COUNT(*) FROM media_items m WHERE {w}");
+        conn.query_row(&sql, [], |r| r.get(0)).unwrap()
+    };
+
+    assert_eq!(count_with("all", Some("2026"), Some("01")), 2); // photo + video in Jan 2026
+    assert_eq!(count_with("photos", Some("2026"), Some("01")), 1);
+    assert_eq!(count_with("videos", Some("2026"), Some("01")), 1);
+    assert_eq!(count_with("all", Some("all"), Some("01")), 3); // Jan across 2026 and 2025
+    assert_eq!(count_with("all", Some("2026"), Some("all")), 3); // All 2026
+    assert_eq!(count_with("videos", Some("2026"), None), 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}

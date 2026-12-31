@@ -73,9 +73,11 @@ pub fn TimelineView(
     let scroll_top = RwSignal::new(0.0f64);
     let vp_height = RwSignal::new(820.0f64);
     let vp_width = RwSignal::new(1080.0f64);
+    let pending_jump_bucket = RwSignal::new(None::<String>);
+    let pending_jump_month = RwSignal::new(None::<String>);
 
     let measure_scroll_el = move || {
-        let Some(el) = scroll_el_ref.get_untracked() else {
+        let Some(Some(el)) = scroll_el_ref.try_get_untracked() else {
             return;
         };
         let html: &web_sys::HtmlElement = &el;
@@ -83,12 +85,12 @@ pub fn TimelineView(
         let ch = html.client_height() as f64;
         if cw > 80.0 {
             let w = (cw - 6.0).max(240.0);
-            if (vp_width.get_untracked() - w).abs() > 2.0 {
-                vp_width.set(w);
+            if vp_width.try_get_untracked().map(|cur| (cur - w).abs() > 2.0).unwrap_or(false) {
+                let _ = vp_width.try_set(w);
             }
         }
-        if ch > 80.0 && (vp_height.get_untracked() - ch).abs() > 2.0 {
-            vp_height.set(ch);
+        if ch > 80.0 && vp_height.try_get_untracked().map(|cur| (cur - ch).abs() > 2.0).unwrap_or(false) {
+            let _ = vp_height.try_set(ch);
         }
     };
 
@@ -120,9 +122,12 @@ pub fn TimelineView(
         });
     });
 
-    // Reload buckets or level summaries when filter, sort, sub_filter, browse_level, lock state, or refresh_tick changes
+    // Reload buckets or level summaries when filter, sort, sub_filter, year/month, browse_level, lock state, or refresh_tick changes
     let b_reload_sort = bridge.clone();
     let b_reload_sub = bridge.clone();
+    let b_reload_year = bridge.clone();
+    let b_reload_month = bridge.clone();
+    let b_reload_years_out = bridge.clone();
     Effect::new(move |_| {
         let f = filter.get();
         let hl = hidden_lock.get();
@@ -131,46 +136,85 @@ pub fn TimelineView(
         let _ = refresh_tick.get();
         let sort_val = b_reload_sort.as_ref().map(|b| b.sort_mode.get()).unwrap_or_else(|| "newest".to_string());
         let sub_val = b_reload_sub.as_ref().map(|b| b.sub_filter.get()).unwrap_or_else(|| "all".to_string());
+        let yr_val = b_reload_year.as_ref().map(|b| b.year_filter.get()).unwrap_or_default();
+        let mo_val = b_reload_month.as_ref().map(|b| b.month_filter.get()).unwrap_or_default();
         timeline_error.set(None);
         bucket_items.set(HashMap::new());
         in_flight.set(HashSet::new());
         failed_keys.set(HashSet::new());
         sel.clear();
+        if pending_jump_bucket.get_untracked().is_none() {
+            scroll_top.set(0.0);
+            if let Some(el) = scroll_el_ref.get_untracked() {
+                let h: &web_sys::HtmlElement = &el;
+                h.set_scroll_top(0);
+            }
+        }
 
         if f == TimelineFilter::Archive && hl.locked {
             loading_buckets.set(false);
             level_summaries.set(Vec::new());
             buckets.set(Vec::new());
+            if let Some(ref b) = b_reload_years_out {
+                b.available_years.set(Vec::new());
+            }
             return;
         }
         loading_buckets.set(true);
 
+        let b_years_target = b_reload_years_out.clone();
         spawn_local(async move {
             let f_str = f.as_str().to_string();
+            let yr_opt = (!yr_val.is_empty()).then_some(yr_val.clone());
+            let mo_opt = (!mo_val.is_empty()).then_some(mo_val.clone());
+
+            if let Ok(yrs) = tauri_invoke::<_, Vec<String>>(
+                "timeline_get_available_years",
+                &serde_json::json!({ "viewFilter": f_str, "subFilter": sub_val }),
+            )
+            .await
+            {
+                if let Some(ref b) = b_years_target {
+                    let _ = b.available_years.try_set(yrs);
+                }
+            }
+
             if matches!(lvl, TimelineBrowseLevel::Years | TimelineBrowseLevel::Months) {
                 match tauri_invoke::<_, Vec<TimelineLevelSummary>>(
                     "timeline_get_level_summaries",
-                    &serde_json::json!({ "level": lvl.as_str(), "viewFilter": f_str, "subFilter": sub_val }),
+                    &serde_json::json!({
+                        "level": lvl.as_str(),
+                        "viewFilter": f_str,
+                        "subFilter": sub_val,
+                        "yearFilter": yr_opt,
+                        "monthFilter": mo_opt,
+                    }),
                 )
                 .await
                 {
-                    Ok(sums) => level_summaries.set(sums),
-                    Err(e) => timeline_error.set(Some(e)),
+                    Ok(sums) => { let _ = level_summaries.try_set(sums); }
+                    Err(e) => { let _ = timeline_error.try_set(Some(e)); }
                 }
             }
             match tauri_invoke::<_, Vec<TimelineBucket>>(
                 "timeline_get_buckets",
-                &serde_json::json!({ "viewFilter": f.as_str(), "subFilter": sub_val, "sortMode": sort_val }),
+                &serde_json::json!({
+                    "viewFilter": f.as_str(),
+                    "subFilter": sub_val,
+                    "sortMode": sort_val,
+                    "yearFilter": yr_opt,
+                    "monthFilter": mo_opt,
+                }),
             )
             .await
             {
-                Ok(b) => buckets.set(b),
+                Ok(b) => { let _ = buckets.try_set(b); }
                 Err(e) => {
-                    timeline_error.set(Some(e));
-                    buckets.set(Vec::new());
+                    let _ = timeline_error.try_set(Some(e));
+                    let _ = buckets.try_set(Vec::new());
                 }
             }
-            loading_buckets.set(false);
+            let _ = loading_buckets.try_set(false);
         });
     });
 
@@ -205,9 +249,76 @@ pub fn TimelineView(
         (layouts, cursor, packed_map)
     });
 
-    // Fetch visible buckets (+/- 1 neighbor buffer)
+    // Apply deferred scroll target once Days scroll container mounts & buckets finish loading
+    Effect::new(move |_| {
+        let lvl = browse_level.get();
+        let is_loading = loading_buckets.get();
+        let el_opt = scroll_el_ref.get();
+        let Some(mk) = pending_jump_bucket.get() else {
+            return;
+        };
+        if lvl != TimelineBrowseLevel::Days || is_loading {
+            return;
+        }
+        let Some(el) = el_opt else {
+            return;
+        };
+        let (layouts, _, packed_map) = layout_info.get();
+        if layouts.is_empty() {
+            return;
+        }
+        let Some(found) = layouts.iter().find(|l| l.bucket.bucket_key == mk) else {
+            pending_jump_bucket.set(None);
+            scroll_top.set(0.0);
+            let h: &web_sys::HtmlElement = &el;
+            h.set_scroll_top(0);
+            return;
+        };
+
+        let h: &web_sys::HtmlElement = &el;
+        let sh = h.scroll_height() as f64;
+        let ch = h.client_height() as f64;
+        let target = (found.top - 35.0).max(0.0).min((sh - ch).max(0.0));
+        if (h.scroll_top() as f64 - target).abs() > 1.5 {
+            h.set_scroll_top(target.round() as i32);
+        }
+        let actual = (h.scroll_top() as f64).max(0.0);
+        if (scroll_top.get_untracked() - actual).abs() > 1.5 {
+            scroll_top.set(actual);
+        }
+
+        let failed_now = failed_keys.get();
+        let busy = in_flight.get();
+        if (packed_map.contains_key(&mk) || failed_now.contains(&mk)) && busy.is_empty() {
+            pending_jump_bucket.set(None);
+        }
+    });
+
+    // Apply deferred scroll target when drilling Years -> Months
+    Effect::new(move |_| {
+        let lvl = browse_level.get();
+        let is_loading = loading_buckets.get();
+        let _ = level_summaries.get();
+        let Some(mk) = pending_jump_month.get() else {
+            return;
+        };
+        if lvl != TimelineBrowseLevel::Months || is_loading {
+            return;
+        }
+        pending_jump_month.set(None);
+        if let Some(doc) = web_sys::window().and_then(|w| w.document()) {
+            let sel_q = format!(".timeline-summary-card[data-month-key=\"{mk}\"]");
+            if let Ok(Some(card)) = doc.query_selector(&sel_q) {
+                card.scroll_into_view_with_bool(true);
+            }
+        }
+    });
+
+    // Fetch visible buckets (+/- 2 neighbor buffer)
     let b_fetch_sort = bridge.clone();
     let b_fetch_sub = bridge.clone();
+    let b_fetch_year = bridge.clone();
+    let b_fetch_month = bridge.clone();
     Effect::new(move |_| {
         let lvl = browse_level.get();
         if matches!(lvl, TimelineBrowseLevel::Years | TimelineBrowseLevel::Months) {
@@ -216,6 +327,8 @@ pub fn TimelineView(
         let f = filter.get();
         let sort_val = b_fetch_sort.as_ref().map(|b| b.sort_mode.get()).unwrap_or_else(|| "newest".to_string());
         let sub_val = b_fetch_sub.as_ref().map(|b| b.sub_filter.get()).unwrap_or_else(|| "all".to_string());
+        let yr_val = b_fetch_year.as_ref().map(|b| b.year_filter.get()).unwrap_or_default();
+        let mo_val = b_fetch_month.as_ref().map(|b| b.month_filter.get()).unwrap_or_default();
         let (layouts, _, _) = layout_info.get();
         if layouts.is_empty() {
             return;
@@ -231,11 +344,18 @@ pub fn TimelineView(
                 vis_indices.push(i);
             }
         }
+        if let Some(mk) = pending_jump_bucket.get_untracked() {
+            if let Some(pos) = layouts.iter().position(|l| l.bucket.bucket_key == mk) {
+                if !vis_indices.contains(&pos) {
+                    vis_indices.push(pos);
+                }
+            }
+        }
         if vis_indices.is_empty() {
             vis_indices.push(0);
         }
-        let first_idx = vis_indices.first().copied().unwrap_or(0).saturating_sub(2);
-        let last_idx = (vis_indices.last().copied().unwrap_or(0) + 2).min(layouts.len().saturating_sub(1));
+        let first_idx = vis_indices.iter().copied().min().unwrap_or(0).saturating_sub(2);
+        let last_idx = (vis_indices.iter().copied().max().unwrap_or(0) + 2).min(layouts.len().saturating_sub(1));
 
         let loaded_now = bucket_items.get_untracked();
         let inflight_now = in_flight.get_untracked();
@@ -255,6 +375,8 @@ pub fn TimelineView(
             let f_str = f.as_str().to_string();
             let s_val = sort_val.clone();
             let sf_val = sub_val.clone();
+            let yr_opt = (!yr_val.is_empty()).then_some(yr_val.clone());
+            let mo_opt = (!mo_val.is_empty()).then_some(mo_val.clone());
             spawn_local(async move {
                 match tauri_invoke::<_, Vec<TimelineItemDescriptor>>(
                     "timeline_get_range",
@@ -264,12 +386,14 @@ pub fn TimelineView(
                         "viewFilter": f_str,
                         "subFilter": sf_val,
                         "sortMode": s_val,
+                        "yearFilter": yr_opt,
+                        "monthFilter": mo_opt,
                     }),
                 )
                 .await
                 {
                     Ok(items) => {
-                        bucket_items.update(|map| {
+                        let _ = bucket_items.try_update(|map| {
                             map.insert(key.clone(), items);
                         });
                     }
@@ -277,13 +401,13 @@ pub fn TimelineView(
                         web_sys::console::error_1(&wasm_bindgen::JsValue::from_str(&format!(
                             "timeline_get_range({key}) failed: {e}"
                         )));
-                        failed_keys.update(|s| {
+                        let _ = failed_keys.try_update(|s| {
                             s.insert(key.clone());
                         });
-                        timeline_error.set(Some(e));
+                        let _ = timeline_error.try_set(Some(e));
                     }
                 }
-                in_flight.update(|s| {
+                let _ = in_flight.try_update(|s| {
                     s.remove(&key);
                 });
             });
@@ -532,29 +656,22 @@ pub fn TimelineView(
                             <div class="timeline-summary-grid" data-testid="timeline-level-grid">
                                 {sums.into_iter().map(|s| {
                                     let fmk = s.first_month_key.clone();
+                                    let key_attr = s.key.clone();
                                     let lvl_cur = lvl;
                                     view! {
                                         <button
                                             type="button"
                                             class="timeline-summary-card"
+                                            data-month-key=key_attr
                                             on:click=move |_| {
                                                 let target_lvl = if lvl_cur == TimelineBrowseLevel::Years {
+                                                    pending_jump_month.set(Some(fmk.clone()));
                                                     TimelineBrowseLevel::Months
                                                 } else {
+                                                    pending_jump_bucket.set(Some(fmk.clone()));
                                                     TimelineBrowseLevel::Days
                                                 };
                                                 on_set_browse_level.run(target_lvl);
-                                                if target_lvl == TimelineBrowseLevel::Days {
-                                                    let mk = fmk.clone();
-                                                    let (layouts, _, _) = layout_info.get_untracked();
-                                                    if let Some(found) = layouts.iter().find(|l| l.bucket.bucket_key == mk) {
-                                                        scroll_top.set(found.top);
-                                                        if let Some(el) = scroll_el_ref.get() {
-                                                            let h: &web_sys::HtmlElement = &el;
-                                                            h.set_scroll_top(found.top as i32);
-                                                        }
-                                                    }
-                                                }
                                             }
                                         >
                                             {match s.cover_thumb_url {
@@ -928,12 +1045,17 @@ pub fn TimelineView(
                                 let track_h = (vh - 208.0).clamp(240.0, 520.0);
                                 let pill_h = track_h + pad_y * 2.0;
 
-                                // Current active year matching the viewport
-                                let probe_y = cur_scroll + (vh * 0.28);
-                                let active_idx = layouts
-                                    .partition_point(|l| l.top <= probe_y)
-                                    .saturating_sub(1)
-                                    .min(layouts.len().saturating_sub(1));
+                                // Current active year matching the first visible bucket at top of viewport
+                                // (so small 1-row months like Jan 2026 highlight 2026 instead of slipping into 2025)
+                                let active_idx = if cur_scroll <= 4.0 {
+                                    0
+                                } else {
+                                    let top_probe = cur_scroll + top_pull + 16.0;
+                                    layouts
+                                        .iter()
+                                        .position(|l| l.top + l.height > top_probe)
+                                        .unwrap_or_else(|| layouts.len().saturating_sub(1))
+                                };
                                 let active_bucket = &layouts[active_idx].bucket;
                                 let active_short: String = active_bucket.bucket_key.chars().take(4).collect();
                                 let active_year: String = if active_short.chars().all(|c| c.is_ascii_digit()) && active_short.len() == 4 {
@@ -1059,6 +1181,7 @@ pub fn TimelineView(
                                 view! {
                                     <div
                                         node_ref=scrubber_ref
+                                        data-active-year=active_year.clone()
                                         class=move || if scrub_dragging.get() { "date-scrubber is-dragging" } else { "date-scrubber" }
                                         style=format!("height:{pill_h:.0}px")
                                         aria-label="Date scrubber"

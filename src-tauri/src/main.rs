@@ -281,6 +281,7 @@ fn main() {
             commands_ai::app_get_ui_audit_mode,
             commands_ai::app_audit_capture,
             commands_ai::app_finish_ui_audit,
+            commands_timeline::timeline_get_available_years,
             commands_timeline::timeline_get_buckets,
             commands_timeline::timeline_get_level_summaries,
             commands_timeline::timeline_get_range,

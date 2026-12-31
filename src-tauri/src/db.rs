@@ -189,7 +189,83 @@ pub fn open_library_db(app_support_dir: &Path) -> rusqlite::Result<Connection> {
             added_at INTEGER NOT NULL
          );"
     );
+    let _ = backfill_undated_media_dates(&conn);
     Ok(conn)
+}
+
+/// Ensures screenshots, AI-generated images, and edited items without EXIF capture dates
+/// always sort by their saved/edited or filename date instead of falling into a "No Date" bucket.
+pub fn backfill_undated_media_dates(conn: &Connection) -> rusqlite::Result<usize> {
+    let has_undated: bool = conn
+        .query_row(
+            "SELECT 1 FROM media_items WHERE capture_ts_utc IS NULL LIMIT 1",
+            [],
+            |_| Ok(true),
+        )
+        .unwrap_or(false);
+    if !has_undated {
+        return Ok(0);
+    }
+
+    let mut rows = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT media_id, filename, fs_mtime_ns, fs_birthtime_ns, last_edited_at, indexed_at
+             FROM media_items
+             WHERE capture_ts_utc IS NULL",
+        )?;
+        let iter = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, i64>(5)?,
+            ))
+        })?;
+        for row in iter.flatten() {
+            rows.push(row);
+        }
+    }
+    if rows.is_empty() {
+        return Ok(0);
+    }
+
+    conn.execute_batch("BEGIN IMMEDIATE;")?;
+    let mut updated = 0usize;
+    {
+        let mut upd = conn.prepare(
+            "UPDATE media_items
+             SET capture_ts_utc = ?1, date_source = ?2, date_confidence = ?3
+             WHERE media_id = ?4",
+        )?;
+        for (mid, fname, mtime_ns, birth_ns, edited_at, indexed_at) in rows {
+            let fn_ts = fotosk_core::parse_filename_timestamp(&fname);
+            let m_ms = (mtime_ns > 0).then(|| mtime_ns / 1_000_000);
+            let b_ms = birth_ns.filter(|&v| v > 0).map(|v| v / 1_000_000);
+            let fs_ms = match (m_ms, b_ms) {
+                (Some(m), Some(b)) => Some(m.min(b)),
+                (Some(m), None) | (None, Some(m)) => Some(m),
+                _ => None,
+            };
+
+            let (ts, src, conf) = if let Some(fts) = fn_ts {
+                (fts, "filename", 0.8)
+            } else if let Some(ed) = edited_at.filter(|&v| v > 0) {
+                (ed, "edited", 0.65)
+            } else if let Some(fs) = fs_ms {
+                (fs, "fs_mtime", 0.6)
+            } else if indexed_at > 0 {
+                (indexed_at, "indexed", 0.4)
+            } else {
+                continue;
+            };
+            updated += upd.execute(rusqlite::params![ts, src, conf, mid]).unwrap_or(0);
+        }
+    }
+    conn.execute_batch("COMMIT;")?;
+    Ok(updated)
 }
 
 pub fn open_readonly_library_db(app_support_dir: &Path) -> rusqlite::Result<Connection> {

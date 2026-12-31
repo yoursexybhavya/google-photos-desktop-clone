@@ -144,11 +144,54 @@ pub fn parse_exif_timestamp(raw: &str, offset_raw: Option<&str>) -> Option<(i64,
     Some((utc_sec * 1000, tz_off))
 }
 
-/// Extracts YYYYMMDD_HHMMSS from common camera filenames (IMG_YYYYMMDD_HHMMSS, PXL_YYYYMMDD_HHMMSS, etc.).
+/// Parses EXIF/filename dates (YYYYMMDD_HHMMSS, IMG-YYYYMMDD-WAxxxx, YYYY-MM-DD, etc.) into UTC ms.
 pub fn parse_filename_timestamp(name: &str) -> Option<i64> {
     let bytes = name.as_bytes();
+    let digit_at = |idx: usize| idx < bytes.len() && bytes[idx].is_ascii_digit();
+
+    // Pass 1: Look for YYYY[-_.]MM[-_.]DD (with optional [T _-]HH[:-_.]MM[:-_.]SS)
     for i in 0..bytes.len() {
-        if i + 15 <= bytes.len() && bytes[i..i + 8].iter().all(|b| b.is_ascii_digit()) {
+        if i + 10 <= bytes.len()
+            && bytes[i..i + 4].iter().all(|b| b.is_ascii_digit())
+            && matches!(bytes[i + 4], b'-' | b'_' | b'.')
+            && bytes[i + 5..i + 7].iter().all(|b| b.is_ascii_digit())
+            && bytes[i + 7] == bytes[i + 4]
+            && bytes[i + 8..i + 10].iter().all(|b| b.is_ascii_digit())
+            && !(i > 0 && digit_at(i - 1))
+            && !digit_at(i + 10)
+        {
+            let y: i64 = std::str::from_utf8(&bytes[i..i + 4]).ok()?.parse().ok()?;
+            let m: i64 = std::str::from_utf8(&bytes[i + 5..i + 7]).ok()?.parse().ok()?;
+            let d: i64 = std::str::from_utf8(&bytes[i + 8..i + 10]).ok()?.parse().ok()?;
+            if (1995..=2035).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) {
+                let mut hh = 12i64;
+                let mut mm = 0i64;
+                let mut ss = 0i64;
+                if i + 19 <= bytes.len()
+                    && matches!(bytes[i + 10], b'_' | b'-' | b' ' | b'T')
+                    && bytes[i + 11..i + 13].iter().all(|b| b.is_ascii_digit())
+                    && matches!(bytes[i + 13], b'-' | b'.' | b':')
+                    && bytes[i + 14..i + 16].iter().all(|b| b.is_ascii_digit())
+                    && bytes[i + 16] == bytes[i + 13]
+                    && bytes[i + 17..i + 19].iter().all(|b| b.is_ascii_digit())
+                {
+                    hh = std::str::from_utf8(&bytes[i + 11..i + 13]).ok()?.parse().ok()?;
+                    mm = std::str::from_utf8(&bytes[i + 14..i + 16]).ok()?.parse().ok()?;
+                    ss = std::str::from_utf8(&bytes[i + 17..i + 19]).ok()?.parse().ok()?;
+                }
+                let secs = days_from_civil(y, m, d) * 86400 + hh.min(23) * 3600 + mm.min(59) * 60 + ss.min(59);
+                return Some(secs * 1000);
+            }
+        }
+    }
+
+    // Pass 2: Compact YYYYMMDD (e.g. IMG_20240815_193045.jpg, IMG-20190921-WA0080.jpg, PXL_20250104_...)
+    for i in 0..bytes.len() {
+        if i + 8 <= bytes.len()
+            && bytes[i..i + 8].iter().all(|b| b.is_ascii_digit())
+            && !(i > 0 && digit_at(i - 1))
+            && !digit_at(i + 8)
+        {
             let y: i64 = std::str::from_utf8(&bytes[i..i + 4]).ok()?.parse().ok()?;
             let m: i64 = std::str::from_utf8(&bytes[i + 4..i + 6]).ok()?.parse().ok()?;
             let d: i64 = std::str::from_utf8(&bytes[i + 6..i + 8]).ok()?.parse().ok()?;
@@ -156,8 +199,10 @@ pub fn parse_filename_timestamp(name: &str) -> Option<i64> {
                 let mut hh = 12i64;
                 let mut mm = 0i64;
                 let mut ss = 0i64;
-                if (bytes[i + 8] == b'_' || bytes[i + 8] == b'-')
-                    && bytes.get(i + 9..i + 15).map(|s| s.iter().all(|b| b.is_ascii_digit())).unwrap_or(false)
+                if i + 15 <= bytes.len()
+                    && (bytes[i + 8] == b'_' || bytes[i + 8] == b'-')
+                    && bytes[i + 9..i + 15].iter().all(|b| b.is_ascii_digit())
+                    && !digit_at(i + 15)
                 {
                     hh = std::str::from_utf8(&bytes[i + 9..i + 11]).ok()?.parse().ok()?;
                     mm = std::str::from_utf8(&bytes[i + 11..i + 13]).ok()?.parse().ok()?;
@@ -582,6 +627,28 @@ pub fn extract_fast_metadata(path: &str) -> FastMediaMetadata {
         }
     }
 
+    if out.capture_ts_utc.is_none() {
+        if let Ok(meta) = std::fs::metadata(p) {
+            let to_ms = |st: std::io::Result<std::time::SystemTime>| -> Option<i64> {
+                st.ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64)
+                    .filter(|&ms| ms > 0)
+            };
+            let m_ms = to_ms(meta.modified());
+            let b_ms = to_ms(meta.created());
+            out.capture_ts_utc = match (m_ms, b_ms) {
+                (Some(m), Some(b)) => Some(m.min(b)),
+                (Some(m), None) | (None, Some(m)) => Some(m),
+                _ => None,
+            };
+            if out.capture_ts_utc.is_some() {
+                out.date_source = "fs_mtime".to_string();
+                out.date_confidence = 0.6;
+            }
+        }
+    }
+
     out.needs_helper_fallback = out.width == 0
         || out.height == 0
         || (media_type == "video" && out.duration_ms.is_none())
@@ -606,6 +673,10 @@ mod tests {
 
         let f_ts = parse_filename_timestamp("IMG_20240815_193045.jpg").unwrap();
         assert!(f_ts > 1_700_000_000_000);
+        let wa_ts = parse_filename_timestamp("IMG-20190921-WA0080.jpg").unwrap();
+        assert!(wa_ts > 1_568_000_000_000 && wa_ts < 1_570_000_000_000);
+        let ss_ts = parse_filename_timestamp("Screenshot 2026-08-15 at 10.30.15.png").unwrap();
+        assert!(ss_ts > 1_786_000_000_000);
 
         let (la, lo, alt) = parse_iso6709_coords("+26.9124+075.7873+431.0/").unwrap();
         assert!((la - 26.9124).abs() < 1e-4);

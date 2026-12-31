@@ -266,7 +266,23 @@ pub fn scan_root_internal(
         if let Some((mid, sz, mt)) = existing.get(&rel) {
             if *sz == entry.size_bytes as i64 && (*mt - entry.mtime_ns).abs() < 2_000_000_000 {
                 stat_matched += 1;
-                let _ = conn.execute("UPDATE media_items SET presence_state = 'online' WHERE media_id = ?1 AND presence_state != 'online'", [mid]);
+                let fallback_ts = fotosk_core::parse_filename_timestamp(&entry.filename)
+                    .map(|ts| (ts, "filename", 0.8f64))
+                    .unwrap_or_else(|| {
+                        let m_ms = entry.mtime_ns / 1_000_000;
+                        let b_ms = entry.birthtime_ns / 1_000_000;
+                        let fs = if b_ms > 0 && m_ms > 0 { b_ms.min(m_ms) } else if b_ms > 0 { b_ms } else { m_ms };
+                        (fs, "fs_mtime", 0.6f64)
+                    });
+                let _ = conn.execute(
+                    "UPDATE media_items
+                     SET presence_state = 'online',
+                         capture_ts_utc = COALESCE(capture_ts_utc, ?2),
+                         date_source = CASE WHEN capture_ts_utc IS NULL THEN ?3 ELSE date_source END,
+                         date_confidence = CASE WHEN capture_ts_utc IS NULL THEN ?4 ELSE date_confidence END
+                     WHERE media_id = ?1 AND (presence_state != 'online' OR capture_ts_utc IS NULL)",
+                    params![mid, fallback_ts.0, fallback_ts.1, fallback_ts.2],
+                );
                 continue;
             }
         }
@@ -364,7 +380,10 @@ pub fn scan_root_internal(
             } else if let Some(ts) = fm.capture_ts_utc {
                 (Some(ts), fm.tz_offset_sec, fm.date_source.clone(), fm.date_confidence)
             } else {
-                (Some(entry.mtime_ns / 1_000_000), None, "fs_mtime".to_string(), 0.6)
+                let m_ms = entry.mtime_ns / 1_000_000;
+                let b_ms = entry.birthtime_ns / 1_000_000;
+                let fs = if b_ms > 0 && m_ms > 0 { b_ms.min(m_ms) } else if b_ms > 0 { b_ms } else { m_ms };
+                (Some(fs), None, "fs_mtime".to_string(), 0.6)
             };
 
             let mid = uuid::Uuid::new_v4().to_string();

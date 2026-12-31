@@ -65,10 +65,10 @@ pub fn BugReportsView() -> impl IntoView {
             )
             .await
             {
-                otp_required.set(res.otp_required);
-                bugs.set(res.bugs);
+                let _ = otp_required.try_set(res.otp_required);
+                let _ = bugs.try_set(res.bugs);
             }
-            loading.set(false);
+            let _ = loading.try_set(false);
         });
     };
 
@@ -272,7 +272,7 @@ pub fn SupportView() -> impl IntoView {
         spawn_local(async move {
             if let Ok(c) = tauri_call::<SupportConfig>("support_get_config").await {
                 if !c.bmc_url.is_empty() {
-                    config.set(c);
+                    let _ = config.try_set(c);
                 }
             }
         });

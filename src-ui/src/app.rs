@@ -328,6 +328,9 @@ pub fn App() -> impl IntoView {
 
     let b_select = grid_bridge.clone();
     let b_sort = grid_bridge.clone();
+    let b_year = grid_bridge.clone();
+    let b_month = grid_bridge.clone();
+    let b_years_list = grid_bridge.clone();
     let b_sub = grid_bridge.clone();
     let b_toggle_sel = grid_bridge.clone();
 
@@ -672,6 +675,49 @@ pub fn App() -> impl IntoView {
                                 <option value="newest">"Newest"</option>
                                 <option value="oldest">"Oldest"</option>
                                 <option value="filename">"A–Z"</option>
+                            </select>
+                            <select
+                                data-testid="timeline-year-select"
+                                class="fc-topbar-select"
+                                aria-label="Filter by year"
+                                title="Filter by year (photos & videos)"
+                                prop:value=move || b_year.year_filter.get()
+                                on:change=move |ev| b_year.year_filter.set(event_target_value(&ev))
+                            >
+                                <option value="all">"All Yrs"</option>
+                                {move || {
+                                    b_years_list
+                                        .available_years
+                                        .get()
+                                        .into_iter()
+                                        .map(|y| {
+                                            let y_val = y.clone();
+                                            view! { <option value=y_val>{y}</option> }
+                                        })
+                                        .collect_view()
+                                }}
+                            </select>
+                            <select
+                                data-testid="timeline-month-select"
+                                class="fc-topbar-select"
+                                aria-label="Filter by month"
+                                title="Filter by month (photos & videos)"
+                                prop:value=move || b_month.month_filter.get()
+                                on:change=move |ev| b_month.month_filter.set(event_target_value(&ev))
+                            >
+                                <option value="all">"All Mo"</option>
+                                <option value="01">"Jan"</option>
+                                <option value="02">"Feb"</option>
+                                <option value="03">"Mar"</option>
+                                <option value="04">"Apr"</option>
+                                <option value="05">"May"</option>
+                                <option value="06">"Jun"</option>
+                                <option value="07">"Jul"</option>
+                                <option value="08">"Aug"</option>
+                                <option value="09">"Sep"</option>
+                                <option value="10">"Oct"</option>
+                                <option value="11">"Nov"</option>
+                                <option value="12">"Dec"</option>
                             </select>
                             <select
                                 data-testid="timeline-subfilter-select"
@@ -1452,6 +1498,35 @@ async fn run_wkwebview_ui_audit() {
             }
             audit_sleep_ms(450).await;
             record_shot("05_library_months", None, None).await;
+            // Verify clicking a Month summary card (prefer 2026-01 if present) opens Days with visible tiles (never blank)
+            let target_card = doc
+                .query_selector(".timeline-summary-card[data-month-key='2026-01']")
+                .ok()
+                .flatten()
+                .or_else(|| doc.query_selector(".timeline-summary-card").ok().flatten());
+            if let Some(card) = target_card {
+                let r = card.get_bounding_client_rect();
+                let mi = web_sys::MouseEventInit::new();
+                mi.set_bubbles(true); mi.set_button(0);
+                mi.set_client_x((r.left() + r.width() * 0.5) as i32);
+                mi.set_client_y((r.top() + r.height() * 0.5) as i32);
+                if let Ok(me) = web_sys::MouseEvent::new_with_mouse_event_init_dict("click", &mi) {
+                    let _ = card.dispatch_event(&me);
+                }
+                audit_sleep_ms(950).await;
+                let act_yr = doc
+                    .query_selector(".date-scrubber")
+                    .ok()
+                    .flatten()
+                    .and_then(|el| el.get_attribute("data-active-year"))
+                    .unwrap_or_default();
+                let tile_cnt = doc.query_selector_all(".photo-tile").map(|l| l.length()).unwrap_or(0);
+                crate::sync_diag(
+                    "months_click_to_days",
+                    &format!("activeYear={act_yr}, visibleTiles={tile_cnt}"),
+                );
+                record_shot("05b_months_click_to_days", None, None).await;
+            }
         }
         if let Some(b2) = seg_btns.get(2).and_then(|n| n.dyn_into::<web_sys::Element>().ok()) {
             let r = b2.get_bounding_client_rect();
